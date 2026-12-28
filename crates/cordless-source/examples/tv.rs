@@ -11,18 +11,19 @@
 use std::io::Write;
 use std::time::Duration;
 
-use cordless_encode::{start, Encoded, Encoder, Format, Frame};
+use cordless_encode::{start, Encoded, Encoder};
 use cordless_send::{connect, find, Code, Event, Prompts, Receiver, Video};
 use cordless_source::{
-    self as source, CancellationToken, OpenScreen, Pictures, Screen, ScreenOptions, Sound, Speaker,
+    self as source, CancellationToken, Gpu, OpenScreen, Pictures, Screen, ScreenOptions, Sound,
+    Speaker,
 };
 use cordless_storage::{Directory, Storage};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const WIDTH: u32 = 1920;
-const HEIGHT: u32 = 1080;
-const FPS: u32 = 60;
+const MAX_WIDTH: u32 = 1920;
+const MAX_HEIGHT: u32 = 1080;
+const MAX_FPS: u32 = 60;
 
 struct Terminal;
 
@@ -49,7 +50,6 @@ fn main() -> Result<()> {
         Ok(receiver) => receiver,
         Err(_) => find(&name, Duration::from_secs(10), &cancel)?,
     };
-    let (screen, pictures) = add_screen(&cancel)?;
     let options = cordless_send::Options {
         bitrate_kbps: 10_000,
         cancel: cancel.clone(),
@@ -57,13 +57,17 @@ fn main() -> Result<()> {
     };
     let (session, video, tv_sound) = connect(&receiver, options, &mut Terminal)?;
     let format = video.format();
+    let (width, height) = (format.width.min(MAX_WIDTH), format.height.min(MAX_HEIGHT));
+    let fps = format.max_fps.min(MAX_FPS);
     let (encoder, control, encoded) = start(cordless_encode::Options {
-        width: format.width.min(WIDTH),
-        height: format.height.min(HEIGHT),
-        fps: format.max_fps.min(FPS),
+        width,
+        height,
+        fps,
         bitrate_kbps: format.bitrate_kbps,
         keyframe_every: format.keyframe_every,
     })?;
+    let size = Screen::Virtual { width, height };
+    let (screen, pictures) = add_screen(size, fps, encoder.gpu()?, &cancel)?;
     let name = receiver.name();
     let (speaker, sound) = source::speaker(Speaker::Virtual(&name))?;
     println!("Use the new screen, and select the speaker {name:?}. Ctrl-C ends.");
@@ -89,18 +93,19 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-fn add_screen(cancel: &CancellationToken) -> Result<(OpenScreen, Pictures)> {
+fn add_screen(
+    size: Screen,
+    fps: u32,
+    gpu: Gpu,
+    cancel: &CancellationToken,
+) -> Result<(OpenScreen, Pictures)> {
     let storage = Directory::for_app("cordless").ok_or("no directory for the permission")?;
     let remembered = storage.load("screen")?.map(String::from_utf8).transpose()?;
     let options = ScreenOptions {
-        fps: FPS,
+        fps,
         remembered,
         cancel: cancel.clone(),
-        ..Default::default()
-    };
-    let size = Screen::Virtual {
-        width: WIDTH,
-        height: HEIGHT,
+        ..ScreenOptions::new(gpu)
     };
     let (screen, pictures) = source::screen(size, options)?;
     if let Some(permission) = screen.remembered() {
@@ -111,9 +116,7 @@ fn add_screen(cancel: &CancellationToken) -> Result<(OpenScreen, Pictures)> {
 
 fn encode(pictures: Pictures, mut encoder: Encoder) {
     for picture in pictures {
-        let mut frame = Frame::new(&picture.data, picture.width, picture.height, Format::Bgra);
-        frame.stride = picture.stride;
-        if let Err(e) = encoder.push(&frame, picture.time) {
+        if let Err(e) = encoder.push_gpu(picture) {
             return println!("The encoder failed: {e}");
         }
     }

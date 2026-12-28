@@ -10,7 +10,7 @@ from Linux and Windows.
 | [`cordless-gpu`](crates/cordless-gpu) | Pictures in graphics memory, shared by the crates | yes | yes |
 | [`cordless-sound`](crates/cordless-sound) | PCM conversion to 44.1 kHz stereo | yes | yes |
 | [`cordless-storage`](crates/cordless-storage) | Storage of saved data: directory, memory or custom | yes | yes |
-| [`cordless-source`](crates/cordless-source) | Pictures and sound of virtual or existing screens and speakers | yes | virtual speakers |
+| [`cordless-source`](crates/cordless-source) | Pictures and sound of virtual or existing screens and speakers | yes | virtual ones |
 | `cordless-play` | URL playback on the receiver | planned | planned |
 
 The API is unstable.
@@ -24,8 +24,8 @@ The API is unstable.
 - `cordless-source` on Linux: PipeWire, and its headers and libclang to build. Screens also need a
   desktop portal with ScreenCast, and virtual screens a desktop that supports them, e.g. GNOME
 - `cordless-source` on Windows: the driver of
-  [Synchronous Audio Router](https://github.com/eiz/SynchronousAudioRouter) 0.14, Windows 10 2004
-  or later
+  [Synchronous Audio Router](https://github.com/eiz/SynchronousAudioRouter) 0.14 for
+  speakers and [SudoVDA](https://github.com/SudoMaker/SudoVDA) for screens, Windows 10 2004 or later
 
 `nix develop` provides everything except the drivers.
 
@@ -41,7 +41,7 @@ cargo run --release -p cordless-encode --example slides -- "Living Room"
 # Play a video file (requires ffmpeg)
 cargo run --release -p cordless-encode --example play -- video.mkv "Living Room"
 
-# Add a screen and a speaker to the computer and send them (Linux)
+# Add a screen and a speaker to the computer and send them
 cargo run --release -p cordless-source --example tv -- "Living Room"
 ```
 

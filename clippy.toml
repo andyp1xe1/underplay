@@ -15,5 +15,6 @@ disallowed-methods = [
     { path = "std::fs::write", reason = "access files in system/" },
     { path = "std::fs::File::open", reason = "access files in system/" },
     { path = "std::fs::File::create", reason = "access files in system/" },
+    { path = "ashpd::desktop::screencast::Screencast::new", reason = "its connection ends with the first thread that uses it", allow-invalid = true },
     { path = "ring::rand::SystemRandom::new", reason = "pass a Random in", allow-invalid = true },
 ]

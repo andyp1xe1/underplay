@@ -4,10 +4,11 @@
 //! |---|---|---|
 //! | [`Speaker::Virtual`] | PipeWire | Driver of Synchronous Audio Router 0.14, installed separately |
 //! | [`Speaker::Existing`] | PipeWire | Not yet |
-//! | [`Screen`] | Desktop portal and PipeWire. Virtual screens e.g. in GNOME | Not yet |
+//! | [`Screen::Virtual`] | Desktop portal and PipeWire, e.g. in GNOME | Driver SudoVDA, installed separately |
+//! | [`Screen::Existing`], [`Screen::Window`] | Desktop portal and PipeWire | Not yet |
 //!
 //! ```no_run
-//! use cordless_source::{self as source, Screen, Speaker};
+//! use cordless_source::{self as source, Screen, ScreenOptions, Speaker};
 //!
 //! let (_speaker, sound) = source::speaker(Speaker::Virtual("Living Room TV"))?;
 //! std::thread::spawn(|| {
@@ -16,8 +17,10 @@
 //!     }
 //! });
 //!
+//! # fn encoder_gpu() -> source::Gpu { unimplemented!() }
+//! let options = ScreenOptions::new(encoder_gpu());
 //! let tv = Screen::Virtual { width: 1920, height: 1080 };
-//! let (_screen, pictures) = source::screen(tv, Default::default())?;
+//! let (_screen, pictures) = source::screen(tv, options)?;
 //! for picture in pictures {
 //!     println!("{}x{}, {:?} ago", picture.width, picture.height, picture.time.elapsed());
 //! }
@@ -36,6 +39,8 @@
 #[macro_use]
 extern crate log;
 
+#[cfg(all(feature = "screen", any(target_os = "linux", windows)))]
+mod latest;
 #[cfg(target_os = "linux")]
 #[path = "linux/mod.rs"]
 mod platform;
@@ -54,7 +59,9 @@ mod screen;
 mod speaker;
 
 #[cfg(feature = "screen")]
-pub use screen::{screen, OpenScreen, Picture, Pictures, Screen, ScreenOptions};
+pub use cordless_gpu::{Gpu, GpuPicture};
+#[cfg(feature = "screen")]
+pub use screen::{screen, OpenScreen, Pictures, Screen, ScreenOptions};
 #[cfg(feature = "speaker")]
 pub use speaker::{speaker, OpenSpeaker, Sound, Speaker, SAMPLE_RATE};
 #[cfg(feature = "screen")]

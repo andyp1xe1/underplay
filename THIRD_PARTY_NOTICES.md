@@ -42,5 +42,12 @@ following projects.
 
 - Source: <https://github.com/eiz/SynchronousAudioRouter>, version 0.14.0
 - License: MIT (driver and its documentation)
-- `crates/cordless-source/src/windows.rs` and `ring.rs` implement the documented interface of the
-  driver. The driver is not included
+- `crates/cordless-source/src/windows/speaker.rs` and `ring.rs` implement the documented interface
+  of the driver. The driver is not included
+
+## SudoVDA
+
+- Source: <https://github.com/SudoMaker/SudoVDA>, commit `a4b09fa`
+- License: MIT or CC0-1.0
+- `crates/cordless-source/src/windows/virtual_screen.rs` implements the interface of the driver. The
+  driver is not included

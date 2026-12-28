@@ -12,7 +12,7 @@
 use std::fs::File;
 use std::io::Write;
 
-use cordless_encode::{start, Format, Frame, Options};
+use cordless_encode::{start, Options};
 use cordless_source::{self as source, CancellationToken, Screen, ScreenOptions};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -29,29 +29,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut recording = File::create(args.next().ok_or("give a file for the recording")?)?;
     let permission = args.next();
     let remembered = permission.as_ref().map(std::fs::read_to_string);
+    let (mut encoder, _control, mut encoded) = start(Options {
+        fps: 60,
+        ..Options::default()
+    })?;
     let options = ScreenOptions {
         remembered: remembered.and_then(Result::ok),
-        ..ScreenOptions::default()
+        ..ScreenOptions::new(encoder.gpu()?)
     };
     let cancel: CancellationToken = options.cancel.clone();
     ctrlc::set_handler(move || cancel.cancel())?;
-    println!("The desktop asks for permission.");
+    println!("Opening the screen. Some desktops ask for permission.");
     let (screen, pictures) = source::screen(kind, options)?;
     if let (Some(file), Some(remembered)) = (permission, screen.remembered()) {
         std::fs::write(file, remembered)?;
     }
     println!("The screen is ready. Ctrl-C ends.");
-    let (mut encoder, _control, mut encoded) = start(Options {
-        fps: 60,
-        ..Options::default()
-    })?;
     let writer =
         std::thread::spawn(move || encoded.try_for_each(|(h264, _)| recording.write_all(&h264)));
     let mut count = 0;
     for picture in pictures {
-        let mut frame = Frame::new(&picture.data, picture.width, picture.height, Format::Bgra);
-        frame.stride = picture.stride;
-        encoder.push(&frame, picture.time)?;
+        encoder.push_gpu(picture)?;
         count += 1;
     }
     drop(encoder);

@@ -1,12 +1,18 @@
-use crate::screen::{Pictures, Screen, ScreenOptions};
-use crate::{Error, Result};
+use std::sync::mpsc::Sender;
 
-pub(crate) struct OpenScreen {
-    pub(crate) remembered: Option<String>,
-}
+use tokio::sync::mpsc::UnboundedReceiver;
+use tokio_util::sync::CancellationToken;
 
-impl OpenScreen {
-    pub(crate) fn new(_: Screen, _: ScreenOptions) -> Result<(OpenScreen, Pictures)> {
-        Err(Error::Unavailable("not implemented on this system".into()))
-    }
+use crate::screen::{Ready, Screen, ScreenOptions};
+use crate::{Error, GpuPicture, Result};
+
+pub(crate) async fn run(
+    _: Screen,
+    _: ScreenOptions,
+    _: &CancellationToken,
+    _: UnboundedReceiver<()>,
+    _: Sender<GpuPicture>,
+    _: &Ready,
+) -> Result<()> {
+    Err(Error::Unavailable("not implemented on this system".into()))
 }

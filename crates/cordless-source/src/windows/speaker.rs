@@ -10,22 +10,14 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use windows::core::{Owned, GUID, PCWSTR};
-use windows::Win32::Devices::DeviceAndDriverInstallation::{
-    CM_Get_Device_Interface_ListW, CM_Get_Device_Interface_List_SizeW,
-    CM_GET_DEVICE_INTERFACE_LIST_PRESENT, CR_SUCCESS,
-};
-use windows::Win32::Foundation::{
-    ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, HANDLE, WAIT_OBJECT_0,
-};
-use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAG_OVERLAPPED, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
-};
+use windows::Win32::Foundation::{ERROR_IO_PENDING, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::Threading::{
-    CreateEventW, CreateWaitableTimerExW, SetEvent, SetWaitableTimer, WaitForMultipleObjects,
+    CreateWaitableTimerExW, SetWaitableTimer, WaitForMultipleObjects,
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE, TIMER_ALL_ACCESS,
 };
 use windows::Win32::System::IO::{CancelIoEx, DeviceIoControl, GetOverlappedResult, OVERLAPPED};
 
+use super::driver::{failed, open, request, Event};
 use super::ring::{Registers, FRAMES};
 use crate::speaker::{Pcm, Speaker, SAMPLE_RATE};
 use crate::{Error, Result};
@@ -90,80 +82,6 @@ impl Drop for OpenSpeaker {
         self.stop.set();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
-        }
-    }
-}
-
-fn failed(e: windows::core::Error) -> Error {
-    Error::Failed(e.to_string())
-}
-
-struct Event(Owned<HANDLE>);
-
-unsafe impl Send for Event {}
-unsafe impl Sync for Event {}
-
-impl Event {
-    fn new() -> windows::core::Result<Event> {
-        unsafe { Ok(Event(Owned::new(CreateEventW(None, true, false, None)?))) }
-    }
-
-    fn set(&self) {
-        let _ = unsafe { SetEvent(*self.0) };
-    }
-}
-
-fn open_driver() -> Result<Owned<HANDLE>> {
-    let missing = || Error::Unavailable("Synchronous Audio Router is not installed".into());
-    let (mut length, present) = (0, CM_GET_DEVICE_INTERFACE_LIST_PRESENT);
-    unsafe {
-        let none = PCWSTR::null();
-        if CM_Get_Device_Interface_List_SizeW(&mut length, &DRIVER, none, present) != CR_SUCCESS {
-            return Err(missing());
-        }
-        let mut path = vec![0; length as usize];
-        let result = CM_Get_Device_Interface_ListW(&DRIVER, none, &mut path, present);
-        if result != CR_SUCCESS || path.first().is_none_or(|&c| c == 0) {
-            return Err(missing());
-        }
-        let access = (GENERIC_READ | GENERIC_WRITE).0;
-        let share = FILE_SHARE_READ | FILE_SHARE_WRITE;
-        let path = PCWSTR(path.as_ptr());
-        let handle = CreateFileW(
-            path,
-            access,
-            share,
-            None,
-            OPEN_EXISTING,
-            FILE_FLAG_OVERLAPPED,
-            None,
-        );
-        handle
-            .map(|handle| Owned::new(handle))
-            .map_err(|e| Error::Unavailable(format!("Synchronous Audio Router: {e}")))
-    }
-}
-
-fn request(driver: HANDLE, code: u32, input: &[u8], output: &mut [u8]) -> Result<()> {
-    unsafe {
-        let done = Event::new().map_err(failed)?;
-        let mut state = OVERLAPPED {
-            hEvent: *done.0,
-            ..OVERLAPPED::default()
-        };
-        let started = DeviceIoControl(
-            driver,
-            code,
-            Some(input.as_ptr().cast()),
-            input.len() as u32,
-            Some(output.as_mut_ptr().cast()),
-            output.len() as u32,
-            None,
-            Some(&mut state),
-        );
-        match started {
-            Err(e) if e.code() != ERROR_IO_PENDING.to_hresult() => Err(failed(e)),
-            _ => GetOverlappedResult(driver, &state, &mut 0, true).map_err(failed),
         }
     }
 }
@@ -236,7 +154,7 @@ struct Endpoint {
 
 impl Endpoint {
     fn new(name: &str) -> Result<Endpoint> {
-        let driver = open_driver()?;
+        let driver = open(&DRIVER, "Synchronous Audio Router")?;
         let section = Section::new(*driver)?;
         let mut endpoint = words(&[PLAYBACK, 0, CHANNELS]);
         endpoint.extend(text(&format!("cordless {name}")));

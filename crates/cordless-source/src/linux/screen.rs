@@ -1,98 +1,65 @@
 // The PipeWire loop runs inside tokio, on the thread of the screen: tokio waits for its file
 // descriptor together with the portal and the cancellation. tokio gets its own duplicate, which
 // stays open and unchanged as `AsyncFd::register_with_interest` requires.
+//
+// A buffer of PipeWire is lent until its picture is dropped. PipeWire removes all buffers when the
+// format changes. They must not be returned after that, so they are forgotten.
 
 use std::cell::{Cell, RefCell};
+use std::mem::forget;
 use std::os::fd::{BorrowedFd, OwnedFd};
 use std::rc::Rc;
-use std::sync::mpsc::{self, Sender};
-use std::thread::JoinHandle;
+use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType};
 use ashpd::desktop::{PersistMode, ResponseError, Session};
+use ashpd::zbus::{self, Connection};
+use cordless_gpu::{GpuPicture, Layout, Memory, Plane};
 use pipewire::buffer::Buffer;
 use pipewire::context::ContextRc;
 use pipewire::loop_::Timeout;
 use pipewire::main_loop::MainLoopRc;
 use pipewire::properties::properties;
-use pipewire::spa::buffer::ChunkFlags;
+use pipewire::spa::buffer::{ChunkFlags, Data, DataType};
 use pipewire::spa::param::format::{FormatProperties, MediaSubtype, MediaType};
 use pipewire::spa::param::video::{VideoFormat, VideoInfoRaw};
 use pipewire::spa::param::ParamType;
 use pipewire::spa::pod::serialize::PodSerializer;
-use pipewire::spa::pod::{object, property, Pod, Value};
-use pipewire::spa::utils::{Direction, Fraction, Rectangle, SpaTypes};
+use pipewire::spa::pod::{
+    object, property, ChoiceValue, Object, Pod, Property, PropertyFlags, Value,
+};
+use pipewire::spa::sys::{SPA_DATA_DmaBuf, SPA_PARAM_BUFFERS_buffers, SPA_PARAM_BUFFERS_dataType};
+use pipewire::spa::utils::{
+    Choice, ChoiceEnum, ChoiceFlags, Direction, Fraction, Rectangle, SpaTypes,
+};
 use pipewire::stream::{Stream, StreamBox, StreamFlags, StreamState};
 use pipewire::{init, keys};
 use tokio::io::unix::AsyncFd;
 use tokio::io::Interest;
-use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
+use tokio::sync::mpsc::UnboundedReceiver;
 use tokio_util::sync::CancellationToken;
 
-use super::latest::Latest;
-use crate::screen::{Picture, Pictures, Screen, ScreenOptions};
+use super::lent::{Lent, Loan};
+use crate::latest::Latest;
+use crate::screen::{Ready, Screen, ScreenOptions};
 use crate::{Error, Result};
 
-pub(crate) struct OpenScreen {
-    pub(crate) remembered: Option<String>,
-    cancel: CancellationToken,
-    thread: Option<JoinHandle<()>>,
-}
+const BUFFERS: i32 = 8;
+const MIN_BUFFERS: i32 = 4;
+const MAX_BUFFERS: i32 = 16;
 
-impl OpenScreen {
-    #[allow(clippy::disallowed_methods)]
-    pub(crate) fn new(screen: Screen, options: ScreenOptions) -> Result<(OpenScreen, Pictures)> {
-        let cancel = options.cancel.child_token();
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| Error::Failed(format!("cannot start tokio: {e}")))?;
-        let (wants, wanted) = unbounded_channel();
-        let (output, pictures) = mpsc::channel();
-        let (ready, started) = mpsc::channel();
-        let cancelled = cancel.clone();
-        let run = move || {
-            let pictures = run(screen, options, &cancelled, wanted, output, &ready);
-            if let Err(e) = runtime.block_on(pictures) {
-                let _ = ready.send(Err(e));
-            }
-        };
-        let thread = std::thread::Builder::new()
-            .name("cordless-screen".into())
-            .spawn(run)
-            .map_err(|e| Error::Failed(format!("cannot start a thread: {e}")))?;
-        let mut open = OpenScreen {
-            remembered: None,
-            cancel,
-            thread: Some(thread),
-        };
-        let ended = |_| Err(Error::Failed("the screen thread ended".into()));
-        open.remembered = started.recv().unwrap_or_else(ended)?;
-        Ok((open, Pictures { wants, pictures }))
-    }
-}
-
-impl Drop for OpenScreen {
-    fn drop(&mut self) {
-        self.cancel.cancel();
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
-}
-
-type Ready = Sender<Result<Option<String>>>;
-
-async fn run(
+pub(crate) async fn run(
     screen: Screen,
     options: ScreenOptions,
     cancel: &CancellationToken,
     mut wanted: UnboundedReceiver<()>,
-    output: Sender<Picture>,
+    output: Sender<GpuPicture>,
     ready: &Ready,
 ) -> Result<()> {
-    let portal = Screencast::new().await.map_err(portal_error)?;
+    let bus = Connection::session().await.map_err(bus_error)?;
+    let portal = Screencast::with_connection(bus).await;
+    let portal = portal.map_err(portal_error)?;
     let kinds = portal
         .available_source_types()
         .await
@@ -167,6 +134,10 @@ async fn ask(
     })
 }
 
+fn bus_error(e: zbus::Error) -> Error {
+    Error::Unavailable(format!("the desktop's message bus: {e}"))
+}
+
 fn portal_error(e: ashpd::Error) -> Error {
     match e {
         ashpd::Error::Response(ResponseError::Cancelled) => Error::Cancelled,
@@ -186,7 +157,7 @@ async fn receive(
     screen: Screen,
     options: &ScreenOptions,
     wanted: &mut UnboundedReceiver<()>,
-    output: Sender<Picture>,
+    output: Sender<GpuPicture>,
     ready: &Ready,
 ) -> Result<()> {
     init();
@@ -200,62 +171,89 @@ async fn receive(
         *keys::MEDIA_ROLE => "Screen",
     };
     let stream = StreamBox::new(&core, "cordless screen", properties).map_err(pipewire_error)?;
-    let latest = Rc::new(RefCell::new(Latest::default()));
-    let has_ended = Rc::new(Cell::new(false));
-    let (arrived, ended, to_loop) = (latest.clone(), has_ended.clone(), output.clone());
+    let state = Rc::new(State::default());
+    let (on_state, on_format, on_removal) = (state.clone(), state.clone(), state.clone());
     let _listener = stream
-        .add_local_listener_with_user_data(VideoInfoRaw::new())
-        .state_changed(move |_, _, _, state| match state {
-            StreamState::Error(e) => {
-                warn!("PipeWire: {e}");
-                ended.set(true);
-            }
-            StreamState::Unconnected => ended.set(true),
+        .add_local_listener::<()>()
+        .state_changed(move |_, _, _, new| match new {
+            StreamState::Error(e) => *on_state.error.borrow_mut() = Some(e),
+            StreamState::Unconnected => on_state.has_ended.set(true),
             _ => {}
         })
-        .param_changed(|_, format, id, param| {
+        .param_changed(move |stream, _, id, param| {
             if let Some(param) = param.filter(|_| id == ParamType::Format.as_raw()) {
-                let _ = format.parse(param);
+                let mut format = VideoInfoRaw::new();
+                if format.parse(param).is_ok() {
+                    *on_format.format.borrow_mut() = Some(format);
+                    request_buffers(stream);
+                }
             }
         })
-        .process(move |stream, format| {
-            let picture = newest_picture(stream, format);
-            let picture = picture.and_then(|picture| arrived.borrow_mut().put(picture));
-            if let Some(picture) = picture {
-                let _ = to_loop.send(picture);
-            }
-        })
+        .remove_buffer(move |_, _, _| on_removal.buffers_are_gone.set(true))
         .register()
         .map_err(pipewire_error)?;
-    let format = format(screen, options)?;
-    let format = Pod::from_bytes(&format).ok_or_else(|| pipewire_error("invalid format"))?;
-    let flags = StreamFlags::AUTOCONNECT | StreamFlags::MAP_BUFFERS;
-    let node = Some(chosen.node);
-    let connected = stream.connect(Direction::Input, node, flags, &mut [format]);
+    let formats = options.gpu.layouts.iter();
+    let formats = formats.filter_map(|layout| format(screen, options.fps, *layout));
+    let formats: Vec<_> = formats.map(serialize).collect::<Result<_>>()?;
+    let mut formats: Vec<_> = formats.iter().filter_map(|f| Pod::from_bytes(f)).collect();
+    let flags = StreamFlags::AUTOCONNECT;
+    let connected = stream.connect(Direction::Input, Some(chosen.node), flags, &mut formats);
     connected.map_err(pipewire_error)?;
-    let _ = ready.send(Ok(chosen.remembered));
 
     let events = events(main.loop_().fd()).map_err(pipewire_error)?;
-    let handle_events = || while main.loop_().iterate(Timeout::Finite(Duration::ZERO)) > 0 {};
-    handle_events();
-    while !has_ended.get() {
-        tokio::select! {
-            want = wanted.recv() => match want {
-                None => return Ok(()),
-                Some(()) => {
-                    let picture = latest.borrow_mut().want();
-                    if let Some(picture) = picture {
-                        let _ = output.send(picture);
-                    }
+    let (mut lent, mut returned) = Lent::new();
+    let mut latest = Latest::default();
+    let mut remembered = Some(chosen.remembered);
+    loop {
+        while main.loop_().iterate(Timeout::Finite(Duration::ZERO)) > 0 {}
+        if state.buffers_are_gone.take() {
+            lent.take_all().for_each(forget);
+            latest.take().into_iter().for_each(forget);
+        }
+        if let Some(e) = state.error.take() {
+            let message = format!("the encoder cannot read the desktop's pictures: {e}");
+            return Err(Error::Unavailable(message));
+        }
+        if state.has_ended.get() {
+            return Ok(());
+        }
+        let format = *state.format.borrow();
+        if let Some(remembered) = remembered.take_if(|_| format.is_some()) {
+            let _ = ready.send(Ok(remembered));
+        }
+        let mut next = newest_picture(&stream).and_then(|picture| latest.put(picture));
+        if next.is_none() {
+            next = tokio::select! {
+                want = wanted.recv() => match want {
+                    None => return Ok(()),
+                    Some(()) => latest.want(),
+                },
+                id = returned.recv() => {
+                    id.and_then(|id| lent.take_back(id));
+                    None
                 }
-            },
-            ready = events.readable() => {
-                ready.map_err(pipewire_error)?.clear_ready();
-                handle_events();
+                ready = events.readable() => {
+                    ready.map_err(pipewire_error)?.clear_ready();
+                    None
+                }
+            };
+        }
+        if let Some(((mut buffer, time), format)) = next.zip(format) {
+            if let Some(memory) = memory(&mut buffer, &format) {
+                let size = (format.size().width, format.size().height);
+                let loan: Loan = lent.lend(buffer);
+                let _ = output.send(GpuPicture::new(memory, size, time, loan));
             }
         }
     }
-    Ok(())
+}
+
+#[derive(Default)]
+struct State {
+    format: RefCell<Option<VideoInfoRaw>>,
+    buffers_are_gone: Cell<bool>,
+    has_ended: Cell<bool>,
+    error: RefCell<Option<String>>,
 }
 
 #[allow(unsafe_code)]
@@ -271,29 +269,43 @@ fn with_picture(mut update: Buffer<'_>) -> Option<Buffer<'_>> {
 }
 
 #[allow(clippy::disallowed_methods)]
-fn newest_picture(stream: &Stream, format: &VideoInfoRaw) -> Option<Picture> {
+fn newest_picture(stream: &Stream) -> Option<(Buffer<'_>, Instant)> {
     let updates = std::iter::from_fn(|| stream.dequeue_buffer());
-    let mut buffer = updates.filter_map(with_picture).last()?;
-    let time = Instant::now();
-    let data = buffer.datas_mut().first_mut()?;
-    let start = data.chunk().offset() as usize;
-    let stride = usize::try_from(data.chunk().stride()).ok()?;
-    let (width, height) = (format.size().width, format.size().height);
-    let bytes = stride * height as usize;
-    if stride < width as usize * 4 {
+    let newest = updates.filter_map(with_picture).last()?;
+    Some((newest, Instant::now()))
+}
+
+fn memory(buffer: &mut Buffer<'_>, format: &VideoInfoRaw) -> Option<Memory> {
+    let layout = Layout {
+        fourcc: FORMATS.iter().find(|f| f.1 == format.format())?.0,
+        modifier: format.modifier(),
+    };
+    let planes = buffer.datas_mut().iter().map(plane);
+    let planes = planes.collect::<Option<_>>()?;
+    Some(Memory { layout, planes })
+}
+
+#[allow(unsafe_code)]
+fn plane(data: &Data) -> Option<Plane> {
+    if data.type_() != DataType::DmaBuf {
         return None;
     }
-    let data = data.data()?.get(start..start + bytes)?.to_vec();
-    Some(Picture {
-        data,
-        width,
-        height,
-        stride,
-        time,
+    let file = unsafe { BorrowedFd::borrow_raw(data.fd() as _) };
+    Some(Plane {
+        file: file.try_clone_to_owned().ok()?,
+        offset: data.chunk().offset() as usize,
+        stride: data.chunk().stride(),
     })
 }
 
-fn format(screen: Screen, options: &ScreenOptions) -> Result<Vec<u8>> {
+const FORMATS: [(u32, VideoFormat); 4] = [
+    (u32::from_le_bytes(*b"XR24"), VideoFormat::BGRx),
+    (u32::from_le_bytes(*b"AR24"), VideoFormat::BGRA),
+    (u32::from_le_bytes(*b"XB24"), VideoFormat::RGBx),
+    (u32::from_le_bytes(*b"AB24"), VideoFormat::RGBA),
+];
+
+fn format(screen: Screen, fps: u32, layout: Layout) -> Option<Object> {
     let square = |side| Rectangle {
         width: side,
         height: side,
@@ -306,13 +318,14 @@ fn format(screen: Screen, options: &ScreenOptions) -> Result<Vec<u8>> {
         _ => (square(1), square(1080), square(16_384)),
     };
     let per_second = |num| Fraction { num, denom: 1 };
-    let (any, most) = (per_second(0), per_second(options.fps.max(1)));
-    let format = object!(
+    let (any, most) = (per_second(0), per_second(fps.max(1)));
+    let pixels = FORMATS.iter().find(|f| f.0 == layout.fourcc)?.1;
+    let mut format = object!(
         SpaTypes::ObjectParamFormat,
         ParamType::EnumFormat,
         property!(FormatProperties::MediaType, Id, MediaType::Video),
         property!(FormatProperties::MediaSubtype, Id, MediaSubtype::Raw),
-        property!(FormatProperties::VideoFormat, Id, VideoFormat::BGRx),
+        property!(FormatProperties::VideoFormat, Id, pixels),
         property!(
             FormatProperties::VideoSize,
             Choice,
@@ -332,8 +345,46 @@ fn format(screen: Screen, options: &ScreenOptions) -> Result<Vec<u8>> {
             most
         ),
     );
+    format.properties.push(Property {
+        key: FormatProperties::VideoModifier.as_raw(),
+        flags: PropertyFlags::MANDATORY,
+        value: Value::Long(layout.modifier as i64),
+    });
+    Some(format)
+}
+
+fn request_buffers(stream: &Stream) {
+    let property = |key, choice| Property {
+        key,
+        flags: PropertyFlags::empty(),
+        value: Value::Choice(ChoiceValue::Int(Choice(ChoiceFlags::empty(), choice))),
+    };
+    let graphics_memory = ChoiceEnum::Flags {
+        default: 1 << SPA_DATA_DmaBuf,
+        flags: Vec::new(),
+    };
+    let count = ChoiceEnum::Range {
+        default: BUFFERS,
+        min: MIN_BUFFERS,
+        max: MAX_BUFFERS,
+    };
+    let buffers = serialize(Object {
+        type_: SpaTypes::ObjectParamBuffers.as_raw(),
+        id: ParamType::Buffers.as_raw(),
+        properties: vec![
+            property(SPA_PARAM_BUFFERS_dataType, graphics_memory),
+            property(SPA_PARAM_BUFFERS_buffers, count),
+        ],
+    });
+    let buffers = buffers.as_deref().ok().and_then(Pod::from_bytes);
+    if let Some(Err(e)) = buffers.map(|buffers| stream.update_params(&mut [buffers])) {
+        warn!("PipeWire: {e}");
+    }
+}
+
+fn serialize(object: Object) -> Result<Vec<u8>> {
     let output = std::io::Cursor::new(Vec::new());
-    let (bytes, _) = PodSerializer::serialize(output, &Value::Object(format))
+    let (bytes, _) = PodSerializer::serialize(output, &Value::Object(object))
         .map_err(|_| pipewire_error("cannot describe the format"))?;
     Ok(bytes.into_inner())
 }

@@ -284,6 +284,7 @@ version = "0.1.0"
 dependencies = [
  "ashpd",
  "cordless-encode",
+ "cordless-gpu",
  "cordless-send",
  "cordless-storage",
  "ctrlc",

@@ -13,7 +13,7 @@
 ```
 
 The application passes the data on, including the keyframe and bitrate requests from `send` to
-`encode`. The crates do not depend on each other, except `send` on `storage`, and `encode` on `gpu`.
+`encode`. The crates do not depend on each other, except `send` on `storage`, and `encode` and `source` on `gpu`.
 
 | Crate | Input | Depends on | Status |
 |---|---|---|---|
@@ -22,7 +22,7 @@ The application passes the data on, including the keyframe and bitrate requests 
 | `cordless-gpu` | | | Types only: Linux, Windows |
 | `cordless-sound` | PCM | | Linux, Windows |
 | `cordless-storage` | Bytes | | Linux, Windows |
-| `cordless-source` | Virtual or existing screens and speakers | | Linux. Windows: virtual speakers |
+| `cordless-source` | Virtual or existing screens and speakers | `gpu` | Linux. Windows: virtual screens and speakers |
 | `cordless-play` | Media file | `send` (discovery, pairing) | Planned |
 
 `send` has no dependency on frames, GPUs or encoders. Applications with their own encoder use
@@ -169,7 +169,7 @@ Virtual is preferred. A copy is for systems where it is not possible.
 
 | | Linux | Windows |
 |---|---|---|
-| `Screen::Virtual` | Desktop portal, virtual source. The compositor draws the screen and delivers its frames | Planned: SudoVDA. The driver discards the frames, so the new screen is captured |
+| `Screen::Virtual` | Desktop portal, virtual source. The compositor draws the screen and delivers its frames | SudoVDA. The driver discards the frames, so the new screen is captured with Windows.Graphics.Capture |
 | `Screen::Existing`, `Screen::Window` | Desktop portal, PipeWire | Planned: Windows.Graphics.Capture |
 | `Speaker::Virtual` | PipeWire sink. No driver | Synchronous Audio Router. The driver delivers the sound in shared memory |
 | `Speaker::Existing` | PipeWire | Planned: WASAPI loopback |
@@ -187,9 +187,14 @@ Virtual is preferred. A copy is for systems where it is not possible.
   permission can be saved and used once instead of the next dialog.
 - If the user stops a screen in the desktop, the portal reports it and the PipeWire stream only
   pauses, so both are watched.
+- Screens deliver only `GpuPicture`. `ScreenOptions::gpu` says what the encoder reads, so the encoder
+  is started first. If the system has nothing that matches, opening the screen fails.
+- A picture is lent by the system and returned when it is dropped. The system has few of them.
 - PipeWire delivers a picture only when the screen changes. `Pictures` returns the newest one and
   skips those that arrived while the application was busy.
 - Windows mirrors the desktop to a new screen until it is told to extend it.
+- SudoVDA can be told which graphics card draws its screens. Choosing the encoder's card would avoid
+  a copy between cards on computers with two. Not used yet.
 - Both Windows drivers need an administrator to install them. The audio driver is signed by
   Microsoft and requires Windows 10 version 2004. SudoVDA has its own certificate.
 - Windows reduces the capture rate to 3-4 fps while the display is asleep, so capturing must keep

@@ -1,5 +1,5 @@
 #[cfg(feature = "screen")]
-mod latest;
+mod lent;
 #[cfg(feature = "screen")]
 pub(crate) mod screen;
 #[cfg(feature = "speaker")]

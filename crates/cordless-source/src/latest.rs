@@ -23,6 +23,11 @@ impl<T> Latest<T> {
         self.take_if_wanted()
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn take(&mut self) -> Option<T> {
+        self.newest.take()
+    }
+
     fn take_if_wanted(&mut self) -> Option<T> {
         let value = self.newest.take_if(|_| self.is_wanted)?;
         self.is_wanted = false;
