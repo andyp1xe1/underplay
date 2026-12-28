@@ -65,6 +65,7 @@ impl Person {
 struct World {
     cancel: CancellationToken,
     volume: Option<f64>,
+    delay: Option<Duration>,
     reconnect_for: Duration,
     network: Memory,
     fake: FakeReceiver,
@@ -92,6 +93,7 @@ impl World {
         World {
             cancel: CancellationToken::new(),
             volume: None,
+            delay: None,
             reconnect_for: Duration::from_secs(60),
             target: Target {
                 addr: fake.addr,
@@ -130,6 +132,7 @@ impl World {
             "Test".into(),
             true,
             self.volume,
+            self.delay,
             self.storage.clone(),
             Box::new(Seeded(1)),
         )?;
@@ -528,6 +531,23 @@ fn connects_if_the_identity_cannot_be_saved() {
         let mut world = World::new(|_| {});
         world.storage = Arc::new(ReadOnly);
         world.connect().await.unwrap();
+    });
+}
+
+#[test]
+fn plays_after_the_requested_delay() {
+    simulate(async {
+        let shown_after = |delay| async move {
+            let mut world = World::new(|_| {});
+            world.delay = delay;
+            let caster = world.connect().await.unwrap();
+            caster.stream(0..3).await;
+            let time = world.fake.rec().video[0].ts as f64 / 2f64.powi(32);
+            (time * 1000.0).round() as i64
+        };
+        let usual = shown_after(None).await;
+        assert_eq!(shown_after(Some(ms(400))).await - usual, 230);
+        assert_eq!(shown_after(Some(ms(1))).await - usual, -120);
     });
 }
 

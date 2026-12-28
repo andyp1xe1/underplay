@@ -88,6 +88,7 @@ fn main() -> Result<()> {
         fps: picture.fps().ceil() as u32,
         bitrate_kbps: format.bitrate_kbps,
         keyframe_every: format.keyframe_every,
+        ..Options::default()
     })?;
 
     let pictures = Decoder::start(&file, &picture.decoder_options())?;

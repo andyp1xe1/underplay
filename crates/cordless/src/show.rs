@@ -4,7 +4,7 @@ use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use cordless_encode::{start, Control, Encoded, Encoder, Format, Frame, Gpu};
+use cordless_encode::{start, Control, Encoded, Encoder, Fit, Format, Frame, Gpu};
 use cordless_send::{connect, CancellationToken, Event, Receiver, Session, StopReason, Video};
 use cordless_source::{
     self as source, OpenScreen, OpenSpeaker, Pictures, ScreenOptions, Sound, Speaker,
@@ -21,7 +21,7 @@ const PERMISSION: &str = "screen";
 // The speaker is not heard for this long after sound of the application.
 const APP_SOUND_LASTS: Duration = Duration::from_millis(500);
 
-/// Options of [`show()`].
+/// Options of [`show()`]. The defaults suit almost every receiver and source.
 #[derive(Clone)]
 pub struct Options {
     /// Name of this computer, shown by the receiver.
@@ -29,6 +29,13 @@ pub struct Options {
     /// Keeps the keys of paired receivers, including a private key, and the desktop's permission for
     /// a virtual screen.
     pub storage: Arc<dyn Storage>,
+    /// How a source of another shape than the receiver is fitted. Changed by [`Tv::set_fit`].
+    pub fit: Fit,
+    /// Shows the mouse pointer. In GNOME, a window's pointer follows only when the window changes.
+    pub pointer: bool,
+    /// Time from capture until the receiver plays it, from 50 ms to 2 s. `None` uses what is known to
+    /// work. More helps on a bad network, less makes gaps in the sound more likely.
+    pub delay: Option<Duration>,
     /// Initial and maximum video bitrate.
     pub bitrate_kbps: u32,
     /// Ends the show, like dropping [`Tv`].
@@ -43,6 +50,9 @@ impl Default for Options {
                 Some(directory) => Arc::new(directory),
                 None => Arc::new(Memory::default()),
             },
+            fit: Fit::Whole,
+            pointer: true,
+            delay: None,
             bitrate_kbps: 10_000,
             cancel: CancellationToken::new(),
         }
@@ -51,6 +61,7 @@ impl Default for Options {
 
 enum Signal {
     Change(Source),
+    Fit(Fit),
     Opened(u32, source::Result<Capture>),
     PicturesEnded(u32, Option<Error>),
     Session(Event),
@@ -72,6 +83,11 @@ impl Tv {
     /// while the receiver is being connected.
     pub fn change(&self, source: Source) {
         let _ = self.signals.send(Signal::Change(source));
+    }
+
+    /// Changes how the source is fitted.
+    pub fn set_fit(&self, fit: Fit) {
+        let _ = self.signals.send(Signal::Fit(fit));
     }
 
     /// Returns the size of the video in pixels. `None` until the receiver is connected.
@@ -119,6 +135,7 @@ pub fn show(receiver: &Receiver, source: Source, options: Options) -> Result<(Tv
         cordless_send::Options {
             name: options.name,
             storage: options.storage.clone(),
+            delay: options.delay,
             bitrate_kbps: options.bitrate_kbps,
             cancel: cancel.clone(),
             ..Default::default()
@@ -131,6 +148,8 @@ pub fn show(receiver: &Receiver, source: Source, options: Options) -> Result<(Tv
     let run = Run {
         name: receiver.name(),
         storage: options.storage,
+        fit: options.fit,
+        pointer: options.pointer,
         size: size.clone(),
         cancel: cancel.clone(),
         signals: signals.clone(),
@@ -159,6 +178,8 @@ fn now() -> Instant {
 struct Run {
     name: String,
     storage: Arc<dyn Storage>,
+    fit: Fit,
+    pointer: bool,
     size: Arc<OnceLock<(u32, u32)>>,
     cancel: CancellationToken,
     signals: Sender<Signal>,
@@ -206,7 +227,7 @@ impl Run {
         signals: Queue<Signal>,
     ) -> Result<End> {
         let format = video.format();
-        let size = (format.width.min(MAX_SIZE.0), format.height.min(MAX_SIZE.1));
+        let size = within((format.width, format.height), MAX_SIZE);
         let fps = format.max_fps.min(MAX_FPS);
         let (encoder, control, encoded) = start(cordless_encode::Options {
             width: size.0,
@@ -214,6 +235,7 @@ impl Run {
             fps,
             bitrate_kbps: format.bitrate_kbps,
             keyframe_every: format.keyframe_every,
+            fit: self.fit,
         })?;
         let _ = self.size.set(size);
         let gpu = encoder.gpu()?;
@@ -227,6 +249,7 @@ impl Run {
         };
         let cancel = self.cancel.clone();
         let events = self.signals.clone();
+        let settings = control.clone();
         let threads = [
             spawn(move || send(encoded, video)),
             spawn(move || play(sounds, sound)),
@@ -238,6 +261,7 @@ impl Run {
             size,
             fps,
             heard,
+            control: settings,
             plan: Plan::default(),
             encoder: Some(encoder),
             opening: None,
@@ -336,6 +360,7 @@ struct Stage {
     size: (u32, u32),
     fps: u32,
     heard: Sender<Heard>,
+    control: Control,
     plan: Plan,
     encoder: Option<Encoder>,
     opening: Option<CancellationToken>,
@@ -355,6 +380,10 @@ impl Stage {
                         self.app = Some(app);
                     }
                     self.plan.change(kind)
+                }
+                Signal::Fit(fit) => {
+                    self.control.set_fit(fit);
+                    continue;
                 }
                 Signal::Opened(id, result) => {
                     let succeeded = result.is_ok();
@@ -451,6 +480,7 @@ impl Stage {
         let signals = self.run.signals.clone();
         let mut options = ScreenOptions {
             fps: self.fps,
+            shows_cursor: self.run.pointer,
             cancel,
             ..ScreenOptions::new(self.gpu.clone())
         };
@@ -492,6 +522,30 @@ impl Stage {
     }
 }
 
+fn within((width, height): (u32, u32), most: (u32, u32)) -> (u32, u32) {
+    let (width, height) = (width.max(1), height.max(1));
+    let across = f64::from(most.0) / f64::from(width);
+    let down = f64::from(most.1) / f64::from(height);
+    let scale = across.min(down).min(1.0);
+    let even = |side: u32| ((f64::from(side) * scale / 2.0).round() as u32).max(1) * 2;
+    (even(width), even(height))
+}
+
 fn is_problem(error: &source::Error) -> bool {
     !matches!(error, source::Error::Cancelled)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_the_shape_of_the_receiver() {
+        let limited = |size| within(size, MAX_SIZE);
+        assert_eq!(limited((1920, 1080)), (1920, 1080));
+        assert_eq!(limited((3840, 2160)), (1920, 1080));
+        assert_eq!(limited((1280, 720)), (1280, 720));
+        assert_eq!(limited((3024, 1964)), (1662, 1080));
+        assert_eq!(limited((1080, 1920)), (608, 1080));
+    }
 }

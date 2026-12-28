@@ -15,12 +15,13 @@ use std::time::{Duration, Instant};
 use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType};
 use ashpd::desktop::{PersistMode, ResponseError, Session};
 use ashpd::zbus::{self, Connection};
-use cordless_gpu::{GpuPicture, Layout, Memory, Plane};
+use cordless_gpu::{GpuPicture, Layout, Memory, Part, Plane};
 use pipewire::buffer::Buffer;
 use pipewire::context::ContextRc;
 use pipewire::loop_::Timeout;
 use pipewire::main_loop::MainLoopRc;
 use pipewire::properties::properties;
+use pipewire::spa::buffer::meta::MetaVideoCrop;
 use pipewire::spa::buffer::{ChunkFlags, Data, DataType};
 use pipewire::spa::param::format::{FormatProperties, MediaSubtype, MediaType};
 use pipewire::spa::param::video::{VideoFormat, VideoInfoRaw};
@@ -29,9 +30,12 @@ use pipewire::spa::pod::serialize::PodSerializer;
 use pipewire::spa::pod::{
     object, property, ChoiceValue, Object, Pod, Property, PropertyFlags, Value,
 };
-use pipewire::spa::sys::{SPA_DATA_DmaBuf, SPA_PARAM_BUFFERS_buffers, SPA_PARAM_BUFFERS_dataType};
+use pipewire::spa::sys::{
+    SPA_DATA_DmaBuf, SPA_META_VideoCrop, SPA_PARAM_BUFFERS_buffers, SPA_PARAM_BUFFERS_dataType,
+    SPA_PARAM_META_size, SPA_PARAM_META_type,
+};
 use pipewire::spa::utils::{
-    Choice, ChoiceEnum, ChoiceFlags, Direction, Fraction, Rectangle, SpaTypes,
+    Choice, ChoiceEnum, ChoiceFlags, Direction, Fraction, Id, Rectangle, SpaTypes,
 };
 use pipewire::stream::{Stream, StreamBox, StreamFlags, StreamState};
 use pipewire::{init, keys};
@@ -48,6 +52,9 @@ use crate::{Error, Result};
 const BUFFERS: i32 = 8;
 const MIN_BUFFERS: i32 = 4;
 const MAX_BUFFERS: i32 = 16;
+
+// The encoder does not accept smaller pictures.
+const MIN_WINDOW: u32 = 16;
 
 pub(crate) async fn run(
     screen: Screen,
@@ -241,8 +248,11 @@ async fn receive(
         if let Some(((mut buffer, time), format)) = next.zip(format) {
             if let Some(memory) = memory(&mut buffer, &format) {
                 let size = (format.size().width, format.size().height);
+                let part = window(&buffer, size);
                 let loan: Loan = lent.lend(buffer);
-                let _ = output.send(GpuPicture::new(memory, size, time, loan));
+                let mut picture = GpuPicture::new(memory, size, time, loan);
+                picture.part = part.unwrap_or(picture.part);
+                let _ = output.send(picture);
             }
         }
     }
@@ -283,6 +293,19 @@ fn memory(buffer: &mut Buffer<'_>, format: &VideoInfoRaw) -> Option<Memory> {
     let planes = buffer.datas_mut().iter().map(plane);
     let planes = planes.collect::<Option<_>>()?;
     Some(Memory { layout, planes })
+}
+
+fn window(buffer: &Buffer<'_>, (width, height): (u32, u32)) -> Option<Part> {
+    let crop = buffer.find_meta::<MetaVideoCrop>()?.meta_region();
+    let (from, size) = (crop.position(), crop.size());
+    let (x, y) = (from.x.max(0) as u32, from.y.max(0) as u32);
+    let part = Part {
+        x,
+        y,
+        width: size.width.min(width.checked_sub(x)?),
+        height: size.height.min(height.checked_sub(y)?),
+    };
+    (part.width >= MIN_WINDOW && part.height >= MIN_WINDOW).then_some(part)
 }
 
 #[allow(unsafe_code)]
@@ -376,8 +399,25 @@ fn request_buffers(stream: &Stream) {
             property(SPA_PARAM_BUFFERS_buffers, count),
         ],
     });
-    let buffers = buffers.as_deref().ok().and_then(Pod::from_bytes);
-    if let Some(Err(e)) = buffers.map(|buffers| stream.update_params(&mut [buffers])) {
+    let single = |key, value| Property {
+        key,
+        flags: PropertyFlags::empty(),
+        value,
+    };
+    let crop = serialize(Object {
+        type_: SpaTypes::ObjectParamMeta.as_raw(),
+        id: ParamType::Meta.as_raw(),
+        properties: vec![
+            single(SPA_PARAM_META_type, Value::Id(Id(SPA_META_VideoCrop))),
+            single(
+                SPA_PARAM_META_size,
+                Value::Int(size_of::<MetaVideoCrop>() as i32),
+            ),
+        ],
+    });
+    let requests = [buffers, crop].into_iter().flatten().collect::<Vec<_>>();
+    let mut requests: Vec<_> = requests.iter().filter_map(|r| Pod::from_bytes(r)).collect();
+    if let Err(e) = stream.update_params(&mut requests) {
         warn!("PipeWire: {e}");
     }
 }

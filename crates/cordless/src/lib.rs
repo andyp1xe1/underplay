@@ -42,7 +42,7 @@ mod show;
 use cordless_source::Screen;
 
 pub use app::{from_app, App, AppSound, AppVideo};
-pub use cordless_encode::{Format, Frame, Gpu, GpuPicture};
+pub use cordless_encode::{Fit, Format, Frame, Gpu, GpuPicture, Part};
 pub use cordless_send::{
     discover, find, watch, Answer, CancellationToken, Code, ErrorKind, Receiver, Receivers,
 };

@@ -2,7 +2,7 @@ use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::frame::{Frame, Picture};
+use crate::frame::{Fit, Frame, Picture};
 use crate::schedule::Schedule;
 use crate::{platform, Error, Gpu, GpuPicture, Result};
 
@@ -19,6 +19,8 @@ pub struct Options {
     pub bitrate_kbps: u32,
     /// Maximum keyframe interval.
     pub keyframe_every: Duration,
+    /// How pictures of another shape are fitted. Changed by [`Control::set_fit`].
+    pub fit: Fit,
 }
 
 impl Default for Options {
@@ -29,6 +31,7 @@ impl Default for Options {
             fps: 30,
             bitrate_kbps: 6000,
             keyframe_every: Duration::from_millis(500),
+            fit: Fit::Whole,
         }
     }
 }
@@ -46,7 +49,8 @@ pub(crate) type Output = mpsc::Sender<(Vec<u8>, Duration)>;
 
 pub(crate) trait Backend {
     fn name(&self) -> &str;
-    fn encode(&mut self, picture: &Picture, time: Duration, keyframe: bool) -> Result<()>;
+    fn encode(&mut self, picture: &Picture, fit: Fit, time: Duration, keyframe: bool)
+        -> Result<()>;
     fn set_bitrate(&mut self, kbps: u32) -> Result<()>;
     fn gpu(&self) -> Option<Gpu>;
 }
@@ -73,13 +77,13 @@ fn prove_within(
     let mut encoder = start(output)?;
     let black = Picture::black(settings.width, settings.height);
     for i in 0..3 {
-        encoder.encode(&black, Duration::from_millis(33 * i), i == 0)?;
+        encoder.encode(&black, Fit::Whole, Duration::from_millis(33 * i), i == 0)?;
     }
     match encoded.recv_timeout(limit) {
         Ok((h264, _)) if h264.starts_with(&[0, 0, 0, 1]) || h264.starts_with(&[0, 0, 1]) => Ok(()),
         Ok(_) => Err(Error::Failed("output is not Annex B H.264".into())),
         Err(_) => {
-            encoder.encode(&black, Duration::from_millis(100), false)?;
+            encoder.encode(&black, Fit::Whole, Duration::from_millis(100), false)?;
             Err(Error::Failed("no output".into()))
         }
     }
@@ -96,6 +100,7 @@ struct Slot {
     picture: Option<(Picture, Duration)>,
     keyframe: bool,
     bitrate: Option<u32>,
+    fit: Fit,
     stop: bool,
     failed: Option<Error>,
 }
@@ -127,7 +132,9 @@ pub fn start(options: Options) -> Result<(Encoder, Control, Encoded)> {
         bitrate_kbps: options.bitrate_kbps,
         keyframe_every: ((fps as f64 * options.keyframe_every.as_secs_f64()) as u32).max(1),
     };
-    start_with(settings, platform::open)
+    let (encoder, control, encoded) = start_with(settings, platform::open)?;
+    control.set_fit(options.fit);
+    Ok((encoder, control, encoded))
 }
 
 #[allow(clippy::disallowed_methods)]
@@ -189,7 +196,8 @@ impl Encoder {
     /// encoder is busy and repeats the last one every 200 ms if no new one arrives.
     pub fn push(&mut self, frame: &Frame<'_>, time: Instant) -> Result<()> {
         let screen = self.screen;
-        self.encode(time, || frame.to_picture(screen))
+        let fit = lock(&self.shared.next).fit;
+        self.encode(time, || frame.to_picture(screen, fit))
     }
 
     /// Encodes a picture in the background without copying it, captured at [`GpuPicture::time`].
@@ -235,12 +243,21 @@ impl Encoder {
 }
 
 /// Changes a running [`Encoder`].
+#[derive(Clone)]
 pub struct Control(Arc<Shared>);
 
 impl Control {
     /// Makes the next frame a keyframe. Repeats the last frame if there is no new one.
     pub fn request_keyframe(&self) {
         self.0.change(|slot| slot.keyframe = true);
+    }
+
+    /// Changes how pictures are fitted. A [`Frame`] that was pushed before is not changed.
+    pub fn set_fit(&self, fit: Fit) {
+        self.0.change(|slot| {
+            slot.keyframe |= slot.fit != fit;
+            slot.fit = fit;
+        });
     }
 
     /// Changes the bitrate.
@@ -282,6 +299,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 #[derive(Default)]
 struct Work {
     picture: Option<(Picture, Duration)>,
+    fit: Fit,
     keyframe: bool,
     bitrate: Option<u32>,
 }
@@ -325,6 +343,7 @@ impl Worker {
             if is_due || slot.keyframe || slot.bitrate.is_some() {
                 return Some(Work {
                     picture: slot.picture.take_if(|_| is_due),
+                    fit: slot.fit,
                     keyframe: std::mem::take(&mut slot.keyframe),
                     bitrate: slot.bitrate.take(),
                 });
@@ -352,7 +371,10 @@ impl Worker {
         let Some(due) = self.schedule.next(work.picture, now) else {
             return Ok(());
         };
-        match self.backend.encode(due.picture, due.time, due.keyframe) {
+        match self
+            .backend
+            .encode(due.picture, work.fit, due.time, due.keyframe)
+        {
             Ok(()) => self.schedule.keyframe_encoded(),
             Err(e) => self.restart(&e)?,
         }
@@ -405,7 +427,7 @@ mod tests {
         fn name(&self) -> &str {
             "fake"
         }
-        fn encode(&mut self, p: &Picture, time: Duration, keyframe: bool) -> Result<()> {
+        fn encode(&mut self, p: &Picture, _: Fit, time: Duration, keyframe: bool) -> Result<()> {
             let Picture::Memory(p) = p else {
                 return Err(Error::NoGpuInput);
             };
@@ -462,7 +484,7 @@ mod tests {
 
     fn picture(shade: u8, ms: u64) -> Option<(Picture, Duration)> {
         let data = [shade; 16 * 16 * 4];
-        let picture = Frame::new(&data, 16, 16, Format::Bgra).to_picture((64, 64));
+        let picture = Frame::new(&data, 16, 16, Format::Bgra).to_picture((64, 64), Fit::Whole);
         Some((picture.unwrap(), Duration::from_millis(ms)))
     }
 
@@ -494,7 +516,7 @@ mod tests {
         fn name(&self) -> &str {
             "silent"
         }
-        fn encode(&mut self, _: &Picture, time: Duration, _: bool) -> Result<()> {
+        fn encode(&mut self, _: &Picture, _: Fit, time: Duration, _: bool) -> Result<()> {
             match &self.0 {
                 Some(e) if time >= Duration::from_millis(100) => Err(e.clone()),
                 _ => Ok(()),
@@ -640,10 +662,15 @@ mod tests {
                 })
                 .collect();
             let p = Frame::new(&red_and_blue, w, h, Format::Bgra)
-                .to_picture((1280, 720))
+                .to_picture((1280, 720), Fit::Whole)
                 .unwrap();
-            e.encode(&p, Duration::from_millis(33 * i), i == 0 || i == 45)
-                .unwrap();
+            e.encode(
+                &p,
+                Fit::Whole,
+                Duration::from_millis(33 * i),
+                i == 0 || i == 45,
+            )
+            .unwrap();
             sent.wait_for((i as usize).saturating_sub(MAX_LAG));
         }
         sent.wait_for(60);
@@ -695,7 +722,7 @@ mod tests {
                     })
                     .collect();
                 let frame = Frame::new(&pixels, 320, 180, Format::Bgra);
-                frame.to_picture((1280, 720)).unwrap()
+                frame.to_picture((1280, 720), Fit::Whole).unwrap()
             })
             .collect();
         for i in 0..120 {
@@ -703,7 +730,7 @@ mod tests {
                 e.set_bitrate(1500).unwrap();
             }
             let time = Duration::from_millis(33 * i as u64);
-            e.encode(&noise[i % 4], time, i == 0).unwrap();
+            e.encode(&noise[i % 4], Fit::Whole, time, i == 0).unwrap();
             sent.wait_for(i.saturating_sub(MAX_LAG));
         }
         sent.wait_for(120);

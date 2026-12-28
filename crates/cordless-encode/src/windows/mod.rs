@@ -15,7 +15,7 @@ use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 
 use crate::encoder::{prove, Backend, Output, Settings};
-use crate::frame::Picture;
+use crate::frame::{Fit, Picture};
 use crate::{Error, Gpu, GpuPicture, Result};
 use convert::Converter;
 use gpu::Card;
@@ -131,14 +131,20 @@ impl Backend for Encoder {
         &self.name
     }
 
-    fn encode(&mut self, picture: &Picture, time: Duration, keyframe: bool) -> Result<()> {
+    fn encode(
+        &mut self,
+        picture: &Picture,
+        fit: Fit,
+        time: Duration,
+        keyframe: bool,
+    ) -> Result<()> {
         if keyframe {
             self.transform.request_keyframe()?;
         }
         self.transform.wait_for_input()?;
         let sample = self
             .converter
-            .convert(picture)
+            .convert(picture, fit)
             .map_err(|e| Error::Failed(format!("colour conversion: {e}")))?;
         self.transform
             .encode(&sample, time)

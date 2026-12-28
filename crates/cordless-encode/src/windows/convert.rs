@@ -11,7 +11,9 @@ use windows::Win32::Media::MediaFoundation::*;
 use super::gpu::{make, some, Device};
 use super::video_type;
 use crate::encoder::Settings;
-use crate::frame::{with_borders, Format, Picture, Pixels};
+use cordless_gpu::Part;
+
+use crate::frame::{shown, with_borders, Fit, Format, Picture, Pixels};
 
 const SURFACES: (u32, u32) = (4, 16);
 
@@ -28,6 +30,7 @@ pub(super) struct Converter {
 
 struct Source {
     size: (u32, u32),
+    part: Part,
     upload: Option<(Format, ID3D11Texture2D)>,
     formats: ID3D11VideoProcessorEnumerator,
     processor: ID3D11VideoProcessor,
@@ -58,14 +61,24 @@ impl Converter {
         }
     }
 
-    pub(super) fn convert(&mut self, picture: &Picture) -> Result<IMFSample> {
-        let size = match picture {
-            Picture::Memory(p) => (p.width, p.height),
-            Picture::Gpu(p) => (p.width, p.height),
+    pub(super) fn convert(&mut self, picture: &Picture, fit: Fit) -> Result<IMFSample> {
+        let (size, part) = match picture {
+            Picture::Memory(p) => {
+                let (width, height) = (p.width, p.height);
+                let whole = Part {
+                    x: 0,
+                    y: 0,
+                    width,
+                    height,
+                };
+                ((width, height), whole)
+            }
+            Picture::Gpu(p) => ((p.width, p.height), shown(p.part, self.size, fit)),
         };
-        let mut source = match self.source.take().filter(|s| s.size == size) {
+        let known = self.source.take();
+        let mut source = match known.filter(|s| (s.size, s.part) == (size, part)) {
             Some(source) => source,
-            None => self.source(size)?,
+            None => self.source(size, part)?,
         };
         let texture = match picture {
             Picture::Memory(p) => self.upload(p, &mut source)?,
@@ -135,7 +148,7 @@ impl Converter {
         drawn
     }
 
-    fn source(&self, size: (u32, u32)) -> Result<Source> {
+    fn source(&self, size: (u32, u32), part: Part) -> Result<Source> {
         let rate = DXGI_RATIONAL {
             Numerator: self.fps,
             Denominator: 1,
@@ -150,7 +163,13 @@ impl Converter {
             OutputHeight: self.size.1,
             Usage: D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
         };
-        let shown = self.without_borders(size);
+        let shown = self.without_borders((part.width, part.height));
+        let cut = RECT {
+            left: part.x as i32,
+            top: part.y as i32,
+            right: (part.x + part.width) as i32,
+            bottom: (part.y + part.height) as i32,
+        };
         let black = D3D11_VIDEO_COLOR {
             Anonymous: D3D11_VIDEO_COLOR_0 {
                 RGBA: D3D11_VIDEO_COLOR_RGBA {
@@ -168,10 +187,12 @@ impl Converter {
             context.VideoProcessorSetStreamColorSpace1(&processor, 0, rgb);
             context.VideoProcessorSetOutputColorSpace1(&processor, yuv);
             context.VideoProcessorSetStreamAutoProcessingMode(&processor, 0, false);
+            context.VideoProcessorSetStreamSourceRect(&processor, 0, true, Some(&cut));
             context.VideoProcessorSetStreamDestRect(&processor, 0, true, Some(&shown));
             context.VideoProcessorSetOutputBackgroundColor(&processor, false, &black);
             Ok(Source {
                 size,
+                part,
                 upload: None,
                 formats,
                 processor,
@@ -332,9 +353,9 @@ mod tests {
                 let memory = cordless_gpu::Memory { texture };
                 let size = (width, 720);
                 let picture = GpuPicture::new(memory, size, Instant::now(), in_use.clone());
-                let pictures = [frame.to_picture(OUTPUT), Picture::gpu(picture)];
+                let pictures = [frame.to_picture(OUTPUT, Fit::Whole), Picture::gpu(picture)];
                 for picture in pictures {
-                    let sample = converter.convert(&picture.unwrap()).unwrap();
+                    let sample = converter.convert(&picture.unwrap(), Fit::Whole).unwrap();
                     let (luma, colour) = unsafe { middle_row(&converter, &sample) };
                     let step = shown.len() / STEPS;
                     for n in 0..STEPS {

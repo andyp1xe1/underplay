@@ -146,6 +146,8 @@ trait Backend {
   used directly. Conversion, scaling, repeating, keyframes and restarts are the same for both.
 - `Encoder::gpu` describes what the encoder reads: DMA-BUF layouts on Linux, the Direct3D device on
   Windows. A restart keeps the device, because the source continues to deliver pictures for it.
+- `Fit` decides which part of a picture is shown and where. The same function is used for memory,
+  Linux and Windows. `GpuPicture::part` is a window inside a larger picture.
 - The encoder holds a `GpuPicture` until a newer one replaces it. The source gets its memory back
   when it is dropped.
 - The AMD VA-API scaler writes borders as zeros, which is green in NV12. Borders of a `GpuPicture`
@@ -188,6 +190,10 @@ Virtual is preferred. A copy is for systems where it is not possible.
   never read in quick succession; after a late wake-up the schedule moves instead.
 - The portal shows a dialog for every kind of screen. A `CancellationToken` closes it. The
   permission can be saved and used once instead of the next dialog.
+- GNOME delivers a window inside a picture of the size of the screen, with the window's rectangle
+  (`VideoCrop`), which changes when the window is resized.
+- GNOME sends nothing when only the pointer moves over a window. The pointer is therefore shown at its
+  new place only when the window changes. To be solved with separate pointer data, drawn by us.
 - If the user stops a screen in the desktop, the portal reports it and the PipeWire stream only
   pauses, so both are watched.
 - Screens deliver only `GpuPicture`. `ScreenOptions::gpu` says what the encoder reads, so the encoder
@@ -213,6 +219,8 @@ otherwise be rules for each application:
   receiver shows black in the meantime. The screen returns if the user refuses.
 - Other sources continue until the user has chosen. A refusal changes nothing.
 - The virtual speaker exists for the whole connection, with every source.
+- The video has the receiver's shape, up to 1920x1080. A fixed shape would add borders on both sides
+  and the receiver those above and below.
 - Sound of the application replaces the speaker's while it is used.
 
 `plan.rs` decides and does nothing else. It turns each request and result into actions, which

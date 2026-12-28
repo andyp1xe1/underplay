@@ -28,6 +28,11 @@ pub struct Options {
     /// Receiver volume at the start, from -30 to 0 dB. `None` changes it only if the
     /// receiver does not report a usable one.
     pub volume_db: Option<f64>,
+    /// Time from capture until the receiver plays it, from 50 ms to 2 s. `None` uses what is known to
+    /// work: 170 ms, or 300 ms on LG TVs.
+    ///
+    /// Less makes gaps in the sound more likely, more helps on a bad network.
+    pub delay: Option<Duration>,
     /// Initial and maximum video bitrate.
     pub bitrate_kbps: u32,
     /// Time to keep reconnecting after a lost connection. Zero ends the session.
@@ -46,6 +51,7 @@ impl Default for Options {
             },
             sound: true,
             volume_db: None,
+            delay: None,
             bitrate_kbps: 6000,
             reconnect_for: Duration::from_secs(60),
             cancel: CancellationToken::new(),
@@ -131,6 +137,7 @@ pub fn connect(receiver: &Receiver, options: Options) -> Result<Connecting> {
         options.name,
         options.sound,
         options.volume_db.map(|v| v.clamp(-30.0, 0.0)),
+        options.delay,
         options.storage,
         Box::new(SystemRandom),
     )?;

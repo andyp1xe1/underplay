@@ -77,6 +77,7 @@ pub(crate) struct Connector {
     name: String,
     sound: bool,
     volume: Option<f64>,
+    delay: Option<Duration>,
     pairings: Pairings,
     identity: Identity,
     storage: Arc<dyn Storage>,
@@ -90,11 +91,13 @@ fn storage_error(e: impl std::fmt::Display) -> Error {
 }
 
 impl Connector {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         target: Target,
         name: String,
         sound: bool,
         volume: Option<f64>,
+        delay: Option<Duration>,
         storage: Arc<dyn Storage>,
         mut random: Box<dyn Random + Send>,
     ) -> Result<Connector> {
@@ -108,6 +111,7 @@ impl Connector {
             name,
             sound,
             volume,
+            delay,
             identity: pairings.identity(&mut *random)?,
             pairings,
             storage,
@@ -140,6 +144,7 @@ impl Connector {
                 name: &self.name,
                 sound: self.sound,
                 volume: self.volume,
+                delay: self.delay,
                 ptp,
                 ptp_failed: &|receiver| self.pairings.lacks_ptp(receiver),
             };

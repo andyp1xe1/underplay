@@ -132,6 +132,7 @@ pub(crate) struct Offer<'a> {
     pub(crate) name: &'a str,
     pub(crate) sound: bool,
     pub(crate) volume: Option<f64>,
+    pub(crate) delay: Option<Duration>,
     pub(crate) ptp: bool,
     pub(crate) ptp_failed: &'a dyn Fn(&ReceiverVersion) -> bool,
 }
@@ -217,10 +218,11 @@ impl Live {
             && quirks::supports_ptp(&info, version)
             && Timestamp::from_headers(&response.headers).is_some()
             && !receiver.as_ref().is_some_and(offer.ptp_failed);
-        let latency = Latency::of(&info, offer.sound);
+        let usual = Latency::of(&info, offer.sound);
+        let latency = offer.delay.map_or(usual, Latency::from_delay);
         let media_data = hap
             && offer.sound
-            && latency == Latency::DEFAULT
+            && usual == Latency::DEFAULT
             && quirks::supports_media_data_control(&info, version);
         let mut live = Live {
             sockets: Rc::new(Sockets::bind(&*network, local.ip())?),

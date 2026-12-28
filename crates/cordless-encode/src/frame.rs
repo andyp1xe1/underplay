@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use cordless_gpu::Part;
+
 use crate::{Error, GpuPicture, Result};
 
 /// Pixel format, 8 bits per channel in memory order. Alpha is ignored.
@@ -10,6 +12,17 @@ pub enum Format {
     Bgra,
     /// Red, green, blue, alpha.
     Rgba,
+}
+
+/// How a picture is fitted into a video of another shape.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Fit {
+    /// Shows everything, with black borders if needed.
+    #[default]
+    Whole,
+    /// Leaves no borders. Cuts off the edges if needed.
+    Fill,
 }
 
 /// Frame in memory, top row first.
@@ -39,11 +52,11 @@ impl<'a> Frame<'a> {
         }
     }
 
-    pub(crate) fn to_picture(self, screen: (u32, u32)) -> Result<Picture> {
-        self.to_pixels(screen).map(Picture::Memory)
+    pub(crate) fn to_picture(self, screen: (u32, u32), fit: Fit) -> Result<Picture> {
+        self.to_pixels(screen, fit).map(Picture::Memory)
     }
 
-    fn to_pixels(self, screen: (u32, u32)) -> Result<Pixels> {
+    fn to_pixels(self, screen: (u32, u32), fit: Fit) -> Result<Pixels> {
         check_size((self.width, self.height))?;
         let (w, h) = (self.width as usize, self.height as usize);
         let row = w * 4;
@@ -52,16 +65,26 @@ impl<'a> Frame<'a> {
                 "frame data is shorter than stride * height".into(),
             ));
         }
-        let (width, height) = with_borders((self.width, self.height), screen);
+        let whole = Part {
+            x: 0,
+            y: 0,
+            width: self.width,
+            height: self.height,
+        };
+        let part = shown(whole, screen, fit);
+        let (width, height) = with_borders((part.width, part.height), screen);
+        let (w, h) = (part.width as usize, part.height as usize);
+        let (x, y) = (part.x as usize * 4, part.y as usize);
+        let row = w * 4;
         let (full_w, full_h) = (width as usize, height as usize);
         let left = (full_w - w) / 2 * 4;
         let right = (full_w - w) * 4 - left;
         let top = (full_h - h) / 2;
         let mut data = Vec::with_capacity(full_w * full_h * 4);
         data.resize(top * full_w * 4, 0);
-        for r in self.data.chunks(self.stride).take(h) {
+        for r in self.data.chunks(self.stride).skip(y).take(h) {
             data.resize(data.len() + left, 0);
-            data.extend_from_slice(&r[..row]);
+            data.extend_from_slice(&r[x..x + row]);
             data.resize(data.len() + right, 0);
         }
         data.resize(full_w * full_h * 4, 0);
@@ -80,6 +103,21 @@ fn check_size((width, height): (u32, u32)) -> Result<()> {
     }
     let message = format!("unsupported picture size {width}x{height}");
     Err(Error::InvalidInput(message))
+}
+
+pub(crate) fn shown(part: Part, (sw, sh): (u32, u32), fit: Fit) -> Part {
+    if fit == Fit::Whole {
+        return part;
+    }
+    let scale = |a: u32, b: u32, c: u32| (u64::from(a) * u64::from(b) / u64::from(c)) as u32;
+    let width = part.width.min(scale(part.height, sw, sh).max(1));
+    let height = part.height.min(scale(part.width, sh, sw).max(1));
+    Part {
+        x: part.x + (part.width - width) / 2,
+        y: part.y + (part.height - height) / 2,
+        width,
+        height,
+    }
 }
 
 pub(crate) fn with_borders((w, h): (u32, u32), (sw, sh): (u32, u32)) -> (u32, u32) {
@@ -116,7 +154,13 @@ pub(crate) enum Picture {
 
 impl Picture {
     pub(crate) fn gpu(picture: GpuPicture) -> Result<Picture> {
-        check_size((picture.width, picture.height))?;
+        let (width, height, part) = (picture.width, picture.height, picture.part);
+        check_size((width, height))?;
+        check_size((part.width, part.height))?;
+        if part.x + part.width > width || part.y + part.height > height {
+            let message = "the part is larger than the picture";
+            return Err(Error::InvalidInput(message.into()));
+        }
         Ok(Picture::Gpu(Arc::new(picture)))
     }
 
@@ -142,7 +186,7 @@ mod tests {
         }
         let mut f = Frame::new(&data, 16, 16, Format::Rgba);
         f.stride = 80;
-        let p = f.to_pixels((1920, 1920)).unwrap();
+        let p = f.to_pixels((1920, 1920), Fit::Whole).unwrap();
         assert_eq!(p.data.as_ref().len(), 16 * 16 * 4);
         assert!(p.data.as_ref().iter().all(|&b| b == 9));
     }
@@ -152,7 +196,7 @@ mod tests {
         let white = |w: u32, h: u32| {
             let data = vec![255u8; (w * h * 4) as usize];
             Frame::new(&data, w, h, Format::Bgra)
-                .to_pixels((1920, 1080))
+                .to_pixels((1920, 1080), Fit::Whole)
                 .unwrap()
         };
         let at = |p: &Pixels, x: u32, y: u32| p.data.as_ref()[((y * p.width + x) * 4) as usize];
@@ -178,16 +222,51 @@ mod tests {
     fn rejects_invalid_frames() {
         let data = vec![0u8; 16 * 16 * 4];
         assert!(Frame::new(&data, 16, 16, Format::Bgra)
-            .to_pixels((1920, 1080))
+            .to_pixels((1920, 1080), Fit::Whole)
             .is_ok());
         assert!(Frame::new(&data, 16, 17, Format::Bgra)
-            .to_pixels((1920, 1080))
+            .to_pixels((1920, 1080), Fit::Whole)
             .is_err());
         assert!(Frame::new(&data, 0, 16, Format::Bgra)
-            .to_pixels((1920, 1080))
+            .to_pixels((1920, 1080), Fit::Whole)
             .is_err());
         assert!(Frame::new(&data, u32::MAX, u32::MAX, Format::Bgra)
-            .to_pixels((1920, 1080))
+            .to_pixels((1920, 1080), Fit::Whole)
             .is_err());
+    }
+
+    #[test]
+    fn fills_the_output_by_cutting_off_the_edges() {
+        let numbers: Vec<u8> = (0..80 * 40)
+            .flat_map(|n| [(n % 80) as u8, (n / 80) as u8, 0, 0])
+            .collect();
+        let frame = Frame::new(&numbers, 80, 40, Format::Bgra);
+        let p = frame.to_pixels((1000, 1000), Fit::Fill).unwrap();
+        assert_eq!((p.width, p.height), (40, 40));
+        assert_eq!(p.data.as_ref()[..2], [20, 0]);
+        let p = frame.to_pixels((400, 100), Fit::Fill).unwrap();
+        assert_eq!((p.width, p.height), (80, 20));
+        assert_eq!(p.data.as_ref()[..2], [0, 10]);
+    }
+
+    #[test]
+    fn a_part_is_cut_from_its_own_middle() {
+        let window = Part {
+            x: 100,
+            y: 50,
+            width: 600,
+            height: 300,
+        };
+        assert_eq!(shown(window, (1920, 1080), Fit::Whole), window);
+        let filled = shown(window, (1000, 1000), Fit::Fill);
+        assert_eq!(
+            filled,
+            Part {
+                x: 250,
+                y: 50,
+                width: 300,
+                height: 300
+            }
+        );
     }
 }

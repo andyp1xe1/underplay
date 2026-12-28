@@ -76,6 +76,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         fps: format.max_fps.min(30),
         bitrate_kbps: format.bitrate_kbps,
         keyframe_every: format.keyframe_every,
+        ..Options::default()
     })?;
     let sender = std::thread::spawn(move || -> cordless_send::Result<()> {
         for (h264, time) in encoded {

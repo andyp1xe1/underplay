@@ -1,7 +1,8 @@
 // Encoder settings follow doubletake `internal/airplay/capture.go` (LGPL-3.0-or-later).
 //
-// The first scaler (`fit`) draws borders, in RGB because AMD's writes them as zeros, which is
-// black only there. It does nothing while its output (`fitted`) is the same as its input.
+// The first scaler (`crop`) cuts out the part that is shown, the second one (`fit`) draws borders, in
+// RGB because AMD's writes them as zeros, which is black only there. Each does nothing while its
+// output (`cropped`, `fitted`) is the same as its input.
 
 use std::fs::File;
 use std::io::{Seek, SeekFrom};
@@ -9,7 +10,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use cordless_gpu::Layout;
+use cordless_gpu::{Layout, Part};
 
 use gstreamer as gst;
 use gstreamer::glib;
@@ -20,7 +21,7 @@ use gstreamer_app as gst_app;
 use gstreamer_video as gst_video;
 
 use crate::encoder::{prove, Backend, Output, Settings};
-use crate::frame::{with_borders, Format, Picture};
+use crate::frame::{shown, with_borders, Fit, Format, Picture};
 use crate::{Error, Gpu, GpuPicture, Result};
 
 // Full-range RGB with BT.709 transfer and primaries. With GStreamer's default, sRGB transfer,
@@ -90,7 +91,8 @@ fn chain(encoder: &str) -> Option<(String, &'static [(&'static str, &'static str
             format!("{chip}postproc")
         };
         let front = format!(
-            "{scaler} name=fit add-borders=true ! capsfilter name=fitted \
+            "{scaler} name=crop ! capsfilter name=cropped \
+             ! {scaler} name=fit add-borders=true ! capsfilter name=fitted \
              ! {scaler} ! video/x-raw(memory:VAMemory)"
         );
         return Some((front, VA));
@@ -108,10 +110,11 @@ struct Pipeline {
     pipeline: gst::Pipeline,
     input: gst_app::AppSrc,
     encoder: gst::Element,
+    cropped: Option<gst::Element>,
     fitted: Option<gst::Element>,
     layouts: Vec<Layout>,
     size: (u32, u32),
-    kind: Option<Kind>,
+    kind: Option<(Kind, Part)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -157,10 +160,25 @@ impl Kind {
         }
     }
 
-    fn size(self) -> (u32, u32) {
+    fn whole(self) -> Part {
         let (Kind::Memory(width, height, _) | Kind::Gpu(width, height, _)) = self;
-        (width, height)
+        Part {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        }
     }
+}
+
+fn rgb((width, height): (u32, u32)) -> gst::Caps {
+    gst::Caps::builder("video/x-raw")
+        .features(["memory:VAMemory"])
+        .field("format", "BGRx")
+        .field("width", width as i32)
+        .field("height", height as i32)
+        .field("pixel-aspect-ratio", gst::Fraction::new(1, 1))
+        .build()
 }
 
 fn layouts(scaler: &gst::Element) -> Vec<Layout> {
@@ -288,6 +306,7 @@ impl Pipeline {
             name: name.to_owned(),
             input,
             encoder,
+            cropped: pipeline_part("cropped"),
             fitted: pipeline_part("fitted"),
             layouts: pipeline_part("fit").as_ref().map_or_else(Vec::new, layouts),
             size: (s.width, s.height),
@@ -300,26 +319,24 @@ impl Pipeline {
         Ok(p)
     }
 
-    fn expect(&mut self, kind: Kind) -> std::result::Result<(), glib::BoolError> {
+    fn expect(&mut self, kind: Kind, part: Part) -> std::result::Result<(), glib::BoolError> {
         let caps = kind.caps()?;
-        if let Some(fitted) = &self.fitted {
-            let has_borders = with_borders(kind.size(), self.size) != kind.size();
-            let after = if has_borders {
-                let (width, height) = self.size;
-                gst::Caps::builder("video/x-raw")
-                    .features(["memory:VAMemory"])
-                    .field("format", "BGRx")
-                    .field("width", width as i32)
-                    .field("height", height as i32)
-                    .field("pixel-aspect-ratio", gst::Fraction::new(1, 1))
-                    .build()
-            } else {
-                caps.clone()
-            };
-            fitted.set_property("caps", after);
+        let size = (part.width, part.height);
+        let is_cropped = part != kind.whole();
+        let cropped = if is_cropped { rgb(size) } else { caps.clone() };
+        let has_borders = with_borders(size, self.size) != size;
+        let fitted = if has_borders {
+            rgb(self.size)
+        } else {
+            cropped.clone()
+        };
+        for (filter, caps) in [(&self.cropped, cropped), (&self.fitted, fitted)] {
+            if let Some(filter) = filter {
+                filter.set_property("caps", caps);
+            }
         }
         self.input.set_caps(Some(&caps));
-        self.kind = Some(kind);
+        self.kind = Some((kind, part));
         Ok(())
     }
 
@@ -350,13 +367,17 @@ impl Backend for Pipeline {
         &self.name
     }
 
-    fn encode(&mut self, p: &Picture, time: Duration, keyframe: bool) -> Result<()> {
+    fn encode(&mut self, p: &Picture, fit: Fit, time: Duration, keyframe: bool) -> Result<()> {
         if let Some(e) = self.problem() {
             return Err(e);
         }
         let kind = Kind::of(p);
-        if self.kind != Some(kind) {
-            self.expect(kind)
+        let part = match p {
+            Picture::Memory(_) => kind.whole(),
+            Picture::Gpu(p) => shown(p.part, self.size, fit),
+        };
+        if self.kind != Some((kind, part)) {
+            self.expect(kind, part)
                 .map_err(|e| Error::Failed(e.to_string()))?;
         }
         if keyframe {
@@ -372,6 +393,10 @@ impl Backend for Pipeline {
         };
         if let Some(b) = buffer.get_mut() {
             b.set_pts(gst::ClockTime::try_from(time).ok());
+            if part != kind.whole() {
+                let rectangle = (part.x, part.y, part.width, part.height);
+                gst_video::VideoCropMeta::add(b, rectangle);
+            }
         }
         self.input.push_buffer(buffer).map(|_| ()).map_err(|e| {
             self.problem()
@@ -511,9 +536,12 @@ mod tests {
         encoder: &mut dyn Backend,
         encoded: &mpsc::Receiver<(Vec<u8>, Duration)>,
         p: &Picture,
+        fit: Fit,
         at: u64,
     ) -> Vec<u8> {
-        encoder.encode(p, Duration::from_millis(at), true).unwrap();
+        encoder
+            .encode(p, fit, Duration::from_millis(at), true)
+            .unwrap();
         encoded.recv_timeout(Duration::from_secs(5)).unwrap().0
     }
 
@@ -524,8 +552,9 @@ mod tests {
         let (output, encoded) = mpsc::channel();
         let mut encoder = open(&settings(1280, 720), None, output).unwrap();
         let pixels = greys(1280, 720);
-        let picture = Frame::new(&pixels, 1280, 720, Format::Bgra).to_picture((1280, 720));
-        let h264 = encode(encoder.as_mut(), &encoded, &picture.unwrap(), 0);
+        let picture =
+            Frame::new(&pixels, 1280, 720, Format::Bgra).to_picture((1280, 720), Fit::Whole);
+        let h264 = encode(encoder.as_mut(), &encoded, &picture.unwrap(), Fit::Whole, 0);
         check(h264, 0..1280);
     }
 
@@ -549,7 +578,36 @@ mod tests {
                 let picture = in_graphics_memory(layout, size, in_use.clone());
                 let picture = Picture::gpu(picture).unwrap();
                 at += 33;
-                check(encode(encoder.as_mut(), &encoded, &picture, at), shown);
+                check(
+                    encode(encoder.as_mut(), &encoded, &picture, Fit::Whole, at),
+                    shown,
+                );
+            }
+        }
+        for (fit, size) in [(Fit::Whole, (640, 360)), (Fit::Fill, (640, 400))] {
+            let layout = encoder.gpu().unwrap().layouts[0];
+            let mut picture = in_graphics_memory(layout, (1280, 720), in_use.clone());
+            let steps = 16;
+            picture.part = Part {
+                x: 1280 / STEPS as u32 * 8,
+                y: 100,
+                width: size.0,
+                height: size.1,
+            };
+            at += 33;
+            let picture = Picture::gpu(picture).unwrap();
+            let h264 = encode(encoder.as_mut(), &encoded, &picture, fit, at);
+            let sample = decode(h264);
+            let info = gst_video::VideoInfo::from_caps(sample.caps().unwrap()).unwrap();
+            let data = sample.buffer().unwrap().map_readable().unwrap();
+            let luma = &data[info.stride()[0] as usize * 360..];
+            for n in 0..steps {
+                let wanted = 16 + ((n + 8) * 8 * 219 + 127) / 255;
+                let got = luma[n * 80 + 40] as usize;
+                assert!(
+                    got.abs_diff(wanted) <= 2,
+                    "{fit:?} {n}: {got} instead of {wanted}"
+                );
             }
         }
         drop(encoder);

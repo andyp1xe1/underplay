@@ -44,9 +44,9 @@ mod platform;
 mod progress;
 mod schedule;
 
-pub use cordless_gpu::{Gpu, GpuPicture};
+pub use cordless_gpu::{Gpu, GpuPicture, Part};
 pub use encoder::{start, Control, Encoded, Encoder, Options};
-pub use frame::{Format, Frame};
+pub use frame::{Fit, Format, Frame};
 
 /// Error returned by this crate.
 #[derive(Debug, Clone, PartialEq, Eq)]
