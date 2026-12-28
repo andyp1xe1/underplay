@@ -47,12 +47,14 @@ mod bridge {
 
 use std::pin::Pin;
 
-use cordless_send::{watch, Answer, CancellationToken, Code, Receiver};
+use cordless::{
+    show, watch, Answer, CancellationToken, Code, End, Error, ErrorKind, Kind, Options, Receiver,
+    Source, Step, Tv,
+};
 use cordless_storage::{Directory, Storage};
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QList, QString, QStringList, QVariant};
 
-use crate::show::{Problem, Show, Step, What};
 use crate::style;
 
 const IDLE: &str = "idle";
@@ -87,7 +89,7 @@ pub struct AppState {
     accent: QString,
     found: Vec<Receiver>,
     watching: CancellationToken,
-    show: Option<Show>,
+    tv: Option<Tv>,
     answer: Option<Answer>,
     next: Option<String>,
 }
@@ -98,7 +100,7 @@ impl Default for AppState {
             receivers: QList::default(),
             opened: QString::default(),
             target: QString::default(),
-            mode: name(saved_mode()).into(),
+            mode: name(saved_mode().kind()).into(),
             phase: IDLE.into(),
             note: QString::default(),
             is_on: false,
@@ -107,7 +109,7 @@ impl Default for AppState {
             accent: QString::default(),
             found: Vec::new(),
             watching: CancellationToken::new(),
-            show: None,
+            tv: None,
             answer: None,
             next: None,
         }
@@ -171,8 +173,8 @@ impl bridge::App {
 
     fn choose(mut self: Pin<&mut Self>, mode: &QString) {
         self.as_mut().set_mode(mode.clone());
-        if let Some(show) = &self.show {
-            show.change(what(&mode.to_string()));
+        if let Some(tv) = &self.tv {
+            tv.change(source(&mode.to_string()));
         }
         if let Some(storage) = Directory::for_app("cordless") {
             let _ = storage.save(SAVED_MODE, mode.to_string().as_bytes());
@@ -200,91 +202,122 @@ impl bridge::App {
 
     fn end(mut self: Pin<&mut Self>) {
         self.as_mut().rust_mut().answer = None;
-        if let Some(show) = &self.show {
-            show.stop();
+        if let Some(tv) = &self.tv {
+            tv.stop();
             self.set_phase(STOPPING.into());
         }
     }
 
+    #[allow(clippy::disallowed_methods)]
     fn act(mut self: Pin<&mut Self>, name: String) {
-        if self.show.is_some() {
+        if self.tv.is_some() {
             self.as_mut().rust_mut().next = Some(name);
             return self.end();
         }
         let receiver = self.found.iter().find(|r| r.name() == name).cloned();
         let Some(receiver) = receiver else {
-            return self.ended(Some(Problem("Not found".into())));
+            return self.ended("Not found");
         };
         self.as_mut().set_target(name.into());
         self.as_mut().set_phase(CONNECTING.into());
         let thread = self.qt_thread();
-        let mode = what(&self.mode.to_string());
-        let show = Show::start(receiver, mode, move |step| {
-            let _ = thread.queue(move |app| app.step(step));
-        });
-        self.rust_mut().show = Some(show);
+        match show(
+            &receiver,
+            source(&self.mode.to_string()),
+            Options::default(),
+        ) {
+            Err(error) => self.ended(&describe(&error)),
+            Ok((tv, steps)) => {
+                self.rust_mut().tv = Some(tv);
+                std::thread::spawn(move || {
+                    for step in steps {
+                        let _ = thread.queue(move |app| app.step(step));
+                    }
+                });
+            }
+        }
     }
 
     fn step(mut self: Pin<&mut Self>, step: Step) {
-        if let Step::Ended(problem) = step {
-            return self.ended(problem);
+        if let Step::Ended(end) = step {
+            return self.ended(&match end {
+                End::ByReceiver => "Ended on the TV".into(),
+                End::Refused => "Nothing was chosen".into(),
+                End::Failed(error) => describe(&error),
+                _ => String::new(),
+            });
         }
         if self.phase == STOPPING.into() {
             return;
         }
         let phase = match step {
-            Step::Waiting => APPROVAL,
+            Step::AwaitingApproval => APPROVAL,
             Step::Code(code, answer) => {
                 self.as_mut().set_is_pin(code == Code::Pin);
                 self.as_mut().rust_mut().answer = Some(answer);
                 CODE
             }
-            Step::Choosing => CHOOSING,
+            Step::Opening(_) => CHOOSING,
             Step::Interrupted => INTERRUPTED,
-            Step::Showing(what) => {
-                self.as_mut().set_mode(name(what).into());
+            Step::Showing(kind) => {
+                self.as_mut().set_mode(name(kind).into());
                 SHOWING
             }
-            Step::Ended(_) => return,
+            _ => return,
         };
         self.set_phase(phase.into());
     }
 
-    fn ended(mut self: Pin<&mut Self>, problem: Option<Problem>) {
+    fn ended(mut self: Pin<&mut Self>, note: &str) {
         let mut state = self.as_mut().rust_mut();
-        (state.show, state.answer) = (None, None);
+        (state.tv, state.answer) = (None, None);
         let next = state.next.take();
         self.as_mut().set_target(QString::default());
         self.as_mut().set_phase(IDLE.into());
         if let Some(next) = next {
             return self.act(next);
         }
-        let Problem(note) = problem.unwrap_or(Problem(String::new()));
         self.as_mut().set_note(note.into());
         self.set_is_on(false);
     }
 }
 
-fn what(mode: &str) -> What {
+fn describe(error: &Error) -> String {
+    let Error::Send(error) = error else {
+        return error.to_string();
+    };
+    let known = match error.kind() {
+        ErrorKind::NotAccepted => "Not accepted",
+        ErrorKind::WrongCode => "Wrong code",
+        ErrorKind::Unreachable | ErrorKind::NotFound => "Does not answer",
+        ErrorKind::NotAllowed => "Does not allow this computer",
+        ErrorKind::HomeMembersOnly => "Allows only members of its Apple Home",
+        ErrorKind::OwnerOnly => "Allows only its own user",
+        _ => return error.to_string(),
+    };
+    known.into()
+}
+
+fn source(mode: &str) -> Source {
     match mode {
-        THIS => What::ThisScreen,
-        WINDOW => What::Window,
-        _ => What::SecondScreen,
+        THIS => Source::Existing,
+        WINDOW => Source::Window,
+        _ => Source::Virtual,
     }
 }
 
-fn name(what: What) -> &'static str {
-    match what {
-        What::SecondScreen => SECOND,
-        What::ThisScreen => THIS,
-        What::Window => WINDOW,
+fn name(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Existing => THIS,
+        Kind::Window => WINDOW,
+        _ => SECOND,
     }
 }
 
-fn saved_mode() -> What {
+fn saved_mode() -> Source {
     let storage = Directory::for_app("cordless");
     let saved = storage.and_then(|s| s.load(SAVED_MODE).ok().flatten());
-    what(&String::from_utf8_lossy(&saved.unwrap_or_default()))
+    source(&String::from_utf8_lossy(&saved.unwrap_or_default()))
 }
 
 fn kind(model: Option<&str>) -> &str {
@@ -309,9 +342,9 @@ mod tests {
 
     #[test]
     fn every_mode_has_a_name() {
-        for mode in [What::SecondScreen, What::ThisScreen, What::Window] {
-            assert_eq!(what(name(mode)), mode);
+        for kind in [Kind::Virtual, Kind::Existing, Kind::Window] {
+            assert_eq!(source(name(kind)).kind(), kind);
         }
-        assert_eq!(what(""), What::SecondScreen);
+        assert_eq!(source("").kind(), Kind::Virtual);
     }
 }

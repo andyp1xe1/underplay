@@ -36,7 +36,7 @@ pub enum ErrorKind {
 }
 
 /// Error returned by this crate.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error {
     kind: ErrorKind,
     message: String,

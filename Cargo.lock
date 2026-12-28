@@ -233,6 +233,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9885fa71e26b8ab7855e2ec7cae6e9b380edff76cd052e07c683a0319d51b3a2"
 
 [[package]]
+name = "cordless"
+version = "0.1.0"
+dependencies = [
+ "cordless-encode",
+ "cordless-send",
+ "cordless-source",
+ "cordless-storage",
+ "ctrlc",
+ "log",
+]
+
+[[package]]
 name = "cordless-encode"
 version = "0.1.0"
 dependencies = [
@@ -285,8 +297,6 @@ dependencies = [
  "ashpd",
  "cordless-encode",
  "cordless-gpu",
- "cordless-send",
- "cordless-storage",
  "ctrlc",
  "futures-core",
  "log",

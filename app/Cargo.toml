@@ -1,5 +1,5 @@
 [package]
-name = "cordless"
+name = "cordless-app"
 description = "Shows this computer on a TV"
 version = "0.1.0"
 edition = "2021"
@@ -9,9 +9,7 @@ license = "GPL-3.0-or-later"
 [workspace]
 
 [dependencies]
-cordless-encode = { path = "../crates/cordless-encode" }
-cordless-send = { path = "../crates/cordless-send" }
-cordless-source = { path = "../crates/cordless-source" }
+cordless = { path = "../crates/cordless" }
 cordless-storage = { path = "../crates/cordless-storage" }
 cxx = "1"
 cxx-qt = "0.10"
@@ -24,6 +22,10 @@ tokio = { version = "1", default-features = false, features = ["macros", "rt"] }
 
 [build-dependencies]
 cxx-qt-build = "0.10"
+
+[[bin]]
+name = "cordless"
+path = "src/main.rs"
 
 [lints.rust]
 unsafe_code = "deny"

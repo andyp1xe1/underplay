@@ -286,10 +286,19 @@ checksum = "9885fa71e26b8ab7855e2ec7cae6e9b380edff76cd052e07c683a0319d51b3a2"
 name = "cordless"
 version = "0.1.0"
 dependencies = [
- "ashpd",
  "cordless-encode",
  "cordless-send",
  "cordless-source",
+ "cordless-storage",
+ "log",
+]
+
+[[package]]
+name = "cordless-app"
+version = "0.1.0"
+dependencies = [
+ "ashpd",
+ "cordless",
  "cordless-storage",
  "cxx",
  "cxx-qt",

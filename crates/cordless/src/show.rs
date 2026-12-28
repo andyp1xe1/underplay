@@ -1,0 +1,497 @@
+use std::collections::VecDeque;
+use std::sync::mpsc::{self, Receiver as Queue, Sender};
+use std::sync::{Arc, OnceLock};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use cordless_encode::{start, Control, Encoded, Encoder, Format, Frame, Gpu};
+use cordless_send::{connect, CancellationToken, Event, Receiver, Session, StopReason, Video};
+use cordless_source::{
+    self as source, OpenScreen, OpenSpeaker, Pictures, ScreenOptions, Sound, Speaker,
+};
+use cordless_storage::{Directory, Memory, Storage};
+
+use crate::app::{App, Heard};
+use crate::plan::{Action, Finish, Plan};
+use crate::{End, Error, Kind, Result, Source, Step};
+
+const MAX_SIZE: (u32, u32) = (1920, 1080);
+const MAX_FPS: u32 = 60;
+const PERMISSION: &str = "screen";
+// The speaker is not heard for this long after sound of the application.
+const APP_SOUND_LASTS: Duration = Duration::from_millis(500);
+
+/// Options of [`show()`].
+#[derive(Clone)]
+pub struct Options {
+    /// Name of this computer, shown by the receiver.
+    pub name: String,
+    /// Keeps the keys of paired receivers, including a private key, and the desktop's permission for
+    /// a virtual screen.
+    pub storage: Arc<dyn Storage>,
+    /// Initial and maximum video bitrate.
+    pub bitrate_kbps: u32,
+    /// Ends the show, like dropping [`Tv`].
+    pub cancel: CancellationToken,
+}
+
+impl Default for Options {
+    fn default() -> Options {
+        Options {
+            name: "Cordless".into(),
+            storage: match Directory::for_app("cordless") {
+                Some(directory) => Arc::new(directory),
+                None => Arc::new(Memory::default()),
+            },
+            bitrate_kbps: 10_000,
+            cancel: CancellationToken::new(),
+        }
+    }
+}
+
+enum Signal {
+    Change(Source),
+    Opened(u32, source::Result<Capture>),
+    PicturesEnded(u32, Option<Error>),
+    Session(Event),
+}
+
+/// Show on a receiver. Dropping it ends the show and waits until the receiver is told.
+pub struct Tv {
+    signals: Sender<Signal>,
+    size: Arc<OnceLock<(u32, u32)>>,
+    cancel: CancellationToken,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Tv {
+    /// Shows something else, without connecting again.
+    ///
+    /// If the user has to choose, the old source is shown until then. A virtual screen ends before,
+    /// so that it cannot be chosen, and returns if the user refuses. Can be used at any time, also
+    /// while the receiver is being connected.
+    pub fn change(&self, source: Source) {
+        let _ = self.signals.send(Signal::Change(source));
+    }
+
+    /// Returns the size of the video in pixels. `None` until the receiver is connected.
+    pub fn size(&self) -> Option<(u32, u32)> {
+        self.size.get().copied()
+    }
+
+    /// Ends the show without waiting. [`Step::Ended`] follows.
+    pub fn stop(&self) {
+        self.cancel.cancel();
+    }
+}
+
+impl Drop for Tv {
+    fn drop(&mut self) {
+        self.stop();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Steps of a show, each when it happens. The last one is [`Step::Ended`].
+pub struct Steps(Queue<Step>);
+
+impl Iterator for Steps {
+    type Item = Step;
+
+    fn next(&mut self) -> Option<Step> {
+        self.0.recv().ok()
+    }
+}
+
+/// Connects to a receiver and shows `source` on it.
+///
+/// Returns at once. The receiver becomes a speaker of this computer with its name.
+///
+/// # Errors
+///
+/// If the saved pairings cannot be read. All other errors are a [`Step::Ended`].
+pub fn show(receiver: &Receiver, source: Source, options: Options) -> Result<(Tv, Steps)> {
+    let cancel = options.cancel.child_token();
+    let steps = connect(
+        receiver,
+        cordless_send::Options {
+            name: options.name,
+            storage: options.storage.clone(),
+            bitrate_kbps: options.bitrate_kbps,
+            cancel: cancel.clone(),
+            ..Default::default()
+        },
+    )?;
+    let (signals, received) = mpsc::channel();
+    let (output, shown) = mpsc::channel();
+    let _ = signals.send(Signal::Change(source));
+    let size = Arc::new(OnceLock::new());
+    let run = Run {
+        name: receiver.name(),
+        storage: options.storage,
+        size: size.clone(),
+        cancel: cancel.clone(),
+        signals: signals.clone(),
+        output,
+    };
+    let thread = spawn(move || run.all(steps, received));
+    let tv = Tv {
+        signals,
+        size,
+        cancel,
+        thread: Some(thread),
+    };
+    Ok((tv, Steps(shown)))
+}
+
+#[allow(clippy::disallowed_methods)]
+fn spawn<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> JoinHandle<T> {
+    std::thread::spawn(work)
+}
+
+#[allow(clippy::disallowed_methods)]
+fn now() -> Instant {
+    Instant::now()
+}
+
+struct Run {
+    name: String,
+    storage: Arc<dyn Storage>,
+    size: Arc<OnceLock<(u32, u32)>>,
+    cancel: CancellationToken,
+    signals: Sender<Signal>,
+    output: Sender<Step>,
+}
+
+impl Run {
+    fn step(&self, step: Step) {
+        let _ = self.output.send(step);
+    }
+
+    fn all(self, steps: cordless_send::Connecting, signals: Queue<Signal>) {
+        let output = self.output.clone();
+        let cancel = self.cancel.clone();
+        let end = self.connected(steps, signals);
+        let is_stopped = cancel.is_cancelled();
+        cancel.cancel();
+        let _ = output.send(Step::Ended(match end {
+            Err(_) if is_stopped => End::Stopped,
+            Err(error) => End::Failed(error),
+            Ok(end) => end,
+        }));
+    }
+
+    fn connected(self, steps: cordless_send::Connecting, signals: Queue<Signal>) -> Result<End> {
+        for step in steps {
+            match step {
+                cordless_send::Step::AwaitingApproval => self.step(Step::AwaitingApproval),
+                cordless_send::Step::Code(code, answer) => self.step(Step::Code(code, answer)),
+                cordless_send::Step::Failed(error) => return Err(error.into()),
+                cordless_send::Step::Connected(session, video, sound) => {
+                    return self.stream(session, video, sound, signals);
+                }
+                _ => {}
+            }
+        }
+        Ok(End::Stopped)
+    }
+
+    fn stream(
+        self,
+        session: Session,
+        video: Video,
+        sound: cordless_send::Sound,
+        signals: Queue<Signal>,
+    ) -> Result<End> {
+        let format = video.format();
+        let size = (format.width.min(MAX_SIZE.0), format.height.min(MAX_SIZE.1));
+        let fps = format.max_fps.min(MAX_FPS);
+        let (encoder, control, encoded) = start(cordless_encode::Options {
+            width: size.0,
+            height: size.1,
+            fps,
+            bitrate_kbps: format.bitrate_kbps,
+            keyframe_every: format.keyframe_every,
+        })?;
+        let _ = self.size.set(size);
+        let gpu = encoder.gpu()?;
+        let (heard, sounds) = mpsc::channel();
+        let speaker = match self.open_speaker(heard.clone()) {
+            Ok(speaker) => Some(speaker),
+            Err(error) => {
+                self.step(Step::Problem(error.into()));
+                None
+            }
+        };
+        let cancel = self.cancel.clone();
+        let events = self.signals.clone();
+        let threads = [
+            spawn(move || send(encoded, video)),
+            spawn(move || play(sounds, sound)),
+            spawn(move || watch(&session, &control, &events)),
+        ];
+        let stage = Stage {
+            run: self,
+            gpu,
+            size,
+            fps,
+            heard,
+            plan: Plan::default(),
+            encoder: Some(encoder),
+            opening: None,
+            opened: None,
+            refusal: None,
+            app: None,
+            live: None,
+        };
+        let end = stage.run(signals);
+        cancel.cancel();
+        drop(speaker);
+        for thread in threads {
+            let _ = thread.join();
+        }
+        end
+    }
+
+    fn open_speaker(&self, heard: Sender<Heard>) -> source::Result<OpenSpeaker> {
+        let (speaker, sound) = source::speaker(Speaker::Virtual(&self.name))?;
+        spawn(move || listen(sound, &heard));
+        Ok(speaker)
+    }
+}
+
+fn send(encoded: Encoded, mut video: Video) {
+    for (h264, time) in encoded {
+        if video.send(&h264, time).is_err() {
+            return;
+        }
+    }
+}
+
+fn listen(sound: Sound, heard: &Sender<Heard>) {
+    for pcm in sound {
+        if heard.send(Heard::Speaker(pcm)).is_err() {
+            return;
+        }
+    }
+}
+
+fn play(sounds: Queue<Heard>, mut tv: cordless_send::Sound) {
+    let mut app_until = None;
+    for sound in sounds {
+        let (samples, time) = match sound {
+            Heard::App((samples, time)) => {
+                app_until = Some(time + APP_SOUND_LASTS);
+                (samples, time)
+            }
+            Heard::Speaker((_, time)) if app_until.is_some_and(|until| time < until) => continue,
+            Heard::Speaker(pcm) => pcm,
+        };
+        if tv.send(&samples, time).is_err() {
+            return;
+        }
+    }
+}
+
+fn watch(session: &Session, control: &Control, signals: &Sender<Signal>) {
+    while let Some(event) = session.next_event(Duration::MAX) {
+        match event {
+            Event::Keyframe => control.request_keyframe(),
+            Event::Bitrate { kbps } => control.set_bitrate(kbps),
+            event => {
+                let is_last = matches!(event, Event::Stopped(_));
+                let _ = signals.send(Signal::Session(event));
+                if is_last {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+type Capture = (OpenScreen, Pictures);
+
+enum Live {
+    Capture(OpenScreen, JoinHandle<Encoder>),
+    App(App),
+}
+
+impl Live {
+    fn end(self) -> Option<Encoder> {
+        match self {
+            Live::App(app) => app.disconnect(),
+            Live::Capture(screen, pictures) => {
+                drop(screen);
+                pictures.join().ok()
+            }
+        }
+    }
+}
+
+struct Stage {
+    run: Run,
+    gpu: Gpu,
+    size: (u32, u32),
+    fps: u32,
+    heard: Sender<Heard>,
+    plan: Plan,
+    encoder: Option<Encoder>,
+    opening: Option<CancellationToken>,
+    opened: Option<Capture>,
+    refusal: Option<source::Error>,
+    app: Option<App>,
+    live: Option<Live>,
+}
+
+impl Stage {
+    fn run(mut self, signals: Queue<Signal>) -> Result<End> {
+        for signal in signals {
+            let actions = match signal {
+                Signal::Change(source) => {
+                    let kind = source.kind();
+                    if let Source::App(app) = source {
+                        self.app = Some(app);
+                    }
+                    self.plan.change(kind)
+                }
+                Signal::Opened(id, result) => {
+                    let succeeded = result.is_ok();
+                    match result {
+                        Ok(capture) => self.opened = Some(capture),
+                        Err(error) => self.refusal = Some(error),
+                    }
+                    self.plan.opened(id, succeeded)
+                }
+                Signal::PicturesEnded(id, error) => match (self.plan.pictures_ended(id), error) {
+                    (actions, Some(error)) if !actions.is_empty() => return Err(error),
+                    (actions, _) => actions,
+                },
+                Signal::Session(Event::Reconnecting) => {
+                    self.run.step(Step::Interrupted);
+                    continue;
+                }
+                Signal::Session(Event::Stopped(reason)) => {
+                    return match reason {
+                        StopReason::EndedByReceiver => Ok(End::ByReceiver),
+                        StopReason::Lost(why) => Err(Error::Lost(why)),
+                        _ => Ok(End::Stopped),
+                    };
+                }
+                Signal::Session(_) => {
+                    if let Some(kind) = self.plan.current() {
+                        self.run.step(Step::Showing(kind));
+                    }
+                    continue;
+                }
+            };
+            if let Some(end) = self.perform(actions)? {
+                return Ok(end);
+            }
+        }
+        Ok(End::Stopped)
+    }
+
+    fn perform(&mut self, actions: Vec<Action>) -> Result<Option<End>> {
+        let mut actions = VecDeque::from(actions);
+        while let Some(action) = actions.pop_front() {
+            match action {
+                Action::CancelOpening => {
+                    if let Some(opening) = self.opening.take() {
+                        opening.cancel();
+                    }
+                }
+                Action::Open(id, kind) => {
+                    self.run.step(Step::Opening(kind));
+                    match kind.screen(self.size) {
+                        Some(screen) => self.open(id, screen),
+                        None => actions.extend(self.plan.opened(id, true)),
+                    }
+                }
+                Action::EndCurrent => {
+                    if let Some(live) = self.live.take() {
+                        self.encoder = live.end();
+                    }
+                }
+                Action::ShowBlack => {
+                    if let Some(encoder) = &mut self.encoder {
+                        let black = [0; 64 * 36 * 4];
+                        encoder.push(&Frame::new(&black, 64, 36, Format::Bgra), now())?;
+                    }
+                }
+                Action::Start(id, kind) => self.start(id, kind)?,
+                Action::Discard => {
+                    self.opened = None;
+                    self.refusal = None;
+                }
+                Action::Report(kind) => {
+                    if let Some(error) = self.refusal.take().filter(is_problem) {
+                        self.run.step(Step::Problem(error.into()));
+                    }
+                    self.run.step(Step::Showing(kind));
+                }
+                Action::Finish(Finish::ByDesktop) => return Ok(Some(End::ByDesktop)),
+                Action::Finish(Finish::Refused) => {
+                    return match self.refusal.take().filter(is_problem) {
+                        Some(error) => Err(error.into()),
+                        None => Ok(Some(End::Refused)),
+                    };
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn open(&mut self, id: u32, screen: source::Screen) {
+        let cancel = self.run.cancel.child_token();
+        self.opening = Some(cancel.clone());
+        let is_virtual = matches!(screen, source::Screen::Virtual { .. });
+        let storage = self.run.storage.clone();
+        let signals = self.run.signals.clone();
+        let mut options = ScreenOptions {
+            fps: self.fps,
+            cancel,
+            ..ScreenOptions::new(self.gpu.clone())
+        };
+        spawn(move || {
+            if is_virtual {
+                let saved = storage.load(PERMISSION).ok().flatten();
+                options.remembered = saved.and_then(|saved| String::from_utf8(saved).ok());
+            }
+            let result = source::screen(screen, options);
+            let permission = result.as_ref().ok().and_then(|open| open.0.remembered());
+            if let Some(permission) = permission.filter(|_| is_virtual) {
+                if let Err(e) = storage.save(PERMISSION, permission.as_bytes()) {
+                    warn!("cannot save the permission: {e}");
+                }
+            }
+            let _ = signals.send(Signal::Opened(id, result));
+        });
+    }
+
+    fn start(&mut self, id: u32, kind: Kind) -> Result<()> {
+        self.opening = None;
+        let failed = || cordless_encode::Error::Failed("the encoder ended".into());
+        let mut encoder = self.encoder.take().ok_or_else(failed)?;
+        if kind == Kind::App {
+            let app = self.app.take().ok_or(Error::NotShown)?;
+            app.connect(encoder, self.heard.clone(), now())?;
+            self.live = Some(Live::App(app));
+            return Ok(());
+        }
+        let (screen, pictures) = self.opened.take().ok_or(Error::NotShown)?;
+        let signals = self.run.signals.clone();
+        let pictures = spawn(move || {
+            let result = pictures.into_iter().try_for_each(|p| encoder.push_gpu(p));
+            let _ = signals.send(Signal::PicturesEnded(id, result.err().map(Error::from)));
+            encoder
+        });
+        self.live = Some(Live::Capture(screen, pictures));
+        Ok(())
+    }
+}
+
+fn is_problem(error: &source::Error) -> bool {
+    !matches!(error, source::Error::Cancelled)
+}

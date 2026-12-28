@@ -5,6 +5,7 @@ from Linux and Windows.
 
 | Crate | Description | Linux | Windows |
 |---|---|---|---|
+| [`cordless`](crates/cordless) | Shows a screen, a window or own pictures on a receiver. Uses the crates below | yes | virtual screens, own pictures |
 | [`cordless-send`](crates/cordless-send) | Discovery, pairing, H.264 and PCM streaming | yes | yes |
 | [`cordless-encode`](crates/cordless-encode) | Hardware H.264 encoding | yes | yes |
 | [`cordless-gpu`](crates/cordless-gpu) | Pictures in graphics memory, shared by the crates | yes | yes |
@@ -20,7 +21,7 @@ The API is unstable.
 
 ## Requirements
 
-- Rust 1.85, or 1.89 for `cordless-source`
+- Rust 1.85, or 1.89 for `cordless` and `cordless-source`
 - `cordless-encode` on Linux: GStreamer 1.24 or later with the plugins from `gst-plugins-bad`, and a GPU with
   VA-API or NVENC H.264 encoding
 - `cordless-encode` on Windows: Windows 10 1709 or later, and a GPU driver with an H.264 encoder
@@ -47,7 +48,7 @@ cargo run --release -p cordless-encode --example slides -- "Living Room"
 cargo run --release -p cordless-encode --example play -- video.mkv "Living Room"
 
 # Add a screen and a speaker to the computer and send them
-cargo run --release -p cordless-source --example tv -- "Living Room"
+cargo run --release -p cordless --example tv -- "Living Room"
 ```
 
 - [`cast.rs`](crates/cordless-send/examples/cast.rs): send H.264 from another encoder
@@ -57,7 +58,9 @@ cargo run --release -p cordless-source --example tv -- "Living Room"
   the existing one
 - [`screen.rs`](crates/cordless-source/examples/screen.rs): record a virtual screen, an existing
   screen or a window
-- [`tv.rs`](crates/cordless-source/examples/tv.rs): use a receiver as an extra screen and speaker
+- [`tv.rs`](crates/cordless/examples/tv.rs): use a receiver as an extra screen and speaker, or show a
+  screen or a window on it
+- [`pictures.rs`](crates/cordless/examples/pictures.rs): show pictures that the program makes
 
 ## Development
 

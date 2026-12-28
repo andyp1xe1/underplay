@@ -17,6 +17,7 @@ The application passes the data on, including the keyframe and bitrate requests 
 
 | Crate | Input | Depends on | Status |
 |---|---|---|---|
+| `cordless` | A source: screen, window or own pictures | all but `sound` | Linux. Windows: virtual screens, own pictures |
 | `cordless-send` | H.264, 44.1 kHz stereo PCM | `storage` | Linux, Windows |
 | `cordless-encode` | BGRA or RGBA frames, or pictures in graphics memory | `gpu` | Linux, Windows |
 | `cordless-gpu` | | | Types only: Linux, Windows |
@@ -201,6 +202,21 @@ Virtual is preferred. A copy is for systems where it is not possible.
   Microsoft and requires Windows 10 version 2004. SudoVDA has its own certificate.
 - Windows reduces the capture rate to 3-4 fps while the display is asleep, so capturing must keep
   it awake.
+
+## cordless
+
+Joins the other crates for applications that show one thing at a time. It enforces what would
+otherwise be rules for each application:
+
+- There is no connection without a source. A source ends only when it is replaced, or with the show.
+- A virtual screen ends before the desktop asks the user, which would otherwise offer it. The
+  receiver shows black in the meantime. The screen returns if the user refuses.
+- Other sources continue until the user has chosen. A refusal changes nothing.
+- The virtual speaker exists for the whole connection, with every source.
+- Sound of the application replaces the speaker's while it is used.
+
+`plan.rs` decides and does nothing else. It turns each request and result into actions, which
+`show.rs` performs, so that every order of events can be tested without a screen.
 
 ## cordless-play (planned)
 
