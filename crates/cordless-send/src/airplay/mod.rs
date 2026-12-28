@@ -20,6 +20,7 @@ pub(crate) mod pairing;
 pub(crate) mod pairings;
 pub(crate) mod quirks;
 pub(crate) mod reports;
+pub(crate) mod sending;
 pub(crate) mod setup;
 pub(crate) mod stream;
 pub(crate) mod time;

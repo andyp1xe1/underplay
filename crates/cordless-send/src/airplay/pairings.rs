@@ -1,7 +1,8 @@
 use std::net::IpAddr;
 
-use super::pairing::{Identity, Peer};
+use super::pairing::{self, Identity, Peer};
 use crate::system::crypto::{Ed25519KeyPair, Key};
+use crate::system::random::Random;
 use crate::wire::plist::Plist;
 use crate::wire::{Malformed, Result};
 
@@ -30,20 +31,21 @@ pub(crate) struct Lookup<'a> {
     pub(crate) address: IpAddr,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct Pairings {
-    pub(crate) identity: Identity,
+    identity: Option<Identity>,
     list: Vec<Pairing>,
     without_ptp: Vec<ReceiverVersion>,
 }
 
 impl Pairings {
-    pub(crate) fn new(identity: Identity) -> Pairings {
-        Pairings {
-            identity,
-            list: Vec::new(),
-            without_ptp: Vec::new(),
+    pub(crate) fn identity(&mut self, random: &mut dyn Random) -> pairing::Result<Identity> {
+        if self.identity.is_none() {
+            self.identity = Some(Identity::new(random)?);
         }
+        self.identity
+            .clone()
+            .ok_or(pairing::Error::Invalid("no identity"))
     }
 
     pub(crate) fn find(&self, wanted: Lookup<'_>) -> Option<&Pairing> {
@@ -80,6 +82,7 @@ impl Pairings {
     }
 
     pub(crate) fn to_bytes(&self) -> Vec<u8> {
+        let identity = self.identity.as_ref();
         let list = self.list.iter().map(|p| {
             Plist::dict()
                 .with("id", Plist::data(p.peer.id.clone()))
@@ -95,8 +98,8 @@ impl Pairings {
                 .with("source_version", &r.source_version)
         });
         Plist::dict()
-            .with("id", &self.identity.id)
-            .with("seed", Plist::data(*self.identity.key.seed()))
+            .with_opt("id", identity.map(|i| &i.id))
+            .with_opt("seed", identity.map(|i| Plist::data(*i.key.seed())))
             .with("receivers", Plist::array(list))
             .with("without_ptp", Plist::array(without_ptp))
             .to_bytes()
@@ -107,10 +110,12 @@ impl Pairings {
         let text = |d: &Plist, key: &str| Some(d.get(key)?.as_str()?.to_owned());
         let data = |d: &Plist, key: &str| Some(d.get(key)?.as_data()?.to_vec());
         let list = |key: &str| file.get(key).and_then(Plist::as_array).ok_or(INVALID);
-        let seed = data(&file, "seed").ok_or(INVALID)?;
-        let identity = Identity {
-            id: text(&file, "id").ok_or(INVALID)?,
-            key: Ed25519KeyPair::from_seed(&seed).map_err(|_| INVALID)?,
+        let identity = match (text(&file, "id"), data(&file, "seed")) {
+            (Some(id), Some(seed)) => Some(Identity {
+                id,
+                key: Ed25519KeyPair::from_seed(&seed).map_err(|_| INVALID)?,
+            }),
+            _ => None,
         };
         let pairing = |d: &Plist| {
             Some(Pairing {
@@ -159,7 +164,8 @@ mod tests {
     }
 
     fn pairings() -> Pairings {
-        let mut p = Pairings::new(Identity::new(&mut Seeded(0)).unwrap());
+        let mut p = Pairings::default();
+        p.identity(&mut Seeded(0)).unwrap();
         (1..=3).for_each(|n| p.insert(pairing(n)));
         p
     }
@@ -248,8 +254,8 @@ mod tests {
         });
         let read = Pairings::from_bytes(&p.to_bytes()).unwrap();
         assert_eq!((&read.list, &read.without_ptp), (&p.list, &p.without_ptp));
-        assert_eq!(read.identity.id, p.identity.id);
-        assert_eq!(read.identity.key.seed(), p.identity.key.seed());
+        let [read, p] = [read, p].map(|mut p| p.identity(&mut Seeded(5)).unwrap());
+        assert_eq!((read.id, read.key.seed()), (p.id, p.key.seed()));
         assert!(Pairings::from_bytes(b"").is_err());
         assert!(Pairings::from_bytes(&Plist::dict().to_bytes()).is_err());
     }

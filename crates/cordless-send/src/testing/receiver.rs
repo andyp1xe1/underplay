@@ -1,14 +1,19 @@
-use std::io::Read;
-use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::cell::{Cell, RefCell, RefMut};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::rc::Rc;
+use std::time::Duration;
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::watch;
+use tokio::task::spawn_local;
+use tokio::time::{sleep, Instant};
 
 use super::legacy::RawReceiver;
-use super::net::Conn;
+use super::network::Host;
 use super::pairing::{self, Config, ConnState, State};
 use crate::airplay::keys::{self, ChannelKeys};
+use crate::engine::link::Link;
+use crate::engine::network::Connection;
 use crate::system::crypto::{AesCtr, ChaCha20Poly1305, Nonce};
 use crate::wire::plist::Plist;
 use crate::wire::rtsp::{Request, Response, Version};
@@ -33,7 +38,6 @@ pub(crate) struct Recorded {
     pub(crate) audio: Vec<(u16, u32, Vec<u8>)>,
     pub(crate) sync: Vec<Vec<u8>>,
     pub(crate) retransmits: Vec<Vec<u8>>,
-    pub(crate) strays: usize,
     pub(crate) event_replies: usize,
     pub(crate) teardown: bool,
     pub(crate) teardown_body: Option<(Option<String>, Vec<u8>)>,
@@ -81,7 +85,6 @@ impl Default for Behaviour {
             refuse_session_setup: None,
             answer_after: Duration::ZERO,
             pairing: Config::default(),
-
             close_after_packets: None,
             nack_after: Some(5),
             teardown_eof: false,
@@ -100,79 +103,84 @@ impl Default for Behaviour {
     }
 }
 
+const LOCALHOST: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+
 pub(crate) struct FakeReceiver {
     pub(crate) addr: SocketAddr,
-    pub(crate) rec: Arc<Mutex<Recorded>>,
-    ctx: Arc<Ctx>,
+    ctx: Rc<Ctx>,
 }
 
 struct Ctx {
-    rec: Arc<Mutex<Recorded>>,
-    secret: Mutex<Vec<u8>>,
-    pub(crate) peers: Mutex<State>,
+    host: Rc<dyn Host>,
+    rec: RefCell<Recorded>,
+    secret: RefCell<Vec<u8>>,
+    peers: RefCell<State>,
     behaviour: Behaviour,
-    audio_key: Mutex<Option<[u8; 32]>>,
-    session: AtomicBool,
-    close_data: Arc<AtomicBool>,
-    raw: Mutex<Option<RawReceiver>>,
-    generation: AtomicUsize,
-    refusing: AtomicBool,
-    deaf_until: Mutex<Option<Instant>>,
-}
-
-impl Ctx {
-    fn gone(&self, generation: usize) -> bool {
-        self.generation.load(Ordering::Acquire) != generation
-    }
+    audio_key: Cell<Option<[u8; 32]>>,
+    has_session: Cell<bool>,
+    raw: RefCell<Option<RawReceiver>>,
+    refusing: Cell<bool>,
+    deaf_until: Cell<Option<Instant>>,
+    generation: watch::Sender<usize>,
+    torn_down: watch::Sender<usize>,
+    video_arrived: watch::Sender<usize>,
 }
 
 impl FakeReceiver {
-    pub(crate) fn peers(&self) -> std::sync::MutexGuard<'_, State> {
-        self.ctx.peers.lock().unwrap()
-    }
-
-    pub(crate) fn start(behaviour: Behaviour) -> FakeReceiver {
-        let behaviour_raw = behaviour.raw_pairing;
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let rec = Arc::new(Mutex::new(Recorded::default()));
-        let ctx = Arc::new(Ctx {
-            rec: rec.clone(),
-            secret: Mutex::default(),
-            peers: Mutex::default(),
+    pub(crate) fn start(host: Rc<dyn Host>, behaviour: Behaviour) -> FakeReceiver {
+        let (port, mut accepted) = host.listen();
+        let ctx = Rc::new(Ctx {
+            host,
+            rec: RefCell::default(),
+            secret: RefCell::default(),
+            peers: RefCell::default(),
+            raw: RefCell::new(behaviour.raw_pairing.map(RawReceiver::new)),
             behaviour,
-            audio_key: Mutex::new(None),
-            session: AtomicBool::new(false),
-            close_data: Arc::new(AtomicBool::new(false)),
-            raw: Mutex::new(behaviour_raw.map(RawReceiver::new)),
-            generation: AtomicUsize::new(0),
-            refusing: AtomicBool::new(false),
-            deaf_until: Mutex::new(None),
+            audio_key: Cell::new(None),
+            has_session: Cell::new(false),
+            refusing: Cell::new(false),
+            deaf_until: Cell::new(None),
+            generation: watch::Sender::new(0),
+            torn_down: watch::Sender::new(0),
+            video_arrived: watch::Sender::new(0),
         });
-        let accept = ctx.clone();
-        thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(stream) = stream else { break };
-                if accept.refusing.load(Ordering::Acquire) {
-                    continue;
+        let serving = ctx.clone();
+        spawn_local(async move {
+            while let Some(connection) = accepted.recv().await {
+                if !serving.refusing.get() {
+                    let ctx = serving.clone();
+                    let generation = *ctx.generation.borrow();
+                    spawn_local(async move {
+                        let mut vanished = ctx.generation.subscribe();
+                        tokio::select! {
+                            biased;
+                            _ = vanished.wait_for(|g| *g != generation) => {}
+                            _ = serve(connection, &ctx) => {}
+                        }
+                    });
                 }
-                let ctx = accept.clone();
-                thread::spawn(move || {
-                    let _ = serve(stream, &ctx);
-                });
             }
         });
-        FakeReceiver { addr, rec, ctx }
-    }
-    pub(crate) fn vanish(&self) {
-        self.ctx.generation.fetch_add(1, Ordering::AcqRel);
-    }
-    pub(crate) fn set_refusing(&self, refusing: bool) {
-        self.ctx.refusing.store(refusing, Ordering::Release);
+        FakeReceiver {
+            addr: SocketAddr::new(LOCALHOST, port),
+            ctx,
+        }
     }
 
-    pub(crate) fn rec(&self) -> std::sync::MutexGuard<'_, Recorded> {
-        self.rec.lock().unwrap()
+    pub(crate) fn peers(&self) -> RefMut<'_, State> {
+        self.ctx.peers.borrow_mut()
+    }
+
+    pub(crate) fn rec(&self) -> RefMut<'_, Recorded> {
+        self.ctx.rec.borrow_mut()
+    }
+
+    pub(crate) fn vanish(&self) {
+        self.ctx.generation.send_modify(|g| *g += 1);
+    }
+
+    pub(crate) fn set_refusing(&self, refusing: bool) {
+        self.ctx.refusing.set(refusing);
     }
 }
 
@@ -232,85 +240,67 @@ fn info(display: Option<Display>, behaviour: &Behaviour) -> Plist {
     p
 }
 
-fn serve(stream: TcpStream, ctx: &Arc<Ctx>) -> std::io::Result<()> {
-    let generation = ctx.generation.load(Ordering::Acquire);
-    let mut conn = Conn::new(stream);
+async fn serve(connection: Connection, ctx: &Rc<Ctx>) -> crate::Result<()> {
+    let mut link = Link::new(connection.stream, None);
     let mut state = ConnState::default();
-    loop {
-        let req = conn.read_request()?;
-        if ctx.gone(generation) {
-            return Ok(());
-        }
-        ctx.rec
-            .lock()
-            .unwrap()
-            .requests
-            .push(format!("{} {}", req.method, req.target));
-
+    while let Some(req) = link.read(Request::parse).await? {
+        let name = format!("{} {}", req.method, req.target);
+        ctx.rec.borrow_mut().requests.push(name);
         if ctx.behaviour.hang_feedback && req.target == "/feedback" {
-            thread::sleep(Duration::from_secs(40));
-            return Ok(());
+            return std::future::pending().await;
         }
         if req.method == "TEARDOWN" {
-            let mut rec = ctx.rec.lock().unwrap();
+            let content_type = req.headers.get("Content-Type").map(str::to_owned);
+            let mut rec = ctx.rec.borrow_mut();
             rec.teardown = true;
-            let ct = req.headers.get("content-type").map(str::to_owned);
-            rec.teardown_body = Some((ct, req.body.clone()));
+            rec.teardown_body = Some((content_type, req.body.clone()));
             drop(rec);
-            ctx.close_data.store(true, Ordering::Release);
+            ctx.torn_down.send_modify(|n| *n += 1);
             if ctx.behaviour.teardown_eof {
                 return Ok(());
             }
         }
-        if ctx
-            .deaf_until
-            .lock()
-            .unwrap()
-            .is_some_and(|t| Instant::now() < t)
-        {
+        if ctx.deaf_until.get().is_some_and(|t| Instant::now() < t) {
             continue;
         }
         if req.target.starts_with("/pair-") && ctx.behaviour.raw_pairing.is_none() {
             let config = &ctx.behaviour.pairing;
             let (response, secret) = pairing::handle(&req, &mut state, &ctx.peers, config);
-            conn.respond(&response)?;
+            link.write(&response.to_bytes()?).await?;
             if let Some(secret) = secret {
-                conn.encrypt(&ChannelKeys::control(&secret).swapped());
-                *ctx.secret.lock().unwrap() = secret;
+                link.encrypt(&ChannelKeys::control(&secret).swapped())?;
+                *ctx.secret.borrow_mut() = secret;
             }
             continue;
         }
-        let mut resp = match req.headers.get("User-Agent") {
-            Some(_) => handle(&req, ctx),
+        let mut response = match req.headers.get("User-Agent") {
+            Some(_) => handle(&req, ctx).await,
             None => reply(&req, 403, None),
         };
-        if ctx.behaviour.no_timing_headers
-            || (ctx.behaviour.no_setup_timing_headers && req.method == "SETUP")
-        {
-            resp.headers.remove("X-Apple-RequestReceivedTimestamp");
-            resp.headers.remove("X-Apple-ProcessingTime");
+        let without_time = ctx.behaviour.no_timing_headers
+            || ctx.behaviour.no_setup_timing_headers && req.method == "SETUP";
+        if without_time {
+            response.headers.remove("X-Apple-RequestReceivedTimestamp");
+            response.headers.remove("X-Apple-ProcessingTime");
         }
-        conn.respond(&resp)?;
-        if let Some(d) = ctx.behaviour.deaf_after_ptp {
-            let ptp_session = req.method == "SETUP"
-                && Plist::from_bytes(&req.body)
-                    .is_ok_and(|b| b.get("timingProtocol").and_then(Plist::as_str) == Some("PTP"));
-            if ptp_session {
-                *ctx.deaf_until.lock().unwrap() = Some(Instant::now() + d);
+        link.write(&response.to_bytes()?).await?;
+        if let Some(time) = ctx.behaviour.deaf_after_ptp {
+            let body = Plist::from_bytes(&req.body).unwrap_or(Plist::Null);
+            if body.get("timingProtocol").and_then(Plist::as_str) == Some("PTP") {
+                ctx.deaf_until.set(Some(Instant::now() + time));
             }
         }
     }
+    Ok(())
 }
 
-fn handle(req: &Request, ctx: &Arc<Ctx>) -> Response {
+async fn handle(req: &Request, ctx: &Rc<Ctx>) -> Response {
     match req.method.as_str() {
         "GET" if req.target == "/info" => reply(
             req,
             200,
             Some(info(
-                ctx.session
-                    .load(Ordering::Acquire)
-                    .then_some(ctx.behaviour.display),
+                ctx.has_session.get().then_some(ctx.behaviour.display),
                 &ctx.behaviour,
             )),
         ),
@@ -326,7 +316,7 @@ fn handle(req: &Request, ctx: &Arc<Ctx>) -> Response {
         ),
         "TEARDOWN" | "SET_PARAMETER" => reply(req, 200, None),
         "POST" if req.target == "/pair-setup" || req.target == "/pair-verify" => {
-            let mut raw = ctx.raw.lock().unwrap();
+            let mut raw = ctx.raw.borrow_mut();
             let out = raw.as_mut().and_then(|r| {
                 if req.target == "/pair-setup" {
                     r.setup(&req.body)
@@ -337,7 +327,7 @@ fn handle(req: &Request, ctx: &Arc<Ctx>) -> Response {
             match out {
                 Some(body) => {
                     if let Some(secret) = raw.as_ref().and_then(|r| r.verified.clone()) {
-                        *ctx.secret.lock().unwrap() = secret;
+                        *ctx.secret.borrow_mut() = secret;
                     }
                     let mut r = reply(req, 200, None);
                     r.body = body;
@@ -348,7 +338,7 @@ fn handle(req: &Request, ctx: &Arc<Ctx>) -> Response {
         }
         "SETUP" => {
             let body = Plist::from_bytes(&req.body).unwrap();
-            ctx.rec.lock().unwrap().setup_bodies.push(body.clone());
+            ctx.rec.borrow_mut().setup_bodies.push(body.clone());
             let stream = body
                 .get("streams")
                 .and_then(Plist::as_array)
@@ -356,15 +346,14 @@ fn handle(req: &Request, ctx: &Arc<Ctx>) -> Response {
                 .cloned();
             let session_keys = body.get("sessionUUID").is_some();
             if session_keys && stream.is_none() {
-                thread::sleep(ctx.behaviour.answer_after);
+                sleep(ctx.behaviour.answer_after).await;
                 if let Some(s) = ctx.behaviour.refuse_session_setup {
                     return reply(req, s, None);
                 }
             }
             let mut out = Plist::dict();
             if session_keys {
-                ctx.session.store(true, Ordering::Release);
-                ctx.close_data.store(false, Ordering::Release);
+                ctx.has_session.set(true);
                 out = out.with("eventPort", event_server(ctx) as i64).with(
                     "timingPeerInfo",
                     Plist::dict().with("ClockID", CLOCK_ID as i64),
@@ -377,10 +366,11 @@ fn handle(req: &Request, ctx: &Arc<Ctx>) -> Response {
             {
                 Some(96) => {
                     let s = stream.unwrap();
-                    *ctx.audio_key.lock().unwrap() = s
+                    let key = s
                         .get("shk")
                         .and_then(Plist::as_data)
                         .map(|k| k.try_into().unwrap());
+                    ctx.audio_key.set(key);
                     let ctl_port = s
                         .get("streamConnections")
                         .and_then(|c| c.get("streamConnectionTypeRTCP"))
@@ -434,205 +424,171 @@ fn handle(req: &Request, ctx: &Arc<Ctx>) -> Response {
     }
 }
 
-fn event_server(ctx: &Arc<Ctx>) -> u16 {
-    let l = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = l.local_addr().unwrap().port();
+fn event_server(ctx: &Rc<Ctx>) -> u16 {
+    let (port, mut accepted) = ctx.host.listen();
     let ctx = ctx.clone();
-    thread::spawn(move || {
-        let Ok((s, _)) = l.accept() else { return };
-        let mut conn = Conn::new(s);
-        if !ctx.behaviour.legacy {
-            let secret = ctx.secret.lock().unwrap().clone();
-            conn.encrypt(&ChannelKeys::events(&secret).swapped());
-        }
-        run_events(&mut conn, &ctx);
+    spawn_local(async move {
+        let Some(connection) = accepted.recv().await else {
+            return;
+        };
+        let keys = ChannelKeys::events(&ctx.secret.borrow()).swapped();
+        let keys = (!ctx.behaviour.legacy).then_some(&keys);
+        let _ = send_events(&mut Link::new(connection.stream, keys), &ctx).await;
     });
     port
 }
 
-fn run_events(conn: &mut Conn, ctx: &Ctx) {
-    {
-        let body = Plist::dict()
-            .with("type", "updateInfo")
-            .with("value", info(Some(ctx.behaviour.display), &ctx.behaviour))
-            .to_bytes();
-        let req = Request::new("POST", "/command", Version::Rtsp10)
-            .header("CSeq", "1")
-            .body("application/x-apple-binary-plist", body);
-        if conn.request(&req).is_ok_and(|r| r.status == 200) {
-            ctx.rec.lock().unwrap().event_replies += 1;
-        }
-        if ctx.behaviour.force_keyframe {
-            while ctx.rec.lock().unwrap().video.is_empty() {
-                thread::sleep(Duration::from_millis(5));
-            }
-            let body = Plist::dict().with("type", "forceKeyFrame").to_bytes();
-            let req = Request::new("POST", "/command", Version::Rtsp10)
-                .header("CSeq", "2")
-                .body("application/x-apple-binary-plist", body);
-            if conn.request(&req).is_ok_and(|r| r.status == 200) {
-                ctx.rec.lock().unwrap().event_replies += 1;
-            }
-        }
-        let _ = conn.read_request();
+async fn send_events(link: &mut Link, ctx: &Ctx) -> crate::Result<()> {
+    let update = info(Some(ctx.behaviour.display), &ctx.behaviour);
+    let update = Plist::dict()
+        .with("type", "updateInfo")
+        .with("value", update);
+    send_event(link, ctx, update, "1").await?;
+    if ctx.behaviour.force_keyframe {
+        let _ = ctx.video_arrived.subscribe().wait_for(|n| *n > 0).await;
+        let keyframe = Plist::dict().with("type", "forceKeyFrame");
+        send_event(link, ctx, keyframe, "2").await?;
     }
+    link.read(Response::parse).await.map(drop)
 }
 
-fn data_server(ctx: &Arc<Ctx>, stream_id: u64, shk: [u8; 16]) -> u16 {
-    let l = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = l.local_addr().unwrap().port();
+async fn send_event(link: &mut Link, ctx: &Ctx, event: Plist, sequence: &str) -> crate::Result<()> {
+    let request = Request::new("POST", "/command", Version::Rtsp10)
+        .header("CSeq", sequence)
+        .body("application/x-apple-binary-plist", event.to_bytes());
+    link.write(&request.to_bytes()?).await?;
+    let response = link.read(Response::parse).await?.unwrap();
+    assert_eq!(
+        (response.status, response.headers.get("CSeq")),
+        (200, Some(sequence))
+    );
+    ctx.rec.borrow_mut().event_replies += 1;
+    Ok(())
+}
+
+fn data_server(ctx: &Rc<Ctx>, stream_id: u64, shk: [u8; 16]) -> u16 {
+    let (port, mut accepted) = ctx.host.listen();
     let ctx = ctx.clone();
-    let generation = ctx.generation.load(Ordering::Acquire);
-    thread::spawn(move || {
-        let Ok((mut s, _)) = l.accept() else { return };
-        if ctx.behaviour.stall_data {
-            while !ctx.close_data.load(Ordering::Acquire) {
-                thread::sleep(Duration::from_millis(20));
-            }
+    spawn_local(async move {
+        let Some(mut connection) = accepted.recv().await else {
+            return;
+        };
+        let session = *ctx.generation.borrow();
+        let (torn_down, mut vanished) = (*ctx.torn_down.borrow(), ctx.generation.subscribe());
+        let mut teardown = ctx.torn_down.subscribe();
+        tokio::select! {
+            biased;
+            _ = teardown.wait_for(|n| *n != torn_down) => {}
+            _ = vanished.wait_for(|g| *g != session) => std::future::pending().await,
+            () = receive_video(&mut connection, &ctx, stream_id, shk, session) => {}
+        }
+        let _ = connection.stream.shutdown().await;
+    });
+    port
+}
+
+async fn receive_video(
+    connection: &mut Connection,
+    ctx: &Ctx,
+    stream_id: u64,
+    shk: [u8; 16],
+    session: usize,
+) {
+    if ctx.behaviour.stall_data {
+        return std::future::pending().await;
+    }
+    let cipher = ChaCha20Poly1305::new(&keys::video(&ctx.secret.borrow(), stream_id));
+    let mut stream_cipher = ctx.behaviour.legacy.then(|| {
+        let (key, iv) = keys::legacy_video(&shk, stream_id);
+        AesCtr::new(&key, &iv)
+    });
+    let (mut frames, mut packets) = (0, 0);
+    while ctx.behaviour.close_after_packets != Some(packets) {
+        let mut header = [0; 128];
+        if connection.stream.read_exact(&mut header).await.is_err() {
             return;
         }
-        s.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
-        let key = keys::video(&ctx.secret.lock().unwrap(), stream_id);
-        let cipher = ChaCha20Poly1305::new(&key);
-        let mut ctr = ctx.behaviour.legacy.then(|| {
-            let (key, iv) = keys::legacy_video(&shk, stream_id);
-            AesCtr::new(&key, &iv)
+        let len = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
+        let mut payload = vec![0; len];
+        if connection.stream.read_exact(&mut payload).await.is_err() {
+            return;
+        }
+        if header[4] == 0 {
+            match &mut stream_cipher {
+                Some(cipher) => cipher.apply(&mut payload),
+                None => {
+                    let nonce = Nonce::count(frames);
+                    payload = cipher.open(nonce, &header, &mut payload).unwrap().to_vec();
+                }
+            }
+            frames += 1;
+        }
+        packets += 1;
+        ctx.rec.borrow_mut().video.push(VideoPacket {
+            kind: header[4],
+            idr: header[5] == 0x10,
+            ts: u64::from_le_bytes(header[8..16].try_into().unwrap()),
+            timeline: u64::from_le_bytes(header[40..48].try_into().unwrap()),
+            payload,
+            session,
         });
-        let mut counter = 0u64;
-        let mut n = 0usize;
-        let mut buf = Vec::new();
-        let mut chunk = [0u8; 65536];
-        loop {
-            if ctx.gone(generation) {
-                let _ = s.set_read_timeout(Some(Duration::from_millis(100)));
-                for _ in 0..200 {
-                    thread::sleep(Duration::from_millis(100));
-                    if s.peek(&mut [0u8; 1]).is_ok_and(|n| n == 0) {
-                        break;
-                    }
+        ctx.video_arrived.send_modify(|n| *n += 1);
+    }
+}
+
+fn audio_server(ctx: &Rc<Ctx>, sender_control: u16) -> (u16, u16) {
+    let bind = || ctx.host.bind(LOCALHOST, 0).unwrap();
+    let (rtp, rtcp) = (bind(), bind());
+    let ports = (rtp.port(), rtcp.port());
+    let key = ctx.audio_key.get();
+    assert_eq!(key.is_none(), ctx.behaviour.legacy);
+    let cipher = key.map(|k| ChaCha20Poly1305::new(&k));
+    let (ctx, control) = (ctx.clone(), ctx.clone());
+    let sender = SocketAddr::new(LOCALHOST, sender_control);
+    let requests = rtcp.clone();
+    spawn_local(async move {
+        let mut buffer = [0; 2048];
+        while let Ok((len, _)) = rtp.receive(&mut buffer).await {
+            let (header, body) = buffer[..len].split_at(12);
+            let sequence = u16::from_be_bytes([header[2], header[3]]);
+            let time = u32::from_be_bytes(header[4..8].try_into().unwrap());
+            let redundant = header[1] == 97;
+            assert!(!redundant || body[0] == 0x60);
+            let body = &body[redundant as usize..];
+            let payload = match &cipher {
+                None => body.to_vec(),
+                Some(cipher) => {
+                    let (sealed, nonce) = body.split_at(body.len() - 8);
+                    let nonce = Nonce::count(u64::from_le_bytes(nonce.try_into().unwrap()));
+                    let mut sealed = sealed.to_vec();
+                    cipher
+                        .open(nonce, &header[4..], &mut sealed)
+                        .unwrap()
+                        .to_vec()
                 }
-                return;
-            }
-            if ctx.close_data.load(Ordering::Acquire)
-                || ctx.behaviour.close_after_packets.is_some_and(|c| n >= c)
-            {
-                return;
-            }
-            match s.read(&mut chunk) {
-                Ok(0) => return,
-                Ok(k) => buf.extend_from_slice(&chunk[..k]),
-                Err(_) => continue,
-            }
-            while buf.len() >= 128 {
-                let len = u32::from_le_bytes(buf[..4].try_into().unwrap()) as usize;
-                if buf.len() < 128 + len {
-                    break;
-                }
-                let header: Vec<u8> = buf[..128].to_vec();
-                let mut payload = buf[128..128 + len].to_vec();
-                buf.drain(..128 + len);
-                if let (0, Some(ctr)) = (header[4], ctr.as_mut()) {
-                    ctr.apply(&mut payload);
-                } else if header[4] == 0 {
-                    let pt = cipher
-                        .open(Nonce::count(counter), &header, &mut payload)
-                        .expect("video frame authenticates")
-                        .to_vec();
-                    counter += 1;
-                    payload = pt;
-                }
-                ctx.rec.lock().unwrap().video.push(VideoPacket {
-                    kind: header[4],
-                    idr: header[5] == 0x10,
-                    ts: u64::from_le_bytes(header[8..16].try_into().unwrap()),
-                    timeline: u64::from_le_bytes(header[40..48].try_into().unwrap()),
-                    payload,
-                    session: generation,
-                });
-                n += 1;
+            };
+            let received = {
+                let mut rec = ctx.rec.borrow_mut();
+                rec.audio.push((sequence, time, payload));
+                rec.audio.len()
+            };
+            if ctx.behaviour.nack_after == Some(received) {
+                let request = [0x80, 0xd5, 0, 9, 0, 1, 0, 2];
+                requests.send(&request, sender).await.unwrap();
             }
         }
     });
-    port
-}
-
-fn audio_server(ctx: &Arc<Ctx>, sender_control: u16) -> (u16, u16) {
-    let rtp = UdpSocket::bind("127.0.0.1:0").unwrap();
-    let rtcp = UdpSocket::bind("127.0.0.1:0").unwrap();
-    let ports = (
-        rtp.local_addr().unwrap().port(),
-        rtcp.local_addr().unwrap().port(),
-    );
-    let key = *ctx.audio_key.lock().unwrap();
-    assert_eq!(key.is_none(), ctx.behaviour.legacy, "shk iff HAP");
-    {
-        let ctx = ctx.clone();
-        let rtcp = rtcp.try_clone().unwrap();
-        thread::spawn(move || {
-            let cipher = key.map(|k| ChaCha20Poly1305::new(&k));
-            let mut buf = [0u8; 2048];
-            let mut n = 0usize;
-            let mut sender = None;
-            while let Ok((len, from)) = rtp.recv_from(&mut buf) {
-                let p = &buf[..len];
-                if sender.is_some_and(|s| s != from) || len < 21 {
-                    ctx.rec.lock().unwrap().strays += 1;
-                    continue;
-                }
-                let seq = u16::from_be_bytes([p[2], p[3]]);
-                let ts = u32::from_be_bytes(p[4..8].try_into().unwrap());
-                let clear = if p[1] == 97 { 1 } else { 0 };
-                assert!(clear == 0 || p[12] == 0x60, "no redundant blocks expected");
-                let body = &p[12 + clear..];
-                let pt = match &cipher {
-                    Some(c) => {
-                        let opened = body.len().checked_sub(8).ok_or(()).and_then(|tag| {
-                            let nonce = u64::from_le_bytes(body[tag..].try_into().unwrap());
-                            c.open(Nonce::count(nonce), &p[4..12], &mut body[..tag].to_vec())
-                                .map(|p| p.to_vec())
-                                .map_err(|_| ())
-                        });
-                        match (opened, sender) {
-                            (Ok(pt), _) => {
-                                sender = Some(from);
-                                pt
-                            }
-                            (Err(()), Some(_)) => panic!("audio packet does not authenticate"),
-                            (Err(()), None) => {
-                                ctx.rec.lock().unwrap().strays += 1;
-                                continue;
-                            }
-                        }
-                    }
-                    None => body.to_vec(),
-                };
-                ctx.rec.lock().unwrap().audio.push((seq, ts, pt));
-                n += 1;
-                if ctx.behaviour.nack_after == Some(n) {
-                    let req = [0x80, 0xd5, 0, 9, 0, 1, 0, 2];
-                    let _ = rtcp.send_to(&req, ("127.0.0.1", sender_control));
-                }
+    spawn_local(async move {
+        let mut buffer = [0; 2048];
+        while let Ok((len, _)) = rtcp.receive(&mut buffer).await {
+            let packet = buffer[..len].to_vec();
+            let mut rec = control.rec.borrow_mut();
+            if packet[1] == 0xd6 {
+                rec.retransmits.push(packet);
+            } else {
+                rec.sync.push(packet);
             }
-        });
-    }
-    {
-        let ctx = ctx.clone();
-        thread::spawn(move || {
-            let mut buf = [0u8; 2048];
-            while let Ok((len, from)) = rtcp.recv_from(&mut buf) {
-                if from.port() != sender_control {
-                    ctx.rec.lock().unwrap().strays += 1;
-                    continue;
-                }
-                let p = buf[..len].to_vec();
-                let mut r = ctx.rec.lock().unwrap();
-                if p[1] == 0xd6 {
-                    r.retransmits.push(p);
-                } else {
-                    r.sync.push(p);
-                }
-            }
-        });
-    }
+        }
+    });
     ports
 }

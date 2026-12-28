@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use tokio::sync::Notify;
 
-use crate::session::{Event, Request};
+use crate::types::{Event, Request};
 
 const MAX_MESSAGES: usize = 256;
 const ASK_AGAIN: Duration = Duration::from_secs(1);

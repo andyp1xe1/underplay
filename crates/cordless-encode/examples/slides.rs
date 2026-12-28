@@ -96,9 +96,9 @@ fn draw(picture: &mut [u8], time: Duration) {
     }
 }
 fn beep(n: u32) -> Vec<i16> {
-    (0..480)
+    (0..441)
         .flat_map(|i| {
-            let t = (n * 480 + i) as f64 / 48_000.0;
+            let t = (n * 441 + i) as f64 / 44_100.0;
             let v = (t * 880.0 * std::f64::consts::TAU).sin() * 6000.0;
             [if n % 100 < 10 { v as i16 } else { 0 }; 2]
         })

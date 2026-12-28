@@ -1,31 +1,44 @@
-use std::net::SocketAddr;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::future::Future;
+use std::ops::Range;
+use std::rc::Rc;
+use std::sync::{mpsc, Arc};
+use std::time::Duration;
 
-use super::connect::{Connector, Retry};
-use super::{Engine, Limits};
+use cordless_storage::Storage as _;
+use tokio::task::{JoinHandle, LocalSet};
+use tokio::time::{sleep, sleep_until, Instant};
+
+use super::connect::{Connector, Step};
+use super::front::Front;
+use super::network::Network;
+use super::target::Target;
+use super::Engine;
 use crate::airplay::audio::alac_frame;
 use crate::airplay::discovery::Advertisement;
 use crate::airplay::features::Features;
 use crate::airplay::quirks::Latency;
-use crate::connect::{run, Code, Prompts};
+use crate::connect::Prompts;
 use crate::error::{ErrorKind, Result};
-use crate::receiver::Target;
-use crate::session::{Event, Request, Sent, Session, StopReason};
-use crate::sound::SoundFormat;
+use crate::session::{Sent, Session};
 use crate::system::random::Seeded;
-use crate::system::storage::Storage;
 use crate::testing::h264::{frame, keyframe, with_lengths};
+use crate::testing::network::Memory;
 use crate::testing::pairing::Config;
-use crate::testing::receiver::{Behaviour, FakeReceiver, VideoPacket, CLOCK_ID};
+use crate::testing::receiver::{Behaviour, FakeReceiver, Recorded, VideoPacket, CLOCK_ID};
+use crate::types::{Code, Event, Request, StopReason, VideoFormat};
 use crate::wire::h264::nal_units;
 use crate::wire::plist::Plist;
 
 const FRAME: Duration = Duration::from_millis(33);
-const SOUND: SoundFormat = SoundFormat {
-    sample_rate: 44_100,
-    channels: 2,
-};
+
+fn simulate<T>(scenario: impl Future<Output = T>) -> T {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .build()
+        .unwrap();
+    LocalSet::new().block_on(&runtime, scenario)
+}
 
 fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
@@ -48,26 +61,37 @@ impl Prompts for Person {
     }
 }
 
-struct Setup {
+struct World {
+    network: Memory,
+    fake: FakeReceiver,
     target: Target,
-    storage: Storage,
-    sound: Option<SoundFormat>,
-    retry: Retry,
+    storage: Arc<cordless_storage::Memory>,
 }
 
-impl Setup {
-    fn new(addr: SocketAddr) -> Setup {
-        Setup {
+struct Caster {
+    session: Session,
+    front: Arc<Front>,
+    engine: JoinHandle<()>,
+    format: VideoFormat,
+}
+
+impl World {
+    fn new(change: impl FnOnce(&mut Behaviour)) -> World {
+        let mut behaviour = Behaviour {
+            nack_after: None,
+            ..Behaviour::default()
+        };
+        change(&mut behaviour);
+        let network = Memory::default();
+        let fake = FakeReceiver::start(Rc::new(network.clone()), behaviour);
+        World {
             target: Target {
-                addr,
+                addr: fake.addr,
                 advertised: None,
             },
-            storage: Storage::Memory(Arc::default()),
-            sound: Some(SOUND),
-            retry: Retry {
-                pauses: [ms(50), ms(300), ms(1000)],
-                timeout: ms(400),
-            },
+            network,
+            fake,
+            storage: Arc::default(),
         }
     }
 
@@ -87,44 +111,106 @@ impl Setup {
         self.target.advertised = Some(advertised);
     }
 
-    fn connect(&self, person: &mut Person) -> Result<Session> {
+    async fn connect(&self) -> Result<Caster> {
+        self.connect_as(&mut Person::default()).await
+    }
+
+    async fn connect_as(&self, person: &mut Person) -> Result<Caster> {
         let (queue, inbox) = tokio::sync::mpsc::channel(64);
+        let front = Arc::new(Front::default());
+        let connector = Connector::new(
+            self.target.clone(),
+            "Test".into(),
+            true,
+            self.storage.clone(),
+            Box::new(Seeded(1)),
+        )?;
         let engine = Engine {
-            connector: Connector {
-                target: self.target.clone(),
-                name: "Cordless".into(),
-                sound: self.sound.is_some(),
-                storage: self.storage.clone(),
-                random: Box::new(Seeded(1)),
-                retry: self.retry,
-            },
-            sound: self.sound,
+            connector,
             bitrate_kbps: 6000,
             inbox,
-            front: Arc::default(),
-            limits: Limits {
-                feedback_every: ms(300),
-                feedback: ms(700),
-                write: ms(1500),
-                reconnect_every: ms(300),
-                reconnect_for: ms(1500),
-            },
+            front: front.clone(),
         };
-        run(engine, queue, person)
+        let (steps, waiting) = mpsc::channel();
+        let network: Rc<dyn Network> = Rc::new(self.network.clone());
+        let engine = tokio::task::spawn_local(engine.run(network, steps));
+        loop {
+            match waiting.try_recv() {
+                Err(_) => sleep(ms(1)).await,
+                Ok(Step::AwaitingApproval) => person.awaiting_approval(),
+                Ok(Step::Code(code, answer)) => answer.send(person.enter_code(code)).unwrap(),
+                Ok(Step::Done(format)) => {
+                    let format = format?;
+                    return Ok(Caster {
+                        session: Session::new(front.clone(), queue, None, format, true),
+                        front,
+                        engine,
+                        format,
+                    });
+                }
+            }
+        }
+    }
+
+    fn pictures(&self) -> usize {
+        self.fake.rec().video.iter().filter(|p| p.kind == 0).count()
+    }
+
+    fn timing(&self) -> Vec<String> {
+        let protocol = |b: &Plist| b.get("timingProtocol")?.as_str().map(str::to_owned);
+        let rec = self.fake.rec();
+        rec.setup_bodies.iter().filter_map(protocol).collect()
+    }
+
+    fn count(&self, request: &str) -> usize {
+        let rec = self.fake.rec();
+        let requests = rec.requests.iter();
+        requests.filter(|r| r.starts_with(request)).count()
     }
 }
 
-fn fake(change: impl FnOnce(&mut Behaviour)) -> FakeReceiver {
-    let mut behaviour = Behaviour {
-        nack_after: None,
-        ..Behaviour::default()
-    };
-    change(&mut behaviour);
-    FakeReceiver::start(behaviour)
-}
+impl Caster {
+    async fn stream(&self, frames: Range<u64>) {
+        let start = Instant::now();
+        let first = frames.start;
+        let mut sound = first * 33 * 441 / 3520;
+        for n in frames {
+            sleep_until(start + FRAME * (n - first) as u32).await;
+            let time = FRAME * n as u32;
+            let picture = if n % 15 == 0 {
+                keyframe()
+            } else {
+                frame(n as u8)
+            };
+            let _ = self.session.send_h264(&picture, time);
+            loop {
+                let at = Duration::from_nanos(sound * 352 * 1_000_000_000 / 44_100);
+                if at > time {
+                    break;
+                }
+                let _ = self.session.send_sound(&pcm(sound), at);
+                sound += 1;
+            }
+        }
+        sleep(ms(20)).await;
+    }
 
-fn connect(fake: &FakeReceiver) -> Result<Session> {
-    Setup::new(fake.addr).connect(&mut Person::default())
+    async fn event(&self) -> Option<Event> {
+        for _ in 0..100_000 {
+            if let Some(event) = self.session.next_event(Duration::ZERO) {
+                return Some(event);
+            }
+            sleep(ms(1)).await;
+        }
+        None
+    }
+
+    async fn stop(self) -> Duration {
+        let start = Instant::now();
+        self.front.stop.notify_one();
+        self.engine.await.unwrap();
+        start.elapsed()
+    }
 }
 
 fn pcm(n: u64) -> Vec<i16> {
@@ -138,397 +224,411 @@ fn alac(n: u64) -> Vec<u8> {
     alac_frame(&bytes)
 }
 
-fn stream(session: &Session, frames: std::ops::Range<u64>) {
-    let start = Instant::now();
-    let first = frames.start;
-    let mut sound = first * 33 * 441 / 3520;
-    for n in frames {
-        let due = start + FRAME * (n - first) as u32;
-        std::thread::sleep(due.saturating_duration_since(Instant::now()));
-        let time = FRAME * n as u32;
-        let picture = if n % 15 == 0 {
-            keyframe()
-        } else {
-            frame(n as u8)
-        };
-        let _ = session.send_h264(&picture, time);
-        while Duration::from_nanos(sound * 352 * 1_000_000_000 / 44_100) <= time {
-            let time = Duration::from_nanos(sound * 352 * 1_000_000_000 / 44_100);
-            let _ = session.send_sound(&pcm(sound), time);
-            sound += 1;
-        }
+fn slice() -> Vec<u8> {
+    let keyframe = keyframe();
+    let slice = nal_units(&keyframe).nth(2).unwrap();
+    with_lengths([slice])
+}
+
+fn person(answer: &'static str) -> Person {
+    Person {
+        answer: Some(answer),
+        ..Person::default()
     }
-}
-
-fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
-    let until = Instant::now() + Duration::from_secs(10);
-    while !done() {
-        assert!(Instant::now() < until, "timed out waiting for {what}");
-        std::thread::sleep(ms(5));
-    }
-}
-
-fn event(session: &Session) -> Option<Event> {
-    session.next_event(Duration::from_secs(10))
-}
-
-fn pictures(fake: &FakeReceiver) -> usize {
-    fake.rec().video.iter().filter(|p| p.kind == 0).count()
-}
-
-fn timing(fake: &FakeReceiver) -> Vec<String> {
-    fake.rec()
-        .setup_bodies
-        .iter()
-        .filter_map(|b| b.get("timingProtocol")?.as_str().map(str::to_owned))
-        .collect()
-}
-
-fn count(fake: &FakeReceiver, request: &str) -> usize {
-    let rec = fake.rec();
-    rec.requests
-        .iter()
-        .filter(|r| r.starts_with(request))
-        .count()
 }
 
 #[test]
 fn streams_video_and_sound() {
-    let fake = fake(|b| b.nack_after = Some(5));
-    let session = connect(&fake).unwrap();
-    let format = session.video_format();
-    assert_eq!(
-        (format.width, format.height, format.max_fps),
-        (1280, 720, 60)
-    );
-    stream(&session, 0..40);
-    wait_for("all frames", || {
-        pictures(&fake) == 40 && !fake.rec().retransmits.is_empty()
+    simulate(async {
+        let world = World::new(|b| b.nack_after = Some(5));
+        let caster = world.connect().await.unwrap();
+        let format = caster.format;
+        assert_eq!(
+            (format.width, format.height, format.max_fps),
+            (1280, 720, 60)
+        );
+        caster.stream(0..40).await;
+        assert_eq!(world.pictures(), 40);
+        assert_eq!(caster.event().await, Some(Event::Live));
+        let front = caster.front.clone();
+        caster.stop().await;
+        let last = front.events.take(Duration::ZERO);
+        assert_eq!(last, Some(Event::Stopped(StopReason::Requested)));
+        check_recording(&world.fake.rec());
     });
-    assert_eq!(event(&session), Some(Event::Live));
-    session.stop();
-    session.stop();
-    assert_eq!(event(&session), Some(Event::Stopped(StopReason::Requested)));
+}
 
-    let r = fake.rec();
+fn check_recording(r: &Recorded) {
     let names = |r: &String| r.split("rtsp://").next().unwrap().trim().to_owned();
     let requests: Vec<String> = r.requests.iter().map(names).collect();
     let setup = ["POST /pair-setup", "POST /pair-setup", "GET /info", "SETUP"];
     let start = ["GET /info", "RECORD", "SETUP", "SETUP", "POST /feedback"];
-    assert_eq!(requests[..9], [&setup[..], &start].concat());
-    assert_eq!(requests.last().unwrap(), "TEARDOWN");
+    assert_eq!(requests, [&setup[..], &start, &["TEARDOWN"]].concat());
     let (content_type, body) = r.teardown_body.clone().unwrap();
     assert_eq!(content_type.unwrap(), "application/x-apple-binary-plist");
     assert_eq!(Plist::from_bytes(&body).unwrap(), Plist::dict());
     assert_eq!(r.event_replies, 1);
 
     let video = &r.video;
-    assert_eq!((video[0].kind, video[1].kind), (1, 0));
+    let kinds: Vec<u8> = video.iter().map(|p| p.kind).collect();
+    assert_eq!(kinds, [&[1][..], &[0; 40]].concat());
     assert_eq!((video[1].idr, video[1].ts), (true, video[0].ts));
-    assert_eq!(video[1].timeline, CLOCK_ID);
-    let slice = nal_units(&keyframe()).nth(2).unwrap().to_vec();
-    assert_eq!(video[1].payload, with_lengths([&slice[..]].into_iter()));
-    let frames: Vec<&VideoPacket> = video.iter().filter(|p| p.kind == 0).collect();
-    assert_eq!(frames[7].payload, with_lengths(nal_units(&frame(7))));
-    assert!(frames.windows(2).all(|w| w[1].ts > w[0].ts));
-    assert_eq!(video.iter().filter(|p| p.kind == 1).count(), 1);
+    assert_eq!((video[1].timeline, &video[1].payload), (CLOCK_ID, &slice()));
+    assert_eq!(video[8].payload, with_lengths(nal_units(&frame(7))));
+    let time = |p: &VideoPacket| p.ts as f64 / 2f64.powi(32);
+    for (n, p) in video[1..].iter().enumerate() {
+        let expected = time(&video[1]) + 0.033 * n as f64;
+        assert!((time(p) - expected).abs() < 1e-6);
+    }
 
     let audio = &r.audio;
-    assert!(audio.len() > 20, "{}", audio.len());
-    assert_eq!((audio[0].0, audio[0].1), (1, 352));
     let first = (0..40).find(|&n| alac(n) == audio[0].2).unwrap();
-    assert_eq!(audio[1].2, alac(first + 1));
+    for (n, (sequence, time, payload)) in (0..).zip(audio) {
+        assert_eq!((*sequence as u64, *time as u64), (n + 1, 352 * (n + 1)));
+        assert_eq!(*payload, alac(first + n));
+    }
+    assert!(audio.len() > 150, "{}", audio.len());
     assert_eq!(r.sync[0][..4], [0x90, 0xd7, 0, 4]);
+    assert_eq!(r.sync[1][..4], [0x80, 0xd7, 0, 4]);
     assert_eq!(r.retransmits.len(), 2);
 }
 
 #[test]
+fn identical_runs_send_identical_bytes() {
+    let run = || {
+        simulate(async {
+            let world = World::new(|b| b.nack_after = Some(5));
+            let caster = world.connect().await.unwrap();
+            caster.stream(0..20).await;
+            world.fake.vanish();
+            sleep(ms(2000)).await;
+            caster.stream(30..50).await;
+            caster.stop().await;
+            let recording = format!("{:?}", world.fake.rec());
+            recording
+        })
+    };
+    let (first, second) = (run(), run());
+    assert!(first.len() > 100_000);
+    assert!(first == second);
+}
+
+#[test]
 fn sends_heartbeats_without_new_frames() {
-    let fake = fake(|_| {});
-    let session = connect(&fake).unwrap();
-    stream(&session, 0..1);
-    let heartbeats = || fake.rec().video.iter().filter(|p| p.kind == 2).count();
-    wait_for("a heartbeat", || heartbeats() > 0);
+    simulate(async {
+        let world = World::new(|_| {});
+        let caster = world.connect().await.unwrap();
+        caster.stream(0..1).await;
+        sleep(ms(3000)).await;
+        let kinds: Vec<u8> = world.fake.rec().video.iter().map(|p| p.kind).collect();
+        assert_eq!(kinds, [1, 0, 2, 2, 2]);
+    });
 }
 
 #[test]
 fn ends_when_the_receiver_closes_the_stream() {
-    let fake = fake(|b| b.close_after_packets = Some(3));
-    let session = connect(&fake).unwrap();
-    stream(&session, 0..10);
-    assert_eq!(event(&session), Some(Event::Live));
-    let ended = Event::Stopped(StopReason::EndedByReceiver);
-    assert_eq!(event(&session), Some(ended));
-    let error = session.send_h264(&keyframe(), ms(5000)).unwrap_err();
-    assert_eq!(error.kind(), ErrorKind::Ended);
+    simulate(async {
+        let world = World::new(|b| b.close_after_packets = Some(3));
+        let caster = world.connect().await.unwrap();
+        caster.stream(0..10).await;
+        assert_eq!(caster.event().await, Some(Event::Live));
+        let ended = Event::Stopped(StopReason::EndedByReceiver);
+        assert_eq!(caster.event().await, Some(ended));
+        let error = caster.session.send_h264(&keyframe(), ms(5000)).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Ended);
+    });
 }
 
 #[test]
 fn reconnects_and_resumes_at_a_keyframe() {
-    let fake = fake(|_| {});
-    let session = connect(&fake).unwrap();
-    stream(&session, 0..3);
-    assert_eq!(event(&session), Some(Event::Live));
-    fake.vanish();
-    assert_eq!(event(&session), Some(Event::Reconnecting));
-    let request = session.next_request(Duration::from_secs(10));
-    assert_eq!(request, Some(Request::Keyframe));
-    let sent = session.send_h264(&frame(1), ms(2000)).unwrap();
-    assert_eq!(sent, Sent::Dropped);
-    let sent = session.send_h264(&keyframe(), ms(2100)).unwrap();
-    assert_eq!(sent, Sent::Queued);
-    assert_eq!(event(&session), Some(Event::Live));
-    let second = |p: &VideoPacket| p.session == 1 && p.kind == 0;
-    wait_for("the new session", || fake.rec().video.iter().any(second));
+    simulate(async {
+        let world = World::new(|_| {});
+        let caster = world.connect().await.unwrap();
+        caster.stream(0..3).await;
+        assert_eq!(caster.event().await, Some(Event::Live));
+        world.fake.vanish();
+        assert_eq!(caster.event().await, Some(Event::Reconnecting));
+        sleep(ms(100)).await;
+        let request = caster.session.next_request(Duration::ZERO);
+        assert_eq!(request, Some(Request::Keyframe));
+        let send = |data: &[u8], time| caster.session.send_h264(data, ms(time)).unwrap();
+        assert_eq!(send(&frame(1), 2000), Sent::Dropped);
+        assert_eq!(send(&keyframe(), 2100), Sent::Queued);
+        assert_eq!(caster.event().await, Some(Event::Live));
+        let last = world.fake.rec().video.last().unwrap().clone();
+        assert_eq!((last.session, last.kind), (1, 0));
+    });
 }
 
 #[test]
-fn stops_when_reconnecting_fails() {
-    let fake = fake(|_| {});
-    let session = connect(&fake).unwrap();
-    stream(&session, 0..3);
-    assert_eq!(event(&session), Some(Event::Live));
-    fake.set_refusing(true);
-    fake.vanish();
-    assert_eq!(event(&session), Some(Event::Reconnecting));
-    let last = event(&session);
-    assert!(
-        matches!(last, Some(Event::Stopped(StopReason::Lost(_)))),
-        "{last:?}"
-    );
+fn gives_up_reconnecting_after_a_minute() {
+    simulate(async {
+        let world = World::new(|_| {});
+        let caster = world.connect().await.unwrap();
+        caster.stream(0..3).await;
+        assert_eq!(caster.event().await, Some(Event::Live));
+        world.fake.set_refusing(true);
+        world.fake.vanish();
+        assert_eq!(caster.event().await, Some(Event::Reconnecting));
+        let start = Instant::now();
+        let last = caster.event().await;
+        assert!(
+            matches!(last, Some(Event::Stopped(StopReason::Lost(_)))),
+            "{last:?}"
+        );
+        assert!((57..61).contains(&start.elapsed().as_secs()));
+    });
 }
 
 #[test]
 fn a_receiver_that_stops_answering_is_lost() {
-    let fake = fake(|b| b.hang_feedback = true);
-    let session = connect(&fake).unwrap();
-    stream(&session, 0..3);
-    assert_eq!(event(&session), Some(Event::Live));
-    assert_eq!(event(&session), Some(Event::Reconnecting));
-    let stopping = Instant::now();
-    session.stop();
-    assert!(stopping.elapsed() < Duration::from_secs(3));
+    simulate(async {
+        let world = World::new(|b| b.hang_feedback = true);
+        let caster = world.connect().await.unwrap();
+        caster.stream(0..3).await;
+        assert_eq!(caster.event().await, Some(Event::Live));
+        let start = Instant::now();
+        assert_eq!(caster.event().await, Some(Event::Reconnecting));
+        assert!((4..6).contains(&start.elapsed().as_secs()));
+    });
 }
 
 #[test]
 fn stopping_does_not_wait_for_a_pending_answer() {
-    let fake = fake(|b| b.hang_feedback = true);
-    let session = connect(&fake).unwrap();
-    stream(&session, 0..3);
-    wait_for("feedback", || count(&fake, "POST /feedback") > 0);
-    let stopping = Instant::now();
-    session.stop();
-    assert!(stopping.elapsed() < Duration::from_secs(3));
+    simulate(async {
+        let world = World::new(|b| b.hang_feedback = true);
+        let caster = world.connect().await.unwrap();
+        caster.stream(0..3).await;
+        assert_eq!(world.count("POST /feedback"), 1);
+        assert!(caster.stop().await <= Duration::from_secs(2));
+    });
 }
 
 #[test]
 fn a_receiver_that_stops_reading_is_lost() {
-    let fake = fake(|b| b.stall_data = true);
-    let session = connect(&fake).unwrap();
-    let start = Instant::now();
-    let big = [keyframe(), vec![0, 0, 1, 0x65], vec![0x41; 256 << 10]].concat();
-    let (mut lowest, mut events) = (6000, Vec::new());
-    while events.len() < 2 {
-        assert!(start.elapsed() < Duration::from_secs(10));
-        let _ = session.send_h264(&big, start.elapsed());
-        events.extend(session.next_event(ms(5)));
-        while let Some(request) = session.next_request(Duration::ZERO) {
-            if let Request::Bitrate { kbps } = request {
-                lowest = kbps;
+    simulate(async {
+        let world = World::new(|b| b.stall_data = true);
+        let caster = world.connect().await.unwrap();
+        let big = [keyframe(), vec![0, 0, 1, 0x65], vec![0x41; 200 << 10]].concat();
+        let (mut events, mut bitrates) = (Vec::new(), Vec::new());
+        for n in 0.. {
+            let _ = caster.session.send_h264(&big, FRAME * n);
+            sleep(FRAME).await;
+            events.extend(caster.session.next_event(Duration::ZERO));
+            while let Some(request) = caster.session.next_request(Duration::ZERO) {
+                if let Request::Bitrate { kbps } = request {
+                    bitrates.push(kbps);
+                }
+            }
+            if events.len() == 2 {
+                break;
             }
         }
-    }
-    assert_eq!(events, [Event::Live, Event::Reconnecting]);
-    assert!(lowest < 6000);
+        assert_eq!(events, [Event::Live, Event::Reconnecting]);
+        assert_eq!(bitrates[..2], [4800, 2880]);
+    });
 }
 
 #[test]
 fn forwards_keyframe_requests() {
-    let fake = fake(|b| b.force_keyframe = true);
-    let session = connect(&fake).unwrap();
-    let _ = session.send_h264(&keyframe(), ms(0));
-    let request = session.next_request(Duration::from_secs(5));
-    assert_eq!(request, Some(Request::Keyframe));
-    let sent = [frame(1), keyframe()].map(|f| f.len() as u64).map(|n| {
-        let picture = if n > 10 { keyframe() } else { frame(1) };
-        session.send_h264(&picture, ms(n)).unwrap()
+    simulate(async {
+        let world = World::new(|b| b.force_keyframe = true);
+        let caster = world.connect().await.unwrap();
+        let send = |data: &[u8], time| caster.session.send_h264(data, ms(time)).unwrap();
+        assert_eq!(send(&keyframe(), 0), Sent::Queued);
+        sleep(ms(10)).await;
+        let request = caster.session.next_request(Duration::ZERO);
+        assert_eq!(request, Some(Request::Keyframe));
+        assert_eq!(send(&frame(1), 33), Sent::Dropped);
+        assert_eq!(send(&keyframe(), 66), Sent::Queued);
     });
-    assert_eq!(sent, [Sent::Dropped, Sent::Queued]);
 }
 
 #[test]
 fn rejects_invalid_input() {
-    let fake = fake(|_| {});
-    let session = connect(&fake).unwrap();
-    let video = |data: &[u8], time| session.send_h264(data, ms(time)).map_err(|e| e.kind());
-    let invalid = Err(ErrorKind::InvalidInput);
-    assert_eq!(video(&[1, 2, 3], 1), invalid);
-    assert_eq!(video(&[], 1), invalid);
-    assert_eq!(video(&[0, 0, 0, 1, 0x67, 1], 1), invalid);
-    assert_eq!(video(&frame(1), 5), Ok(Sent::Dropped));
-    assert_eq!(video(&keyframe(), 10), Ok(Sent::Queued));
-    assert_eq!(video(&frame(1), 10), invalid);
-    assert!(session.send_sound(&[0; 3], ms(1)).is_err());
+    simulate(async {
+        let world = World::new(|_| {});
+        let session = world.connect().await.unwrap().session;
+        let video = |data: &[u8], time| {
+            let sent = session.send_h264(data, ms(time));
+            sent.map_err(|e| e.kind())
+        };
+        let invalid = Err(ErrorKind::InvalidInput);
+        assert_eq!(video(&[1, 2, 3], 1), invalid);
+        assert_eq!(video(&[], 1), invalid);
+        assert_eq!(video(&[0, 0, 0, 1, 0x67, 1], 1), invalid);
+        assert_eq!(video(&frame(1), 5), Ok(Sent::Dropped));
+        assert_eq!(video(&keyframe(), 10), Ok(Sent::Queued));
+        assert_eq!(video(&frame(1), 10), invalid);
+        assert!(session.send_sound(&[0; 3], ms(1)).is_err());
+    });
 }
 
 #[test]
 fn uses_ntp_without_timing_headers() {
-    let fake = fake(|b| b.no_timing_headers = true);
-    let session = connect(&fake).unwrap();
-    stream(&session, 0..10);
-    wait_for("sync", || !fake.rec().sync.is_empty());
-    session.stop();
-    assert_eq!(timing(&fake), ["NTP"]);
-    assert_eq!(fake.rec().sync[0][1], 0xd4);
-    assert_eq!(fake.rec().video[1].timeline, 0);
+    simulate(async {
+        let world = World::new(|b| b.no_timing_headers = true);
+        let caster = world.connect().await.unwrap();
+        caster.stream(0..10).await;
+        assert_eq!(world.timing(), ["NTP"]);
+        assert_eq!(world.fake.rec().sync[0][1], 0xd4);
+        assert_eq!(world.fake.rec().video[1].timeline, 0);
+    });
 }
 
 #[test]
 fn falls_back_to_ntp_and_remembers_it() {
-    let fake = fake(|b| b.no_setup_timing_headers = true);
-    let setup = Setup::new(fake.addr);
-    setup.connect(&mut Person::default()).unwrap().stop();
-    assert_eq!(timing(&fake), ["PTP", "NTP"]);
-    let requests = fake.rec().requests.clone();
-    let teardown = requests.iter().position(|r| r.starts_with("TEARDOWN"));
-    let second = requests.iter().rposition(|r| r == "POST /pair-setup");
-    assert!(teardown < second, "{requests:?}");
-    setup.connect(&mut Person::default()).unwrap().stop();
-    assert_eq!(timing(&fake), ["PTP", "NTP", "NTP"]);
-}
-
-fn busy_after_ptp(time: u64) -> FakeReceiver {
-    fake(|b| {
-        b.no_setup_timing_headers = true;
-        b.deaf_after_ptp = Some(ms(time));
-    })
+    simulate(async {
+        let world = World::new(|b| b.no_setup_timing_headers = true);
+        world.connect().await.unwrap().stop().await;
+        assert_eq!(world.timing(), ["PTP", "NTP"]);
+        let requests = world.fake.rec().requests.clone();
+        let teardown = requests.iter().position(|r| r.starts_with("TEARDOWN"));
+        let second = requests.iter().rposition(|r| r == "POST /pair-setup");
+        assert!(teardown < second, "{requests:?}");
+        world.connect().await.unwrap().stop().await;
+        assert_eq!(world.timing(), ["PTP", "NTP", "NTP"]);
+    });
 }
 
 #[test]
 fn waits_for_a_busy_receiver_after_a_failed_ptp_setup() {
-    let fake = busy_after_ptp(2600);
-    connect(&fake).unwrap().stop();
-    assert_eq!(timing(&fake), ["PTP", "NTP"]);
-}
-
-#[test]
-fn gives_up_on_a_receiver_that_stays_busy() {
-    let error = connect(&busy_after_ptp(30_000)).err().unwrap();
-    assert_eq!(error.kind(), ErrorKind::Unreachable);
-    assert!(error.to_string().contains("try again"), "{error}");
+    simulate(async {
+        let busy = |seconds| {
+            World::new(|b| {
+                b.no_setup_timing_headers = true;
+                b.deaf_after_ptp = Some(Duration::from_secs(seconds));
+            })
+        };
+        let world = busy(15);
+        world.connect().await.unwrap().stop().await;
+        assert_eq!(world.timing(), ["PTP", "NTP"]);
+        let error = busy(60).connect().await.err().unwrap();
+        assert_eq!(error.kind(), ErrorKind::Unreachable);
+        assert!(error.to_string().contains("try again"), "{error}");
+    });
 }
 
 #[test]
 fn unaccepted_sessions_are_not_retried() {
-    let fake = fake(|b| {
-        b.refuse_session_setup = Some(400);
-        b.answer_after = ms(1600);
+    simulate(async {
+        let world = World::new(|b| {
+            b.refuse_session_setup = Some(400);
+            b.answer_after = Duration::from_secs(15);
+        });
+        let mut person = Person::default();
+        let error = world.connect_as(&mut person).await.err().unwrap();
+        assert_eq!(error.kind(), ErrorKind::NotAccepted);
+        assert_eq!(person.seen, ["approval"]);
+        assert_eq!(world.timing(), ["PTP"]);
     });
-    let mut person = Person::default();
-    let error = Setup::new(fake.addr).connect(&mut person).err().unwrap();
-    assert_eq!(error.kind(), ErrorKind::NotAccepted);
-    assert_eq!(person.seen, ["approval"]);
-    assert_eq!(timing(&fake), ["PTP"]);
 }
 
 #[test]
 fn prompts_for_approval_only_when_waiting() {
-    for (delay, seen) in [(0, &[][..]), (1700, &["approval"])] {
-        let fake = fake(|b| b.answer_after = ms(delay));
-        let mut person = Person::default();
-        Setup::new(fake.addr).connect(&mut person).unwrap().stop();
-        assert_eq!(person.seen, seen);
-    }
+    simulate(async {
+        for (delay, seen) in [(1499, &[][..]), (1501, &["approval"])] {
+            let world = World::new(|b| b.answer_after = ms(delay));
+            let mut person = Person::default();
+            world.connect_as(&mut person).await.unwrap();
+            assert_eq!(person.seen, seen);
+        }
+    });
 }
 
 #[test]
 fn refused_sessions() {
-    let refused = |status| {
-        let fake = fake(|b| b.refuse_session_setup = Some(status));
-        let error = connect(&fake).err().unwrap();
-        assert_eq!(fake.rec().setup_bodies.len(), 1);
-        error.kind()
-    };
-    assert_eq!(refused(403), ErrorKind::NotAllowed);
-    assert_eq!(refused(401), ErrorKind::Unsupported);
-    assert_eq!(refused(500), ErrorKind::Other);
+    simulate(async {
+        for (status, kind) in [
+            (403, ErrorKind::NotAllowed),
+            (401, ErrorKind::Unsupported),
+            (500, ErrorKind::Other),
+        ] {
+            let world = World::new(|b| b.refuse_session_setup = Some(status));
+            assert_eq!(world.connect().await.err().unwrap().kind(), kind);
+            assert_eq!(world.fake.rec().setup_bodies.len(), 1);
+        }
+    });
 }
 
 #[test]
 fn sends_the_session_with_the_audio_stream_if_required() {
-    let fake = fake(|b| b.refuse_session_setup = Some(455));
-    let session = connect(&fake).unwrap();
-    stream(&session, 0..3);
-    wait_for("video", || pictures(&fake) == 3);
-    session.stop();
-    let r = fake.rec();
-    let both = &r.setup_bodies[1];
-    assert!(both.get("sessionUUID").is_some() && both.get("streams").is_some());
-    assert!(both.get("updateSessionRequest").is_none());
-    let position = |name: &str| r.requests.iter().rposition(|q| q.starts_with(name));
-    assert!(position("RECORD") > position("SETUP"));
+    simulate(async {
+        let world = World::new(|b| b.refuse_session_setup = Some(455));
+        let caster = world.connect().await.unwrap();
+        caster.stream(0..3).await;
+        assert_eq!(world.pictures(), 3);
+        let r = world.fake.rec();
+        let both = &r.setup_bodies[1];
+        assert!(both.get("sessionUUID").is_some() && both.get("streams").is_some());
+        assert!(both.get("updateSessionRequest").is_none());
+        let position = |name: &str| r.requests.iter().rposition(|q| q.starts_with(name));
+        assert!(position("RECORD") > position("SETUP"));
+    });
 }
 
 #[test]
 fn a_closed_connection_ends_the_teardown() {
-    let fake = fake(|b| b.teardown_eof = true);
-    let session = connect(&fake).unwrap();
-    stream(&session, 0..3);
-    session.stop();
-    assert!(fake.rec().teardown);
+    simulate(async {
+        let world = World::new(|b| b.teardown_eof = true);
+        let caster = world.connect().await.unwrap();
+        caster.stream(0..3).await;
+        assert_eq!(caster.stop().await, Duration::ZERO);
+        assert!(world.fake.rec().teardown);
+    });
 }
 
 #[test]
 fn continues_without_fairplay_if_it_is_not_found() {
-    let fake = fake(|b| b.fairplay_bit = true);
-    let session = connect(&fake).unwrap();
-    stream(&session, 0..3);
-    wait_for("video", || pictures(&fake) == 3);
-    assert_eq!(count(&fake, "POST /fp-setup"), 1);
+    simulate(async {
+        let world = World::new(|b| b.fairplay_bit = true);
+        world.connect().await.unwrap().stream(0..3).await;
+        assert_eq!((world.pictures(), world.count("POST /fp-setup")), (3, 1));
+    });
 }
 
 #[test]
 fn lg_latency() {
-    let latency = |manufacturer| {
-        let fake = fake(|b| b.manufacturer = manufacturer);
-        connect(&fake).unwrap().stop();
-        let r = fake.rec();
-        let stream = r.setup_bodies[1].get("streams").unwrap();
-        let stream = stream.as_array().unwrap()[0].clone();
-        ["latencyMin", "latencyMax"].map(|k| stream.get(k).unwrap().as_i128().unwrap() as u32)
-    };
-    let lg = Latency::LG.audio_samples();
-    assert_eq!(latency(Some("LG")), [lg, lg]);
-    assert_eq!(latency(None), [0, Latency::DEFAULT.audio_samples()]);
+    simulate(async {
+        let lg = Latency::LG.audio_samples();
+        let default = Latency::DEFAULT.audio_samples();
+        for (manufacturer, expected) in [(Some("LG"), [lg, lg]), (None, [0, default])] {
+            let world = World::new(|b| b.manufacturer = manufacturer);
+            world.connect().await.unwrap();
+            let r = world.fake.rec();
+            let stream = r.setup_bodies[1].get("streams").unwrap();
+            let stream = &stream.as_array().unwrap()[0];
+            let latency = ["latencyMin", "latencyMax"].map(|k| stream.get(k).unwrap().as_i128());
+            assert_eq!(latency, expected.map(|n| Some(n.into())));
+        }
+    });
 }
 
 #[test]
 fn legacy_receivers() {
-    let fake = fake(|b| {
-        b.legacy = true;
-        b.raw_pairing = Some([3; 32]);
-    });
-    let mut setup = Setup::new(fake.addr);
-    setup.advertise(|a| a.features = Some(Features(1 << 7)));
-    for sessions in 1..=2 {
-        let session = setup.connect(&mut Person::default()).unwrap();
-        stream(&session, 0..10);
-        wait_for("media", || {
-            pictures(&fake) == 10 * sessions && fake.rec().audio.len() > 3
+    simulate(async {
+        let mut world = World::new(|b| {
+            b.legacy = true;
+            b.raw_pairing = Some([3; 32]);
         });
-        session.stop();
-    }
-    assert_eq!(count(&fake, "POST /pair-setup"), 1);
-    assert_eq!(count(&fake, "POST /pair-verify"), 4);
-    assert_eq!(timing(&fake), ["NTP", "NTP"]);
-    let r = fake.rec();
-    let slice = nal_units(&keyframe()).nth(2).unwrap().to_vec();
-    assert_eq!(r.video[1].payload, with_lengths([&slice[..]].into_iter()));
-    assert!((0..40).any(|n| alac(n) == r.audio[0].2));
+        world.advertise(|a| a.features = Some(Features(1 << 7)));
+        for sessions in 1..=2 {
+            let caster = world.connect().await.unwrap();
+            caster.stream(0..10).await;
+            assert_eq!(world.pictures(), 10 * sessions);
+            caster.stop().await;
+        }
+        assert_eq!(world.count("POST /pair-setup"), 1);
+        assert_eq!(world.count("POST /pair-verify"), 4);
+        assert_eq!(world.timing(), ["NTP", "NTP"]);
+        let r = world.fake.rec();
+        assert_eq!(r.video[1].payload, slice());
+        assert!((0..40).any(|n| alac(n) == r.audio[0].2));
+    });
 }
 
-fn needs_pairing(change: impl FnOnce(&mut Config)) -> FakeReceiver {
-    fake(|b| {
+fn needs_pairing(change: impl FnOnce(&mut Config)) -> World {
+    World::new(|b| {
         b.pairing.allow_transient = false;
         change(&mut b.pairing);
     })
@@ -536,112 +636,165 @@ fn needs_pairing(change: impl FnOnce(&mut Config)) -> FakeReceiver {
 
 #[test]
 fn pairs_with_a_pin_once() {
-    let fake = needs_pairing(|_| {});
-    let setup = Setup::new(fake.addr);
-    let mut person = Person {
-        answer: Some(" 1234\n"),
-        ..Person::default()
-    };
-    setup.connect(&mut person).unwrap().stop();
-    assert_eq!(
-        (person.seen, fake.peers().pin_starts),
-        (vec!["Pin".into()], 1)
-    );
-    let mut person = Person::default();
-    setup.connect(&mut person).unwrap().stop();
-    assert!(person.seen.is_empty());
+    simulate(async {
+        let world = needs_pairing(|_| {});
+        let mut first = person(" 1234\n");
+        world.connect_as(&mut first).await.unwrap().stop().await;
+        assert_eq!(
+            (first.seen, world.fake.peers().pin_starts),
+            (vec!["Pin".into()], 1)
+        );
+        let mut second = Person::default();
+        world.connect_as(&mut second).await.unwrap();
+        assert!(second.seen.is_empty());
+    });
 }
 
 #[test]
 fn pairs_again_if_the_receiver_forgot_the_pairing() {
-    let fake = needs_pairing(|_| {});
-    let setup = Setup::new(fake.addr);
-    for _ in 0..2 {
-        let mut person = Person {
-            answer: Some("1234"),
-            ..Person::default()
-        };
-        setup.connect(&mut person).unwrap().stop();
-        assert_eq!(person.seen, ["Pin"]);
-        fake.peers().pairings.clear();
-    }
+    simulate(async {
+        let world = needs_pairing(|_| {});
+        for _ in 0..2 {
+            let mut person = person("1234");
+            world.connect_as(&mut person).await.unwrap().stop().await;
+            assert_eq!(person.seen, ["Pin"]);
+            world.fake.peers().pairings.clear();
+        }
+    });
 }
 
 #[test]
 fn asks_for_the_password_if_it_is_the_pin() {
-    let fake = needs_pairing(|c| {
-        c.status_flags = 0x4c4;
-        c.pin = " secret ".into();
+    simulate(async {
+        let world = needs_pairing(|c| {
+            c.status_flags = 0x4c4;
+            c.pin = " secret ".into();
+        });
+        let mut person = person(" secret \r\n");
+        world.connect_as(&mut person).await.unwrap();
+        let asked = (person.seen, world.fake.peers().pin_starts);
+        assert_eq!(asked, (vec!["Password".into()], 0));
     });
-    let mut person = Person {
-        answer: Some(" secret \r\n"),
-        ..Person::default()
-    };
-    Setup::new(fake.addr).connect(&mut person).unwrap().stop();
-    assert_eq!(
-        (person.seen, fake.peers().pin_starts),
-        (vec!["Password".into()], 0)
-    );
 }
 
 #[test]
 fn wrong_and_cancelled_codes() {
-    for (answer, kind) in [
-        (Some("0000"), ErrorKind::WrongCode),
-        (Some(" "), ErrorKind::Cancelled),
-        (None, ErrorKind::Cancelled),
-    ] {
-        let fake = needs_pairing(|_| {});
-        let mut person = Person {
-            answer,
-            ..Person::default()
-        };
-        let error = Setup::new(fake.addr).connect(&mut person).err().unwrap();
-        assert_eq!(error.kind(), kind, "{error}");
-    }
+    simulate(async {
+        for (answer, kind) in [
+            (Some("0000"), ErrorKind::WrongCode),
+            (Some(" "), ErrorKind::Cancelled),
+            (None, ErrorKind::Cancelled),
+        ] {
+            let mut person = Person {
+                answer,
+                ..Person::default()
+            };
+            let result = needs_pairing(|_| {}).connect_as(&mut person).await;
+            assert_eq!(result.err().unwrap().kind(), kind);
+        }
+    });
 }
 
 #[test]
 fn asks_for_the_pin_first_if_advertised() {
-    let fake = needs_pairing(|_| {});
-    let mut setup = Setup::new(fake.addr);
-    setup.advertise(|a| {
-        a.features = Some(Features(1 << 7 | 1 << 48));
-        a.status = 0x8;
+    simulate(async {
+        let mut world = needs_pairing(|_| {});
+        world.advertise(|a| {
+            a.features = Some(Features(1 << 7 | 1 << 48));
+            a.status = 0x8;
+        });
+        world.connect_as(&mut person("1234")).await.unwrap();
+        assert_eq!(world.count("POST /pair-setup"), 3);
     });
-    let mut person = Person {
-        answer: Some("1234"),
-        ..Person::default()
-    };
-    setup.connect(&mut person).unwrap().stop();
-    assert_eq!(count(&fake, "POST /pair-setup"), 3);
 }
 
 #[test]
 fn transient_pairing_variants() {
-    let attempts = |hkp: &str, code: &str| {
-        let fake = fake(|b| {
-            b.pairing.transient_hkp = hkp.into();
-            b.pairing.transient_pin = code.into();
-        });
-        connect(&fake).unwrap().stop();
-        count(&fake, "POST /pair-setup")
-    };
-    assert_eq!(attempts("4", "3939"), 2);
-    assert_eq!(attempts("3", "3939"), 3);
-    assert_eq!(attempts("4", ""), 4);
+    simulate(async {
+        for (hkp, code, attempts) in [("4", "3939", 2), ("3", "3939", 3), ("4", "", 4)] {
+            let world = World::new(|b| {
+                b.pairing.transient_hkp = hkp.into();
+                b.pairing.transient_pin = code.into();
+            });
+            world.connect().await.unwrap();
+            assert_eq!(world.count("POST /pair-setup"), attempts);
+        }
+    });
 }
 
 #[test]
 fn checks_access_before_connecting() {
-    let mut setup = Setup::new("127.0.0.1:9".parse().unwrap());
-    let restrict: [fn(&mut Advertisement); 2] = [|a| a.home_only = true, |a| a.owner_only = true];
-    for change in restrict {
-        setup.advertise(change);
-        let error = setup.connect(&mut Person::default()).err().unwrap();
-        assert_eq!(error.kind(), ErrorKind::NotAllowed);
+    simulate(async {
+        let mut world = World::new(|_| {});
+        let restrict: [fn(&mut Advertisement); 2] =
+            [|a| a.home_only = true, |a| a.owner_only = true];
+        for change in restrict {
+            world.advertise(change);
+            let error = world.connect().await.err().unwrap();
+            assert_eq!(error.kind(), ErrorKind::NotAllowed);
+        }
+        assert!(world.fake.rec().requests.is_empty());
+        world.target.addr.set_port(9);
+        world.advertise(|_| {});
+        let error = world.connect().await.err().unwrap();
+        assert_eq!(error.kind(), ErrorKind::Unreachable);
+    });
+}
+
+#[test]
+fn unreadable_pairings_are_an_error() {
+    simulate(async {
+        let world = World::new(|_| {});
+        world.storage.save("pairings", b"damaged").unwrap();
+        let error = world.connect().await.err().unwrap();
+        assert_eq!(error.kind(), ErrorKind::Other);
+        assert!(world.fake.rec().requests.is_empty());
+    });
+}
+
+#[test]
+fn works_over_real_sockets() {
+    let (ready, started) = mpsc::channel();
+    let (finish, finished) = tokio::sync::oneshot::channel::<()>();
+    let receiver = std::thread::spawn(move || {
+        let runtime = super::runtime().unwrap();
+        LocalSet::new().block_on(&runtime, async {
+            let host = Rc::new(super::network::SystemNetwork);
+            let fake = FakeReceiver::start(host, Behaviour::default());
+            ready.send(fake.addr).unwrap();
+            let _ = finished.await;
+            let rec = fake.rec();
+            (
+                rec.video.len(),
+                rec.audio.len(),
+                rec.retransmits.len(),
+                rec.teardown,
+            )
+        })
+    });
+    let address = started.recv().unwrap().to_string();
+    let receiver_address = crate::Receiver::at(&address).unwrap();
+    let options = crate::Options {
+        storage: Arc::new(cordless_storage::Memory::default()),
+        ..crate::Options::default()
+    };
+    let session = crate::connect(&receiver_address, options, &mut Person::default()).unwrap();
+    let start = std::time::Instant::now();
+    for n in 0..20 {
+        let time = FRAME * n;
+        std::thread::sleep(time.saturating_sub(start.elapsed()));
+        let picture = if n == 0 { keyframe() } else { frame(1) };
+        let _ = session.send_h264(&picture, time).unwrap();
+        session.send_sound(&[1; 2910], time).unwrap();
     }
-    setup.advertise(|_| {});
-    let error = setup.connect(&mut Person::default()).err().unwrap();
-    assert_eq!(error.kind(), ErrorKind::Unreachable);
+    assert_eq!(
+        session.next_event(Duration::from_secs(5)),
+        Some(Event::Live)
+    );
+    std::thread::sleep(ms(200));
+    session.stop();
+    finish.send(()).unwrap();
+    let (video, audio, retransmitted, teardown) = receiver.join().unwrap();
+    assert_eq!((video, retransmitted, teardown), (21, 2, true));
+    assert!(audio > 30, "{audio}");
 }

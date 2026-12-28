@@ -56,6 +56,7 @@ impl From<crypto::Error> for Error {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Identity {
     pub(crate) id: String,
     pub(crate) key: Ed25519KeyPair,

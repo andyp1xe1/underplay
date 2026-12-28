@@ -1,38 +1,21 @@
-use std::net::SocketAddr;
-use std::time::Duration;
-
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
-use tokio::time::timeout;
 
+use super::network::Stream;
 use crate::airplay::channel::Channel;
 use crate::airplay::keys::ChannelKeys;
-use crate::error::{Error, ErrorKind, Result};
+use crate::error::{Error, Result};
 use crate::wire;
 
 pub(crate) type Parser<T> = fn(&[u8]) -> wire::Result<Option<(T, usize)>>;
 
-pub(crate) async fn connect(addr: SocketAddr, limit: Duration) -> Result<TcpStream> {
-    let failed = |why: &str| {
-        let message = format!("cannot connect to {addr}: {why}");
-        Error::new(ErrorKind::Unreachable, message)
-    };
-    let stream = timeout(limit, TcpStream::connect(addr))
-        .await
-        .map_err(|_| failed("timed out"))?
-        .map_err(|e| failed(&e.to_string()))?;
-    stream.set_nodelay(true)?;
-    Ok(stream)
-}
-
 pub(crate) struct Link {
-    pub(crate) stream: TcpStream,
+    stream: Box<dyn Stream>,
     channel: Option<Channel>,
     received: Vec<u8>,
 }
 
 impl Link {
-    pub(crate) fn new(stream: TcpStream, keys: Option<&ChannelKeys>) -> Link {
+    pub(crate) fn new(stream: Box<dyn Stream>, keys: Option<&ChannelKeys>) -> Link {
         Link {
             stream,
             channel: keys.map(Channel::new),

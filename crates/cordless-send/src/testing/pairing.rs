@@ -1,4 +1,4 @@
-use std::sync::Mutex;
+use std::cell::RefCell;
 
 use crate::airplay::pairing::{
     derive, message, open, required, seal, SETUP_ENCRYPT, SETUP_RECEIVER_SIGN, SETUP_SENDER_SIGN,
@@ -6,7 +6,7 @@ use crate::airplay::pairing::{
 };
 use crate::system::crypto::srp::SrpServer;
 use crate::system::crypto::{ed25519_verify, Ed25519KeyPair, Hash, X25519KeyPair};
-use crate::system::random::SystemRandom;
+use crate::system::random::Seeded;
 use crate::wire::rtsp::{Request, Response};
 use crate::wire::tlv::{tag, Tlv};
 #[derive(Debug, Clone)]
@@ -76,12 +76,12 @@ fn tlv_error(state: u8, code: u8) -> Tlv {
 pub(crate) fn handle(
     req: &Request,
     cs: &mut ConnState,
-    state: &Mutex<State>,
+    state: &RefCell<State>,
     cfg: &Config,
 ) -> (Response, Option<Vec<u8>>) {
     match (req.method.as_str(), req.target.as_str()) {
         ("POST", "/pair-pin-start") => {
-            state.lock().unwrap().pin_starts += 1;
+            state.borrow_mut().pin_starts += 1;
             (reply(req, 200, "OK", None, Vec::new()), None)
         }
         ("POST", "/pair-setup") => match pair_setup(req, cs, state, cfg) {
@@ -118,7 +118,7 @@ type Handled = (Response, Option<Vec<u8>>);
 fn pair_setup(
     req: &Request,
     cs: &mut ConnState,
-    state: &Mutex<State>,
+    state: &RefCell<State>,
     cfg: &Config,
 ) -> Result<Handled> {
     let tlv = Tlv::from_bytes(&req.body)?;
@@ -142,7 +142,7 @@ fn pair_setup(
             } else {
                 cfg.pin.as_str()
             };
-            let srp = SrpServer::new(pin, &mut SystemRandom);
+            let srp = SrpServer::new(pin, &mut Seeded(88));
             let out = message(2)
                 .with(tag::SALT, srp.salt.clone())
                 .with(tag::PUBLIC_KEY, srp.public);
@@ -187,7 +187,7 @@ fn pair_setup(
                 return Ok((tlv_reply(req, tlv_error(6, errors::AUTHENTICATION)), None));
             }
             {
-                let mut st = state.lock().unwrap();
+                let mut st = state.borrow_mut();
                 st.pairings.retain(|(i, _)| *i != id);
                 st.pairings.push((id, ltpk));
             }
@@ -210,7 +210,7 @@ fn pair_setup(
 fn pair_verify(
     req: &Request,
     cs: &mut ConnState,
-    state: &Mutex<State>,
+    state: &RefCell<State>,
     cfg: &Config,
 ) -> Result<Handled> {
     let tlv = Tlv::from_bytes(&req.body)?;
@@ -218,7 +218,7 @@ fn pair_verify(
     match state_of(&tlv) {
         Some(1) => {
             let theirs: [u8; 32] = required(&tlv, tag::PUBLIC_KEY)?.try_into().unwrap();
-            let eph = X25519KeyPair::new(&mut SystemRandom)?;
+            let eph = X25519KeyPair::new(&mut Seeded(88))?;
             let ours = eph.public;
             let shared = eph.agree(&theirs)?;
             let vkey = derive(&shared, VERIFY_ENCRYPT);
@@ -241,8 +241,7 @@ fn pair_verify(
             let sub = open(&vkey, b"PV-Msg03", required(&tlv, tag::ENCRYPTED_DATA)?)?;
             let id = required(&sub, tag::IDENTIFIER)?;
             let ltpk = state
-                .lock()
-                .unwrap()
+                .borrow_mut()
                 .pairings
                 .iter()
                 .find(|(i, _)| i == id)

@@ -1,7 +1,8 @@
 //! AirPlay sender for H.264 video and PCM audio.
 //!
-//! Works with Apple TV, AirPlay TVs and Macs, on Linux and Windows. Takes encoded
-//! H.264; see `cordless-encode` for encoding.
+//! Works with Apple TV, AirPlay TVs and Macs, on Linux and Windows. Takes H.264 and
+//! 44.1 kHz stereo PCM and does no conversion: `cordless-encode` encodes video, and
+//! `cordless-sound` converts other sound formats.
 //!
 //! ```no_run
 //! use std::time::Duration;
@@ -50,14 +51,14 @@ mod engine;
 mod error;
 mod receiver;
 mod session;
-mod sound;
 mod system;
 #[cfg(test)]
 mod testing;
+mod types;
 mod wire;
 
-pub use connect::{connect, Code, Options, Prompts};
+pub use connect::{connect, Options, Prompts};
 pub use error::{Error, ErrorKind, Result};
 pub use receiver::{discover, find, Receiver};
-pub use session::{Event, Request, Sent, Session, StopReason, VideoFormat};
-pub use sound::SoundFormat;
+pub use session::{Sent, Session};
+pub use types::{Code, Event, Request, StopReason, VideoFormat};

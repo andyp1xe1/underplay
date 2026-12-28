@@ -116,9 +116,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 fn beep(n: u32) -> Vec<i16> {
-    (0..480)
+    (0..441)
         .flat_map(|i| {
-            let t = (n * 480 + i) as f64 / 48_000.0;
+            let t = (n * 441 + i) as f64 / 44_100.0;
             let on = n % 100 < 10;
             let v = if on {
                 (t * 880.0 * std::f64::consts::TAU).sin() * 6000.0

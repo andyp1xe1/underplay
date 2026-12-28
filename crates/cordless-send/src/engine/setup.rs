@@ -3,14 +3,14 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::rc::Rc;
 use std::time::Duration;
 
-use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tvpipe_fairplay::FpSession;
 
 use super::control::{check, request, Control, REQUEST_TIMEOUT};
-use super::link::{self, Link};
+use super::link::Link;
+use super::network::{Connection, Network, Socket};
 use super::now;
 use crate::airplay::audio::Redundancy;
 use crate::airplay::events::Event;
@@ -85,24 +85,24 @@ struct FairPlay {
 }
 
 pub(crate) struct Sockets {
-    timing: UdpSocket,
-    pub(crate) control: UdpSocket,
-    pub(crate) data: UdpSocket,
+    timing: Rc<dyn Socket>,
+    pub(crate) control: Rc<dyn Socket>,
+    pub(crate) data: Rc<dyn Socket>,
 }
 
 impl Sockets {
-    async fn bind(local: IpAddr) -> Result<Sockets> {
+    fn bind(network: &dyn Network, local: IpAddr) -> Result<Sockets> {
         let any: IpAddr = match local {
             IpAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
             IpAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
         };
         for _ in 0..PORT_ATTEMPTS {
-            let timing = UdpSocket::bind((any, 0)).await?;
-            let Some(last) = timing.local_addr()?.port().checked_add(2) else {
+            let timing = network.bind(any, 0)?;
+            let Some(last) = timing.port().checked_add(2) else {
                 continue;
             };
-            let control = UdpSocket::bind((any, last - 1)).await;
-            let data = UdpSocket::bind((any, last)).await;
+            let control = network.bind(any, last - 1);
+            let data = network.bind(any, last);
             if let (Ok(control), Ok(data)) = (control, data) {
                 return Ok(Sockets {
                     timing,
@@ -112,9 +112,9 @@ impl Sockets {
             }
         }
         Ok(Sockets {
-            timing: UdpSocket::bind((any, 0)).await?,
-            control: UdpSocket::bind((any, 0)).await?,
-            data: UdpSocket::bind((any, 0)).await?,
+            timing: network.bind(any, 0)?,
+            control: network.bind(any, 0)?,
+            data: network.bind(any, 0)?,
         })
     }
 }
@@ -127,7 +127,7 @@ pub(crate) struct Shared {
 
 pub(crate) struct Streams {
     pub(crate) video: VideoStream,
-    pub(crate) data: TcpStream,
+    pub(crate) connection: Connection,
     pub(crate) audio: Option<(AudioStream, AudioPorts)>,
 }
 
@@ -139,6 +139,7 @@ pub(crate) struct Offer<'a> {
 }
 
 pub(crate) struct Live {
+    network: Rc<dyn Network>,
     pub(crate) control: Control,
     pub(crate) peer: SocketAddr,
     pub(crate) sockets: Rc<Sockets>,
@@ -180,13 +181,14 @@ fn plist(response: &Response) -> Result<Plist> {
 
 impl Live {
     pub(crate) async fn establish(
+        network: Rc<dyn Network>,
         mut control: Control,
         secret: Vec<u8>,
         hap: bool,
         offer: &Offer<'_>,
         random: &mut dyn Random,
     ) -> std::result::Result<Live, SetupError> {
-        let (local, peer) = control.addresses()?;
+        let (local, peer) = (control.local, control.peer);
         let response = control
             .send(request("GET", "/info"), REQUEST_TIMEOUT)
             .await?;
@@ -222,7 +224,7 @@ impl Live {
             && latency == Latency::DEFAULT
             && quirks::supports_media_data_control(&info, version);
         let mut live = Live {
-            sockets: Rc::new(Sockets::bind(local.ip()).await?),
+            sockets: Rc::new(Sockets::bind(&*network, local.ip())?),
             shared: Rc::new(Shared {
                 timeline: Cell::new(Timeline::ntp(now())),
                 timeline_changed: Notify::new(),
@@ -243,6 +245,7 @@ impl Live {
             recording: false,
             has_events: false,
             background: JoinSet::new(),
+            network,
             control,
             peer,
             info,
@@ -260,7 +263,7 @@ impl Live {
         } else {
             live.answer_timing_requests();
             Timing::Ntp {
-                port: live.sockets.timing.local_addr()?.port(),
+                port: live.sockets.timing.port(),
             }
         };
         let session = SessionRequest {
@@ -298,7 +301,7 @@ impl Live {
         self.background.spawn_local(async move {
             let mut buffer = [0; 128];
             loop {
-                let Ok((len, from)) = sockets.timing.recv_from(&mut buffer).await else {
+                let Ok((len, from)) = sockets.timing.receive(&mut buffer).await else {
                     continue;
                 };
                 let received = shared.timeline.get().at(now());
@@ -307,7 +310,7 @@ impl Live {
                 }
                 let sent = shared.timeline.get().at(now());
                 if let Some(reply) = timing_reply(&buffer[..len], received, sent) {
-                    let _ = sockets.timing.send_to(&reply, from).await;
+                    let _ = sockets.timing.send(&reply, from).await;
                 }
             }
         });
@@ -321,7 +324,7 @@ impl Live {
             for sequence in 1..=TIMING_REQUESTS {
                 timer.tick().await;
                 let request = timing_request(sequence, shared.timeline.get().at(now()));
-                let _ = sockets.timing.send_to(&request, to).await;
+                let _ = sockets.timing.send(&request, to).await;
             }
         });
     }
@@ -331,8 +334,8 @@ impl Live {
             return;
         };
         let addr = SocketAddr::new(self.peer.ip(), port);
-        let stream = match link::connect(addr, SHORT_TIMEOUT).await {
-            Ok(stream) => stream,
+        let stream = match self.network.connect_within(addr, SHORT_TIMEOUT).await {
+            Ok(connection) => connection.stream,
             Err(e) => return warn!("no event connection: {e}"),
         };
         self.has_events = true;
@@ -473,7 +476,7 @@ impl Live {
             min_latency: self.latency.min_audio_samples(&self.info),
             max_latency: self.latency.audio_samples(),
             key: self.audio_key,
-            control_port: self.sockets.control.local_addr()?.port(),
+            control_port: self.sockets.control.port(),
             media_data_seed: self.media_data_seed,
         };
         let uri = self.uri(self.audio_id);
@@ -534,8 +537,8 @@ impl Live {
         let port = video_port(&body).ok_or(Error::protocol("no video port in the response"))?;
         self.serve_events(SessionResponse::parse(&body).event_port)
             .await;
-        let ip = self.peer.ip();
-        let data = link::connect(SocketAddr::new(ip, port), CONNECT_TIMEOUT).await?;
+        let addr = SocketAddr::new(self.peer.ip(), port);
+        let connection = self.network.connect_within(addr, CONNECT_TIMEOUT).await?;
         self.read_reports().await;
         self.start_playback().await?;
 
@@ -546,17 +549,13 @@ impl Live {
         };
         Ok(Streams {
             video: VideoStream::new(cipher, self.latency),
-            data,
-            audio: self.audio_stream().await?,
+            connection,
+            audio: self.audio_stream(),
         })
     }
 
-    async fn audio_stream(&self) -> Result<Option<(AudioStream, AudioPorts)>> {
-        let Some(ports) = self.audio_ports.filter(|_| self.sound) else {
-            return Ok(None);
-        };
-        let to = SocketAddr::new(self.peer.ip(), ports.rtp);
-        self.sockets.data.connect(to).await?;
+    fn audio_stream(&self) -> Option<(AudioStream, AudioPorts)> {
+        let ports = self.audio_ports.filter(|_| self.sound)?;
         let cipher = match (&self.audio_key, &self.fairplay) {
             (Some(key), _) => audio::Cipher::chacha(key),
             (None, Some(f)) => audio::Cipher::AesCbc {
@@ -571,7 +570,7 @@ impl Live {
             Redundancy::Repeat
         };
         let stream = AudioStream::new(cipher, redundancy, self.latency);
-        Ok(Some((stream, ports)))
+        Some((stream, ports))
     }
 
     async fn read_reports(&mut self) {
@@ -580,8 +579,8 @@ impl Live {
             return;
         };
         let addr = SocketAddr::new(self.peer.ip(), port);
-        let stream = match link::connect(addr, SHORT_TIMEOUT).await {
-            Ok(stream) => stream,
+        let stream = match self.network.connect_within(addr, SHORT_TIMEOUT).await {
+            Ok(connection) => connection.stream,
             Err(e) => return debug!("no report connection: {e}"),
         };
         let keys = ChannelKeys::media_data(&self.secret, seed);

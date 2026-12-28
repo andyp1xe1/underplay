@@ -1,5 +1,7 @@
 pub(crate) mod srp;
 
+use std::sync::Arc;
+
 use aes::cipher::{KeyIvInit, StreamCipher};
 use ring::signature::KeyPair;
 use ring::{aead, digest, hkdf, signature};
@@ -90,9 +92,10 @@ impl Nonce {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Ed25519KeyPair {
     seed: Key,
-    pair: signature::Ed25519KeyPair,
+    pair: Arc<signature::Ed25519KeyPair>,
 }
 
 impl Ed25519KeyPair {
@@ -104,7 +107,7 @@ impl Ed25519KeyPair {
         let bad = Error("ed25519: seed must be 32 bytes");
         Ok(Ed25519KeyPair {
             seed: seed.try_into().map_err(|_| bad)?,
-            pair: signature::Ed25519KeyPair::from_seed_unchecked(seed).map_err(|_| bad)?,
+            pair: Arc::new(signature::Ed25519KeyPair::from_seed_unchecked(seed).map_err(|_| bad)?),
         })
     }
 

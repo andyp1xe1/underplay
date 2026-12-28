@@ -7,7 +7,8 @@ use std::time::Duration;
 use tokio::time::error::Elapsed;
 use tokio::time::{sleep, timeout};
 
-use super::link::{self, Link};
+use super::link::Link;
+use super::network::Network;
 use crate::airplay::keys::ChannelKeys;
 use crate::error::{Error, ErrorKind, Result};
 use crate::wire::rtsp::{Request, Response, Version};
@@ -39,6 +40,8 @@ impl Approval {
 
 pub(crate) struct Control {
     link: Link,
+    pub(crate) local: SocketAddr,
+    pub(crate) peer: SocketAddr,
     sequence: u32,
     usable: bool,
     pub(crate) approval: Option<Rc<Approval>>,
@@ -49,10 +52,16 @@ pub(crate) fn request(method: &str, target: &str) -> Request {
 }
 
 impl Control {
-    pub(crate) async fn open(addr: SocketAddr, approval: Option<Rc<Approval>>) -> Result<Control> {
-        let stream = link::connect(addr, CONNECT_TIMEOUT).await?;
+    pub(crate) async fn open(
+        network: &dyn Network,
+        addr: SocketAddr,
+        approval: Option<Rc<Approval>>,
+    ) -> Result<Control> {
+        let connection = network.connect_within(addr, CONNECT_TIMEOUT).await?;
         Ok(Control {
-            link: Link::new(stream, None),
+            link: Link::new(connection.stream, None),
+            local: connection.local,
+            peer: connection.peer,
             sequence: 0,
             usable: true,
             approval,
@@ -61,11 +70,6 @@ impl Control {
 
     pub(crate) fn encrypt(&mut self, secret: &[u8]) -> Result<()> {
         self.link.encrypt(&ChannelKeys::control(secret))
-    }
-
-    pub(crate) fn addresses(&self) -> Result<(SocketAddr, SocketAddr)> {
-        let stream = &self.link.stream;
-        Ok((stream.local_addr()?, stream.peer_addr()?))
     }
 
     pub(crate) async fn send(&mut self, request: Request, limit: Duration) -> Result<Response> {

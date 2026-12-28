@@ -3,7 +3,7 @@
 
 pub(crate) mod h264;
 pub(crate) mod legacy;
-pub(crate) mod net;
+pub(crate) mod network;
 pub(crate) mod pairing;
 pub(crate) mod receiver;
 pub(crate) mod vectors;

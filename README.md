@@ -7,6 +7,8 @@ from Linux and Windows.
 |---|---|---|---|
 | [`cordless-send`](crates/cordless-send) | Discovery, pairing, H.264 and PCM streaming | yes | yes |
 | [`cordless-encode`](crates/cordless-encode) | Hardware H.264 encoding | yes | planned |
+| [`cordless-sound`](crates/cordless-sound) | PCM conversion to 44.1 kHz stereo | yes | yes |
+| [`cordless-storage`](crates/cordless-storage) | Storage of saved data: directory, memory or custom | yes | yes |
 | `cordless-capture` | Screen, window and audio capture | planned | planned |
 | `cordless-play` | URL playback on the receiver | planned | planned |
 

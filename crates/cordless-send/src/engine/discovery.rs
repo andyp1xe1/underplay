@@ -1,10 +1,12 @@
 use std::net::{Ipv4Addr, SocketAddr};
+use std::rc::Rc;
 use std::time::Duration;
 
-use socket2::{Domain, Protocol, Socket, Type};
+use socket2::{Domain, Protocol, Type};
 use tokio::net::UdpSocket;
 use tokio::time::sleep_until;
 
+use super::network::{Socket, SystemSocket};
 use super::now;
 use crate::airplay::discovery::{Advertisement, Browser};
 use crate::error::{Error, ErrorKind, Result};
@@ -20,8 +22,8 @@ const REMOTE: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
 
 pub(crate) struct Sockets {
     to: SocketAddr,
-    own: UdpSocket,
-    shared: Option<UdpSocket>,
+    own: Rc<dyn Socket>,
+    shared: Option<Rc<dyn Socket>>,
 }
 
 impl Sockets {
@@ -29,12 +31,19 @@ impl Sockets {
         let local = local_address().await?;
         let own = UdpSocket::bind((local, 0)).await?;
         own.set_multicast_ttl_v4(TTL)?;
-        let shared = shared_socket(local)
-            .inspect_err(|e| debug!("mDNS port not available: {e}"))
-            .ok();
+        let shared = match shared_socket(local) {
+            Ok(socket) => Some(Rc::new(SystemSocket { port: PORT, socket }) as Rc<dyn Socket>),
+            Err(e) => {
+                debug!("mDNS port not available: {e}");
+                None
+            }
+        };
         Ok(Sockets {
             to: MDNS,
-            own,
+            own: Rc::new(SystemSocket {
+                port: own.local_addr()?.port(),
+                socket: own,
+            }),
             shared,
         })
     }
@@ -44,7 +53,7 @@ impl Sockets {
             .into_iter()
             .flatten()
         {
-            if let Err(e) = socket.send_to(packet, self.to).await {
+            if let Err(e) = socket.send(packet, self.to).await {
                 debug!("mDNS query: {e}");
             }
         }
@@ -72,7 +81,7 @@ const SHARED_ADDRESS: SocketAddr =
     SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::UNSPECIFIED), PORT);
 
 fn shared_socket(local: Ipv4Addr) -> std::io::Result<UdpSocket> {
-    let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+    let socket = socket2::Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
     socket.set_reuse_address(true)?;
     #[cfg(unix)]
     socket.set_reuse_port(true)?;
@@ -83,11 +92,11 @@ fn shared_socket(local: Ipv4Addr) -> std::io::Result<UdpSocket> {
     UdpSocket::from_std(socket.into())
 }
 
-async fn receive(socket: Option<&UdpSocket>, buffer: &mut [u8]) -> usize {
+async fn receive(socket: Option<&Rc<dyn Socket>>, buffer: &mut [u8]) -> usize {
     let Some(socket) = socket else {
         return std::future::pending().await;
     };
-    match socket.recv_from(buffer).await {
+    match socket.receive(buffer).await {
         Ok((len, _)) => len,
         Err(_) => 0,
     }
@@ -107,6 +116,7 @@ async fn browse(
         }
         let wake = browser.next_query().min(end);
         let packet = tokio::select! {
+            biased;
             len = receive(Some(&sockets.own), &mut a) => &a[..len],
             len = receive(sockets.shared.as_ref(), &mut b) => &b[..len],
             () = sleep_until(wake.into()) => {
@@ -139,48 +149,52 @@ pub(crate) async fn find(name: &str, limit: Duration) -> Result<Option<Advertise
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::network::Network;
+    use crate::testing::network::Memory;
     use crate::testing::vectors;
 
-    async fn local() -> UdpSocket {
-        UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap()
+    fn sockets(network: &Memory) -> (Rc<dyn Socket>, Sockets) {
+        let bind = || network.bind(Ipv4Addr::LOCALHOST.into(), 0).unwrap();
+        let responder = bind();
+        let sockets = Sockets {
+            to: (Ipv4Addr::LOCALHOST, responder.port()).into(),
+            own: bind(),
+            shared: Some(bind()),
+        };
+        (responder, sockets)
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn finds_a_receiver_as_soon_as_it_answers() {
-        let responder = local().await;
-        let sockets = Sockets {
-            to: responder.local_addr().unwrap(),
-            own: local().await,
-            shared: Some(local().await),
-        };
+        let (responder, sockets) = sockets(&Memory::default());
         let answer = async {
             let mut buffer = [0; 512];
-            let (len, from) = responder.recv_from(&mut buffer).await.unwrap();
+            let (len, from) = responder.receive(&mut buffer).await.unwrap();
             assert!(buffer[..len].windows(8).any(|w| w == b"_airplay"));
-            responder.send_to(b"garbage", from).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            responder.send(b"garbage", from).await.unwrap();
             for (_, packet) in vectors::captured_packets() {
-                responder.send_to(&packet, from).await.unwrap();
+                responder.send(&packet, from).await.unwrap();
             }
         };
         let start = now();
         let name = "Livingroom (2)";
         let limit = Duration::from_secs(20);
-        let (browser, ()) =
-            tokio::join!(browse(&sockets, limit, |b| b.find(name).is_some()), answer);
+        let found = browse(&sockets, limit, |b| b.find(name).is_some());
+        let (browser, ()) = tokio::join!(found, answer);
         assert!(browser.find(name).is_some());
-        assert!(now() - start < Duration::from_secs(5));
+        assert_eq!((now() - start).as_secs(), 4);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn stops_at_the_limit() {
-        let responder = local().await;
-        let sockets = Sockets {
-            to: responder.local_addr().unwrap(),
-            own: local().await,
-            shared: None,
-        };
-        let limit = Duration::from_millis(50);
-        let browser = browse(&sockets, limit, |_| false).await;
-        assert!(browser.receivers().is_empty());
+        let (_, sockets) = sockets(&Memory::default());
+        let start = now();
+        let limit = Duration::from_secs(10);
+        assert!(browse(&sockets, limit, |_| false)
+            .await
+            .receivers()
+            .is_empty());
+        assert_eq!((now() - start).as_secs(), 10);
     }
 }

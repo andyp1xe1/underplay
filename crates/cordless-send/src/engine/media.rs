@@ -1,210 +1,112 @@
-use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::cell::RefCell;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::io::{split, AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf};
 use tokio::sync::{mpsc, Notify};
 use tokio::time::{interval, sleep, sleep_until, timeout, MissedTickBehavior};
 
 use super::control::{request, Control};
 use super::front::Front;
+use super::network::Stream;
+use super::now;
 use super::setup::{Live, Shared, Sockets, Streams};
-use super::{now, Limits};
-use crate::airplay::bitrate::{Backlog, Bitrate};
-use crate::airplay::stream::{samples_to_duration, AudioStream, Schedule, VideoStream};
+use crate::airplay::bitrate::Bitrate;
+use crate::airplay::sending::{Datagram, Notice, Sending};
 use crate::airplay::time::Timestamp;
-use crate::airplay::video::{heartbeat, AccessUnit};
+use crate::airplay::video::AccessUnit;
 use crate::error::{Error, ErrorKind, Result};
-use crate::session::{Event, Request, StopReason};
-use crate::sound::{Converter, SoundFormat};
+use crate::types::{Event, Request, StopReason};
 
-const HEARTBEAT_EVERY: Duration = Duration::from_secs(1);
-const MEASURE_EVERY: Duration = Duration::from_millis(100);
-const MIN_BACKLOG_LIMIT: Duration = Duration::from_millis(100);
+const FEEDBACK_EVERY: Duration = Duration::from_secs(2);
+const FEEDBACK_TIMEOUT: Duration = Duration::from_secs(5);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 
 // A receiver that closes the connection also makes writes fail. The read side reports
 // which of the two happened.
 const CLOSE_GRACE: Duration = Duration::from_millis(250);
-
-const MAX_QUEUED: usize = 32;
-const MAX_QUEUED_BYTES: usize = 8 << 20;
-
-const BURST: u32 = 12;
-const BURST_EVERY: Duration = Duration::from_millis(5);
 
 pub(crate) enum Item {
     Video(AccessUnit, Duration),
     Sound(Vec<i16>, Duration),
 }
 
-#[derive(Default)]
-struct Queue {
-    packets: RefCell<VecDeque<(Vec<u8>, Instant)>>,
-    bytes: Cell<usize>,
-    writing: Cell<Option<Instant>>,
-    dropped: Cell<u64>,
-    added: Notify,
-}
-
-impl Queue {
-    fn has_room(&self, bytes: usize) -> bool {
-        self.packets.borrow().len() < MAX_QUEUED && self.bytes.get() + bytes <= MAX_QUEUED_BYTES
-    }
-
-    fn push(&self, packet: Vec<u8>, now: Instant) {
-        self.bytes.set(self.bytes.get() + packet.len());
-        self.packets.borrow_mut().push_back((packet, now));
-        self.added.notify_one();
-    }
-
-    fn pop(&self) -> Option<Vec<u8>> {
-        let (packet, at) = self.packets.borrow_mut().pop_front()?;
-        self.bytes.set(self.bytes.get() - packet.len());
-        self.writing.set(Some(at));
-        Some(packet)
-    }
-
-    fn delay(&self, now: Instant) -> Duration {
-        let first = self.packets.borrow().front().map(|(_, at)| *at);
-        let oldest = self.writing.get().or(first);
-        oldest.map_or(Duration::ZERO, |at| now - at)
-    }
-}
-
-struct Pace {
-    start: Instant,
-    sent: u32,
-}
-
-impl Pace {
-    async fn packet(&mut self) {
-        if now() - self.start >= BURST_EVERY {
-            (self.start, self.sent) = (now(), 0);
-        } else if self.sent >= BURST {
-            sleep_until((self.start + BURST_EVERY).into()).await;
-            (self.start, self.sent) = (now(), 0);
-        }
-        self.sent += 1;
-    }
-}
-
-struct Sender<'a> {
-    queue: &'a Queue,
-    video: VideoStream,
-    schedule: Schedule,
-    audio: Option<(&'a RefCell<AudioStream>, SocketAddr, Converter)>,
-    pace: Pace,
-    live: &'a Cell<bool>,
-    shared: &'a Shared,
-    sockets: &'a Sockets,
+struct Output<'a> {
+    sending: RefCell<Sending<'a>>,
+    packets: Notify,
+    datagrams: Notify,
     front: &'a Front,
 }
 
-impl Sender<'_> {
-    fn send_video(&mut self, unit: AccessUnit, time: Duration) {
-        let now = now();
-        let captured = self.schedule.captured(time, now);
-        if !self.queue.has_room(unit.payload.len()) {
-            self.queue.dropped.set(self.queue.dropped.get() + 1);
-            self.video.skip_to_keyframe();
-            return self.front.require_keyframe();
-        }
-        let timeline = self.shared.timeline.get();
-        match self.video.packets(unit, captured, &timeline) {
-            Some(packets) => packets.into_iter().for_each(|p| self.queue.push(p, now)),
-            None => self.front.require_keyframe(),
-        }
-    }
-
-    async fn send_sound(&mut self, pcm: &[i16], time: Duration) {
-        let Some((stream, control, converter)) = self.audio.as_mut().filter(|_| self.live.get())
-        else {
-            return;
-        };
-        for frame in converter.push(pcm, time) {
-            let now = now();
-            let captured = self.schedule.captured(samples_to_duration(frame.pts), now);
-            let timeline = self.shared.timeline.get();
-            let packets =
-                stream
-                    .borrow_mut()
-                    .packets(frame.pts, &frame.data, captured, now, &timeline);
-            let packets = packets.unwrap_or_default();
-            if let Some(sync) = packets.sync {
-                let _ = self.sockets.control.send_to(&sync, *control).await;
-            }
-            for packet in packets.data {
-                self.pace.packet().await;
-                let _ = self.sockets.data.send(&packet).await;
+impl<'a> Output<'a> {
+    fn update<T>(&self, change: impl FnOnce(&mut Sending<'a>) -> T) -> T {
+        let mut sending = self.sending.borrow_mut();
+        let result = change(&mut sending);
+        while let Some(notice) = sending.next_notice() {
+            match notice {
+                Notice::Live => self.front.events.put(Event::Live),
+                Notice::NeedsKeyframe => self.front.require_keyframe(),
+                Notice::Bitrate(kbps) => {
+                    info!("bitrate {kbps} kbit/s");
+                    self.front.requests.put(Request::Bitrate { kbps });
+                }
             }
         }
+        result
     }
 }
 
-async fn send(
-    mut sender: Sender<'_>,
+async fn wait(changed: &Notify, deadline: Option<Instant>) {
+    match deadline {
+        None => changed.notified().await,
+        Some(at) => tokio::select! {
+            biased;
+            () = changed.notified() => {}
+            () = sleep_until(at.into()) => {}
+        },
+    }
+}
+
+async fn take_input(
+    output: &Output<'_>,
     first: (AccessUnit, Duration),
     inbox: &mut mpsc::Receiver<Item>,
-    bitrate: &mut Bitrate,
-    limit: Duration,
+    shared: &Shared,
 ) -> StopReason {
-    sender.send_video(first.0, first.1);
-    let mut measure = interval(MEASURE_EVERY);
-    bitrate.reset_counters(now());
+    let mut next = Some(Item::Video(first.0, first.1));
     loop {
+        if let Some(item) = next.take() {
+            let (timeline, now) = (shared.timeline.get(), now());
+            output.update(|s| match item {
+                Item::Video(unit, time) => s.video(unit, time, &timeline, now),
+                Item::Sound(pcm, time) => s.sound(&pcm, time, &timeline, now),
+            });
+            output.packets.notify_one();
+            output.datagrams.notify_one();
+        }
+        let measure = output.update(|s| s.measure_deadline());
         tokio::select! {
             biased;
-            _ = measure.tick() => {
-                let backlog = Backlog {
-                    delay: sender.queue.delay(now()),
-                    limit,
-                    dropped: sender.queue.dropped.get(),
-                };
-                if let Some(kbps) = bitrate.update(now(), backlog) {
-                    info!("bitrate {kbps} kbit/s");
-                    sender.front.requests.put(Request::Bitrate { kbps });
-                }
-            }
-            () = sender.shared.keyframe_requested.notified() => sender.front.require_keyframe(),
+            () = sleep_until(measure.into()) => output.update(|s| s.measure(now())),
+            () = shared.keyframe_requested.notified() => output.front.require_keyframe(),
             item = inbox.recv() => match item {
                 None => return StopReason::Requested,
-                Some(Item::Video(unit, time)) => sender.send_video(unit, time),
-                Some(Item::Sound(pcm, time)) => sender.send_sound(&pcm, time).await,
+                item => next = item,
             },
         }
     }
 }
 
-async fn write(
-    mut data: OwnedWriteHalf,
-    queue: &Queue,
-    live: &Cell<bool>,
-    front: &Front,
-    limits: &Limits,
-) -> Error {
-    let mut next_heartbeat = None;
+async fn write_packets(output: &Output<'_>, mut stream: WriteHalf<Box<dyn Stream>>) -> Error {
     loop {
-        let packet = match (queue.pop(), next_heartbeat) {
-            (Some(packet), _) => packet,
-            (None, None) => {
-                queue.added.notified().await;
-                continue;
-            }
-            (None, Some(at)) => tokio::select! {
-                () = queue.added.notified() => continue,
-                () = sleep_until(at) => heartbeat().to_vec(),
-            },
+        let Some(packet) = output.update(|s| s.next_packet(now())) else {
+            let deadline = output.update(|s| s.packet_deadline());
+            wait(&output.packets, deadline).await;
+            continue;
         };
-        let written = timeout(limits.write, data.write_all(&packet)).await;
-        queue.writing.set(None);
-        let error = match written {
+        let error = match timeout(WRITE_TIMEOUT, stream.write_all(&packet)).await {
             Ok(Ok(())) => {
-                if !live.replace(true) {
-                    front.events.put(Event::Live);
-                }
-                next_heartbeat = Some(tokio::time::Instant::from_std(now() + HEARTBEAT_EVERY));
+                output.update(|s| s.packet_written(now()));
                 continue;
             }
             Ok(Err(e)) => e.into(),
@@ -215,10 +117,53 @@ async fn write(
     }
 }
 
-async fn watch(mut data: OwnedReadHalf) -> Result<StopReason> {
+async fn write_datagrams(
+    output: &Output<'_>,
+    sockets: &Sockets,
+    addresses: Option<(SocketAddr, SocketAddr)>,
+) -> Result<StopReason> {
+    let Some((data, control)) = addresses else {
+        return std::future::pending().await;
+    };
+    loop {
+        let sent = match output.update(|s| s.next_datagram(now())) {
+            Some(Datagram::Audio(packet)) => sockets.data.send(&packet, data).await,
+            Some(Datagram::Sync(packet)) => sockets.control.send(&packet, control).await,
+            None => {
+                let deadline = output.update(|s| s.datagram_deadline());
+                wait(&output.datagrams, deadline).await;
+                continue;
+            }
+        };
+        if let Err(e) = sent {
+            debug!("audio: {e}");
+        }
+    }
+}
+
+async fn retransmit(
+    output: &Output<'_>,
+    sockets: &Sockets,
+    peer: SocketAddr,
+) -> Result<StopReason> {
+    let mut buffer = [0; 2048];
+    loop {
+        let Ok((len, from)) = sockets.control.receive(&mut buffer).await else {
+            continue;
+        };
+        if from.ip() != peer.ip() {
+            continue;
+        }
+        for packet in output.update(|s| s.retransmit(&buffer[..len])) {
+            let _ = sockets.control.send(&packet, from).await;
+        }
+    }
+}
+
+async fn watch(mut stream: ReadHalf<Box<dyn Stream>>) -> Result<StopReason> {
     let mut buffer = [0; 1024];
     loop {
-        match data.read(&mut buffer).await {
+        match stream.read(&mut buffer).await {
             Ok(0) => return Ok(StopReason::EndedByReceiver),
             Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {
                 return Ok(StopReason::EndedByReceiver)
@@ -229,15 +174,13 @@ async fn watch(mut data: OwnedReadHalf) -> Result<StopReason> {
     }
 }
 
-async fn feedback(control: &mut Control, shared: &Shared, limits: &Limits) -> Error {
-    let mut timer = interval(limits.feedback_every);
+async fn feedback(control: &mut Control, shared: &Shared) -> Error {
+    let mut timer = interval(FEEDBACK_EVERY);
     timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         timer.tick().await;
-        let response = match control
-            .send(request("POST", "/feedback"), limits.feedback)
-            .await
-        {
+        let request = request("POST", "/feedback");
+        let response = match control.send(request, FEEDBACK_TIMEOUT).await {
             Ok(response) => response,
             Err(e) => return e,
         };
@@ -251,37 +194,12 @@ async fn feedback(control: &mut Control, shared: &Shared, limits: &Limits) -> Er
     }
 }
 
-async fn retransmit(
-    sockets: &Sockets,
-    audio: Option<&RefCell<AudioStream>>,
-    peer: SocketAddr,
-) -> Result<StopReason> {
-    let Some(audio) = audio else {
-        return std::future::pending().await;
-    };
-    let mut buffer = [0; 2048];
-    loop {
-        let Ok((len, from)) = sockets.control.recv_from(&mut buffer).await else {
-            continue;
-        };
-        if from.ip() != peer.ip() {
-            continue;
-        }
-        let packets = audio.borrow().retransmit(&buffer[..len]);
-        for packet in packets {
-            let _ = sockets.control.send_to(&packet, from).await;
-        }
-    }
-}
-
 impl Live {
     pub(crate) async fn serve(
         &mut self,
         inbox: &mut mpsc::Receiver<Item>,
         front: &Front,
         bitrate: &mut Bitrate,
-        sound: Option<SoundFormat>,
-        limits: &Limits,
     ) -> Result<StopReason> {
         let first = loop {
             match inbox.recv().await {
@@ -291,38 +209,29 @@ impl Live {
                 Some(Item::Video(..)) => front.require_keyframe(),
             }
         };
-        let Streams { video, data, audio } = self.start_streams().await?;
-        let (read, write_half) = data.into_split();
-        let (queue, live) = (Queue::default(), Cell::new(false));
-        let (stream, control) = match audio {
-            Some((stream, ports)) => {
-                let addr = SocketAddr::new(self.peer.ip(), ports.rtcp);
-                (Some(RefCell::new(stream)), Some(addr))
-            }
-            None => (None, None),
-        };
-        let audio = stream.as_ref().zip(control).zip(sound);
-        let sender = Sender {
-            queue: &queue,
+        let Streams {
             video,
-            schedule: Schedule::default(),
-            audio: audio.map(|((s, to), format)| (s, to, Converter::new(format))),
-            pace: Pace {
-                start: now(),
-                sent: 0,
-            },
-            live: &live,
-            shared: &self.shared,
-            sockets: &self.sockets,
+            connection,
+            audio,
+        } = self.start_streams().await?;
+        let (read, write) = split(connection.stream);
+        let (audio, ports) = audio.unzip();
+        let address = |port| SocketAddr::new(self.peer.ip(), port);
+        let addresses = ports.map(|p| (address(p.rtp), address(p.rtcp)));
+        let output = Output {
+            sending: RefCell::new(Sending::new(video, audio, self.latency, bitrate, now())),
+            packets: Notify::new(),
+            datagrams: Notify::new(),
             front,
         };
-        let limit = Duration::from_millis(self.latency.video_ms.into()).max(MIN_BACKLOG_LIMIT);
         tokio::select! {
+            biased;
             result = watch(read) => result,
-            reason = send(sender, first, inbox, bitrate, limit) => Ok(reason),
-            error = write(write_half, &queue, &live, front, limits) => Err(error),
-            error = feedback(&mut self.control, &self.shared, limits) => Err(error),
-            result = retransmit(&self.sockets, stream.as_ref(), self.peer) => result,
+            reason = take_input(&output, first, inbox, &self.shared) => Ok(reason),
+            error = write_packets(&output, write) => Err(error),
+            result = write_datagrams(&output, &self.sockets, addresses) => result,
+            error = feedback(&mut self.control, &self.shared) => Err(error),
+            result = retransmit(&output, &self.sockets, self.peer) => result,
         }
     }
 }

@@ -1,42 +1,34 @@
 use std::rc::Rc;
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
+use cordless_storage::Storage;
 use tokio::sync::oneshot;
 use tokio::time::{sleep, timeout};
 
 use super::control::{Approval, Control};
+use super::network::Network;
 use super::pairing;
 use super::setup::{Live, Offer, SetupError};
+use super::target::Target;
 use crate::airplay::discovery::Advertisement;
 use crate::airplay::features::Features;
 use crate::airplay::pairing::{Identity, Peer};
 use crate::airplay::pairings::{Pairing, Pairings};
-use crate::connect::Code;
 use crate::error::{Error, ErrorKind, Result};
-use crate::receiver::Target;
-use crate::session::VideoFormat;
 use crate::system::random::Random;
-use crate::system::storage::Storage;
+use crate::types::{Code, VideoFormat};
 
 // Receivers answer kTLVError_Backoff for 1 s after a failed pair-setup.
 const PAIRING_BACK_OFF: Duration = Duration::from_millis(1200);
 
-#[derive(Clone, Copy)]
-pub(crate) struct Retry {
-    pub(crate) pauses: [Duration; 3],
-    pub(crate) timeout: Duration,
-}
-
 // A receiver can ignore new connections until it has given up on the failed session.
-pub(crate) const RETRY: Retry = Retry {
-    pauses: [
-        Duration::from_millis(500),
-        Duration::from_secs(2),
-        Duration::from_secs(5),
-    ],
-    timeout: Duration::from_secs(5),
-};
+const RETRY_PAUSES: [Duration; 3] = [
+    Duration::from_millis(500),
+    Duration::from_secs(2),
+    Duration::from_secs(5),
+];
+const RETRY_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(crate) enum Step {
     AwaitingApproval,
@@ -65,6 +57,7 @@ impl Prompt {
         let (answer, entered) = oneshot::channel();
         let _ = self.steps.send(Step::Code(code, answer));
         let text = entered.await.ok().flatten();
+        let text = text.filter(|t| !t.trim().is_empty());
         let text = text.ok_or(Error::new(ErrorKind::Cancelled, "code entry cancelled"))?;
         Ok(match code {
             Code::Pin => text.trim().to_owned(),
@@ -80,32 +73,79 @@ struct Authenticated {
 }
 
 pub(crate) struct Connector {
-    pub(crate) target: Target,
-    pub(crate) name: String,
-    pub(crate) sound: bool,
-    pub(crate) storage: Storage,
-    pub(crate) random: Box<dyn Random + Send>,
-    pub(crate) retry: Retry,
+    target: Target,
+    name: String,
+    sound: bool,
+    pairings: Pairings,
+    identity: Identity,
+    storage: Arc<dyn Storage>,
+    random: Box<dyn Random + Send>,
+}
+
+const PAIRINGS: &str = "pairings";
+
+fn storage_error(e: impl std::fmt::Display) -> Error {
+    Error::protocol(format!("saved pairings: {e}"))
 }
 
 impl Connector {
-    pub(crate) async fn connect(&mut self, prompt: Option<&Prompt>) -> Result<Live> {
-        let mut store = self.load()?;
+    pub(crate) fn new(
+        target: Target,
+        name: String,
+        sound: bool,
+        storage: Arc<dyn Storage>,
+        mut random: Box<dyn Random + Send>,
+    ) -> Result<Connector> {
+        let mut pairings = match storage.load(PAIRINGS).map_err(storage_error)? {
+            Some(saved) => Pairings::from_bytes(&saved).map_err(|e| storage_error(e.0))?,
+            None => Pairings::default(),
+        };
+        Ok(Connector {
+            target,
+            name,
+            sound,
+            identity: pairings.identity(&mut *random)?,
+            pairings,
+            storage,
+            random,
+        })
+    }
+
+    fn save(&self) -> Result<()> {
+        let pairings = self.pairings.to_bytes();
+        self.storage
+            .save(PAIRINGS, &pairings)
+            .map_err(storage_error)
+    }
+
+    pub(crate) async fn connect(
+        &mut self,
+        network: &Rc<dyn Network>,
+        prompt: Option<&Prompt>,
+    ) -> Result<Live> {
         let mut ptp = true;
-        let mut connection = self.authenticate(&mut store, prompt).await?;
+        let mut connection = self.authenticate(&**network, prompt).await?;
         loop {
             let offer = Offer {
                 name: &self.name,
                 sound: self.sound,
                 ptp,
-                ptp_failed: &|receiver| store.lacks_ptp(receiver),
+                ptp_failed: &|receiver| self.pairings.lacks_ptp(receiver),
             };
             let Authenticated {
                 control,
                 secret,
                 hap,
             } = connection;
-            let result = Live::establish(control, secret, hap, &offer, &mut *self.random).await;
+            let result = Live::establish(
+                network.clone(),
+                control,
+                secret,
+                hap,
+                &offer,
+                &mut *self.random,
+            )
+            .await;
             match result {
                 Ok(mut live) => {
                     live.control.approval = None;
@@ -115,20 +155,20 @@ impl Connector {
                 Err(SetupError::Ptp { receiver, name }) => {
                     info!("{name} does not support PTP, using NTP");
                     if let Some(receiver) = receiver {
-                        store.set_lacks_ptp(receiver);
-                        self.save(&store)?;
+                        self.pairings.set_lacks_ptp(receiver);
+                        self.save()?;
                     }
                     ptp = false;
-                    connection = self.reconnect(&mut store, &name).await?;
+                    connection = self.reconnect(&**network, &name).await?;
                 }
             }
         }
     }
 
-    async fn reconnect(&mut self, store: &mut Pairings, name: &str) -> Result<Authenticated> {
-        for pause in self.retry.pauses {
+    async fn reconnect(&mut self, network: &dyn Network, name: &str) -> Result<Authenticated> {
+        for pause in RETRY_PAUSES {
             sleep(pause).await;
-            match timeout(self.retry.timeout, self.authenticate(store, None)).await {
+            match timeout(RETRY_TIMEOUT, self.authenticate(network, None)).await {
                 Ok(Err(e)) if e.kind() != ErrorKind::Unreachable => return Err(e),
                 Ok(Ok(connection)) => return Ok(connection),
                 Ok(Err(e)) => debug!("reconnecting: {e}"),
@@ -139,39 +179,26 @@ impl Connector {
         Err(Error::new(ErrorKind::Unreachable, message))
     }
 
-    async fn open(&self, prompt: Option<&Prompt>) -> Result<Control> {
-        Control::open(self.target.addr, prompt.map(|p| p.approval.clone())).await
-    }
-
-    fn load(&mut self) -> Result<Pairings> {
-        let failed =
-            |e: &dyn std::fmt::Display| Error::protocol(format!("cannot read saved pairings: {e}"));
-        match self.storage.load().map_err(|e| failed(&e))? {
-            Some(file) => Pairings::from_bytes(&file).map_err(|e| failed(&e.0)),
-            None => {
-                let store = Pairings::new(Identity::new(&mut *self.random)?);
-                self.save(&store)?;
-                Ok(store)
-            }
-        }
-    }
-
-    fn save(&self, store: &Pairings) -> Result<()> {
-        let failed = |e| Error::protocol(format!("cannot save pairings: {e}"));
-        self.storage.save(&store.to_bytes()).map_err(failed)
+    async fn open(&self, network: &dyn Network, prompt: Option<&Prompt>) -> Result<Control> {
+        Control::open(
+            network,
+            self.target.addr,
+            prompt.map(|p| p.approval.clone()),
+        )
+        .await
     }
 
     async fn authenticate(
         &mut self,
-        store: &mut Pairings,
+        network: &dyn Network,
         prompt: Option<&Prompt>,
     ) -> Result<Authenticated> {
-        let stored = store.find(self.target.lookup()).cloned();
+        let stored = self.pairings.find(self.target.lookup()).cloned();
         if let Some(receiver) = stored.as_ref().filter(|p| p.legacy) {
-            let mut control = self.open(prompt).await?;
+            let mut control = self.open(network, prompt).await?;
             let key = &receiver.peer.key;
             let random = &mut *self.random;
-            let secret = pairing::verify_legacy(&mut control, &store.identity, key, random).await?;
+            let secret = pairing::verify_legacy(&mut control, &self.identity, key, random).await?;
             return Ok(Authenticated {
                 control,
                 secret,
@@ -190,7 +217,7 @@ impl Connector {
         let refused = if needs_code && prompt.is_some() {
             None
         } else {
-            match self.without_code(store, stored.as_ref(), prompt).await {
+            match self.without_code(network, stored.as_ref(), prompt).await {
                 Err(e) if e.kind() == ErrorKind::WrongCode => Some(e),
                 result => return result,
             }
@@ -205,20 +232,20 @@ impl Connector {
             debug!("pairing required: {e}");
             sleep(PAIRING_BACK_OFF).await;
         }
-        let receiver = self.pair(store, prompt).await?;
-        self.without_code(store, Some(&receiver), Some(prompt))
+        let receiver = self.pair(network, prompt).await?;
+        self.without_code(network, Some(&receiver), Some(prompt))
             .await
     }
 
     async fn without_code(
         &mut self,
-        store: &mut Pairings,
+        network: &dyn Network,
         stored: Option<&Pairing>,
         prompt: Option<&Prompt>,
     ) -> Result<Authenticated> {
         let features = self.target.features();
         if stored.is_none() && features.is_some_and(Features::maybe_legacy_pairing) {
-            match self.pair_legacy(store, prompt).await {
+            match self.pair_legacy(network, prompt).await {
                 Ok(connection) => return Ok(connection),
                 Err(e)
                     if features.is_some_and(|f| !f.hap_pairing())
@@ -229,10 +256,10 @@ impl Connector {
                 Err(e) => debug!("legacy pairing: {e}"),
             }
         }
-        let mut control = self.open(prompt).await?;
+        let mut control = self.open(network, prompt).await?;
         let random = &mut *self.random;
         let secret = match stored {
-            Some(p) => pairing::verify(&mut control, &store.identity, &p.peer, random).await?,
+            Some(p) => pairing::verify(&mut control, &self.identity, &p.peer, random).await?,
             None => {
                 let normal = features.is_some_and(Features::maybe_legacy_pairing);
                 pairing::transient(&mut control, normal, random).await?
@@ -248,19 +275,19 @@ impl Connector {
 
     async fn pair_legacy(
         &mut self,
-        store: &mut Pairings,
+        network: &dyn Network,
         prompt: Option<&Prompt>,
     ) -> Result<Authenticated> {
-        let mut control = self.open(prompt).await?;
-        let key = pairing::setup_legacy(&mut control, &store.identity).await?;
+        let mut control = self.open(network, prompt).await?;
+        let key = pairing::setup_legacy(&mut control, &self.identity).await?;
         let peer = Peer {
             id: format!("legacy:{}", self.target.label()).into_bytes(),
             key,
         };
-        store.insert(self.pairing(peer, None, true));
-        self.save(store)?;
+        self.pairings.insert(self.pairing(peer, None, true));
+        self.save()?;
         let random = &mut *self.random;
-        let secret = pairing::verify_legacy(&mut control, &store.identity, &key, random).await?;
+        let secret = pairing::verify_legacy(&mut control, &self.identity, &key, random).await?;
         Ok(Authenticated {
             control,
             secret,
@@ -268,8 +295,8 @@ impl Connector {
         })
     }
 
-    async fn pair(&mut self, store: &mut Pairings, prompt: &Prompt) -> Result<Pairing> {
-        let mut control = self.open(Some(prompt)).await?;
+    async fn pair(&mut self, network: &dyn Network, prompt: &Prompt) -> Result<Pairing> {
+        let mut control = self.open(network, Some(prompt)).await?;
         let info = match pairing::info(&mut control).await {
             Err(e) if e.kind() == ErrorKind::Unreachable => return Err(e),
             info => info.ok(),
@@ -290,12 +317,12 @@ impl Connector {
         let challenge = pairing::start_with_code(&mut control, !is_password).await?;
         let text = prompt.code(code).await?;
         let random = &mut *self.random;
-        let identity = &store.identity;
+        let identity = &self.identity;
         let peer =
             pairing::finish_with_code(&mut control, &challenge, &text, identity, random).await?;
         let pairing = self.pairing(peer, info.and_then(|i| i.device_id), false);
-        store.insert(pairing.clone());
-        self.save(store)?;
+        self.pairings.insert(pairing.clone());
+        self.save()?;
         Ok(pairing)
     }
 

@@ -9,59 +9,7 @@ use crate::airplay::video::AccessUnit;
 use crate::engine::front::{lock, Front};
 use crate::engine::media::Item;
 use crate::error::{Error, ErrorKind, Result};
-use crate::sound::SoundFormat;
-
-/// Video limits of a session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct VideoFormat {
-    /// Maximum width.
-    pub width: u32,
-    /// Maximum height.
-    pub height: u32,
-    /// Maximum frame rate.
-    pub max_fps: u32,
-    /// Initial bitrate. Changed by [`Request::Bitrate`].
-    pub bitrate_kbps: u32,
-    /// Maximum keyframe interval.
-    pub keyframe_every: Duration,
-}
-
-/// Session state change.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Event {
-    /// The first frame was sent. Emitted again after a reconnect.
-    Live,
-    /// Connection lost. Reconnects for up to 60 s; keep sending.
-    Reconnecting,
-    /// The session ended. No more events follow.
-    Stopped(StopReason),
-}
-
-/// Request to the video encoder.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Request {
-    /// Encode the next frame as an IDR frame. Other frames are dropped until then.
-    Keyframe,
-    /// Change the target bitrate.
-    Bitrate {
-        /// Bitrate in kbit/s.
-        kbps: u32,
-    },
-}
-
-/// Why a session ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum StopReason {
-    /// [`Session::stop`] was called.
-    Requested,
-    /// The receiver closed the session.
-    EndedByReceiver,
-    /// Reconnecting failed. Contains the last error.
-    Lost(String),
-}
+use crate::types::{Event, Request, VideoFormat};
 
 /// Result of [`Session::send_h264`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,21 +29,21 @@ pub struct Session {
     queue: Sender<Item>,
     engine: Mutex<Option<JoinHandle<()>>>,
     format: VideoFormat,
-    sound: Option<SoundFormat>,
+    sound: bool,
 }
 
 impl Session {
     pub(crate) fn new(
         front: Arc<Front>,
         queue: Sender<Item>,
-        engine: JoinHandle<()>,
+        engine: Option<JoinHandle<()>>,
         format: VideoFormat,
-        sound: Option<SoundFormat>,
+        sound: bool,
     ) -> Session {
         Session {
             front,
             queue,
-            engine: Mutex::new(Some(engine)),
+            engine: Mutex::new(engine),
             format,
             sound,
         }
@@ -148,23 +96,22 @@ impl Session {
         Ok(Sent::Dropped)
     }
 
-    /// Queues interleaved 16-bit PCM in the format of
-    /// [`Options::sound`](crate::Options::sound). Never blocks.
+    /// Queues 44.1 kHz stereo sound as interleaved 16-bit samples. Never blocks.
     ///
     /// `time` is the capture time of the first sample. Audio sent before the first
-    /// video frame is dropped.
+    /// video frame is dropped. `cordless-sound` converts other formats.
     pub fn send_sound(&self, samples: &[i16], time: Duration) -> Result<()> {
         self.check_open()?;
-        let Some(format) = self.sound else {
+        if !self.sound {
             return Err(Error::new(
                 ErrorKind::InvalidInput,
                 "sound is disabled for this session",
             ));
-        };
-        if samples.len() % format.channels as usize != 0 {
+        }
+        if samples.len() % 2 != 0 {
             return Err(Error::new(
                 ErrorKind::InvalidInput,
-                "sample count is not a multiple of the channel count",
+                "stereo sound needs an even number of samples",
             ));
         }
         let _ = self.queue.try_send(Item::Sound(samples.to_vec(), time));

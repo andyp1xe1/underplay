@@ -5,14 +5,17 @@ pub(crate) mod connect;
 mod control;
 pub(crate) mod discovery;
 pub(crate) mod front;
-mod link;
+pub(crate) mod link;
 pub(crate) mod media;
+pub(crate) mod network;
 mod pairing;
 pub(crate) mod setup;
+pub(crate) mod target;
 #[cfg(test)]
 mod tests;
 
 use std::future::Future;
+use std::rc::Rc;
 use std::sync::{mpsc, Arc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -24,12 +27,12 @@ use tokio::time::sleep;
 use connect::{Connector, Prompt, Step};
 use front::Front;
 use media::Item;
+use network::{Network, SystemNetwork};
 use setup::Live;
 
 use crate::airplay::bitrate::Bitrate;
 use crate::error::{Error, Result};
-use crate::session::{Event, StopReason, VideoFormat};
-use crate::sound::SoundFormat;
+use crate::types::{Event, StopReason, VideoFormat};
 
 const MIN_KBPS: u32 = 500;
 const MAX_KBPS: u32 = 25_000;
@@ -37,22 +40,8 @@ const DEFAULT_FPS: u32 = 60;
 const MAX_FPS: u32 = 60;
 const KEYFRAME_EVERY: Duration = Duration::from_millis(500);
 
-#[derive(Clone, Copy)]
-pub(crate) struct Limits {
-    pub(crate) feedback_every: Duration,
-    pub(crate) feedback: Duration,
-    pub(crate) write: Duration,
-    pub(crate) reconnect_every: Duration,
-    pub(crate) reconnect_for: Duration,
-}
-
-pub(crate) const LIMITS: Limits = Limits {
-    feedback_every: Duration::from_secs(2),
-    feedback: Duration::from_secs(5),
-    write: Duration::from_secs(2),
-    reconnect_every: Duration::from_secs(2),
-    reconnect_for: Duration::from_secs(60),
-};
+const RECONNECT_FOR: Duration = Duration::from_secs(60);
+const RECONNECT_EVERY: Duration = Duration::from_secs(2);
 
 #[allow(clippy::disallowed_methods)]
 fn now() -> Instant {
@@ -65,23 +54,19 @@ fn runtime() -> std::io::Result<Runtime> {
         .build()
 }
 
-pub(crate) fn block_on<F>(future: F) -> Result<F::Output>
-where
-    F: Future + Send,
-    F::Output: Send,
-{
+pub(crate) fn block_on<T: Send, F: Future<Output = T>>(
+    start: impl FnOnce() -> F + Send,
+) -> Result<T> {
     let runtime = runtime()?;
-    let result = std::thread::scope(|s| s.spawn(|| runtime.block_on(future)).join());
+    let result = std::thread::scope(|s| s.spawn(|| runtime.block_on(start())).join());
     result.map_err(|_| Error::protocol("network thread panicked"))
 }
 
 pub(crate) struct Engine {
     pub(crate) connector: Connector,
-    pub(crate) sound: Option<SoundFormat>,
     pub(crate) bitrate_kbps: u32,
     pub(crate) inbox: tokio::sync::mpsc::Receiver<Item>,
     pub(crate) front: Arc<Front>,
-    pub(crate) limits: Limits,
 }
 
 impl Engine {
@@ -90,13 +75,14 @@ impl Engine {
         let runtime = runtime()?;
         let thread = std::thread::Builder::new().name("cordless-send".into());
         Ok(thread.spawn(move || {
-            LocalSet::new().block_on(&runtime, self.run(steps));
+            let network = Rc::new(SystemNetwork);
+            LocalSet::new().block_on(&runtime, self.run(network, steps));
         })?)
     }
 
-    async fn run(mut self, steps: mpsc::Sender<Step>) {
+    async fn run(mut self, network: Rc<dyn Network>, steps: mpsc::Sender<Step>) {
         let prompt = Prompt::new(steps);
-        let mut live = match self.connector.connect(Some(&prompt)).await {
+        let mut live = match self.connector.connect(&network, Some(&prompt)).await {
             Ok(live) => live,
             Err(e) => {
                 let _ = prompt.steps.send(Step::Done(Err(e)));
@@ -112,7 +98,7 @@ impl Engine {
             let result = tokio::select! {
                 biased;
                 () = front.stop.notified() => Ok(StopReason::Requested),
-                r = live.serve(&mut self.inbox, &front, &mut bitrate, self.sound, &self.limits) => r,
+                r = live.serve(&mut self.inbox, &front, &mut bitrate) => r,
             };
             let lost = result.as_ref().err().map(Error::to_string);
             if let Some(e) = &lost {
@@ -129,7 +115,7 @@ impl Engine {
             let reconnected = tokio::select! {
                 biased;
                 () = front.stop.notified() => Err(StopReason::Requested),
-                r = self.reconnect() => r,
+                r = self.reconnect(&network) => r,
             };
             match reconnected {
                 Ok(new) => live = new,
@@ -141,18 +127,21 @@ impl Engine {
         front.events.put(Event::Stopped(reason));
     }
 
-    async fn reconnect(&mut self) -> std::result::Result<Live, StopReason> {
-        let give_up = now() + self.limits.reconnect_for;
+    async fn reconnect(
+        &mut self,
+        network: &Rc<dyn Network>,
+    ) -> std::result::Result<Live, StopReason> {
+        let give_up = now() + RECONNECT_FOR;
         loop {
-            let error = match self.connector.connect(None).await {
+            let error = match self.connector.connect(network, None).await {
                 Ok(live) => return Ok(live),
                 Err(e) => e,
             };
             debug!("reconnecting: {error}");
-            if now() + self.limits.reconnect_every >= give_up {
+            if now() + RECONNECT_EVERY >= give_up {
                 return Err(StopReason::Lost(error.to_string()));
             }
-            sleep(self.limits.reconnect_every).await;
+            sleep(RECONNECT_EVERY).await;
         }
     }
 }

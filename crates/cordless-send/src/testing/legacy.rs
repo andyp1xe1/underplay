@@ -1,6 +1,6 @@
 use crate::airplay::keys::legacy_verify;
 use crate::system::crypto::{ed25519_verify, AesCtr, Ed25519KeyPair, X25519KeyPair};
-use crate::system::random::SystemRandom;
+use crate::system::random::Seeded;
 
 type Pending = ([u8; 32], [u8; 32], [u8; 32], AesCtr);
 
@@ -35,7 +35,7 @@ impl RawReceiver {
                     return None;
                 }
                 self.controller = Some(ctl);
-                let eph = X25519KeyPair::new(&mut SystemRandom).ok()?;
+                let eph = X25519KeyPair::new(&mut Seeded(77)).ok()?;
                 let ours = eph.public;
                 let s = eph.agree(&theirs).ok()?;
                 let (k, iv) = legacy_verify(&s);

@@ -11,8 +11,10 @@
 
 | Crate | Input | Depends on | Status |
 |---|---|---|---|
-| `cordless-send` | H.264, PCM | | Linux, Windows |
+| `cordless-send` | H.264, 44.1 kHz stereo PCM | `storage` | Linux, Windows |
 | `cordless-encode` | BGRA or RGBA frames | `send` | Linux |
+| `cordless-sound` | PCM | | Linux, Windows |
+| `cordless-storage` | Bytes | | Linux, Windows |
 | `cordless-capture` | Screen, window, virtual display, audio | `encode`, `send` | Planned |
 | `cordless-play` | Media file | `send` (discovery, pairing) | Planned |
 
@@ -29,18 +31,22 @@ Each layer depends only on the layers below it.
 
 | Module | Contents |
 |---|---|
-| crate root | Public API: receiver, connect, session, error |
+| crate root | Public API: receiver, connect, session |
 | `engine/` | Connections, timers, discovery, session flow |
 | `airplay/` | Protocol: discovery, pairing, keys, setup messages, streams, device quirks, bitrate |
 | `wire/` | RTSP, binary plist, TLV8, DNS, H.264 parsing |
-| `system/` | Crypto, random numbers, pairing file, configuration directory |
+| `system/` | Crypto, random numbers |
+| `types`, `error` | Types shared by the layers above |
 
 - `airplay/` and `wire/` are deterministic: no I/O, threads, clock or random number generator.
   Received bytes, the current time and a `Random` source are arguments. Results are bytes to
   send and the next deadline.
 - `engine/` runs one thread per session with a single-threaded tokio runtime. It is the only
-  module that reads the clock or waits.
-- `system/` is the only module that uses the random number generator, files and environment.
+  module that reads the clock or waits. `airplay/sending` decides what to send and when.
+- `engine/` uses the `Network` trait for connections. Tests use an in-memory network and
+  tokio's paused clock, so that sessions run without waiting and give the same bytes every time.
+- `system/` is the only module that uses the random number generator.
+- Saved data goes through the `Storage` trait of `cordless-storage`, set in `Options`.
 - `system/crypto` is the only module that uses crypto libraries.
 
 
@@ -51,8 +57,9 @@ starts a reconnect, and the others are cancelled.
 
 | Task | Waits for |
 |---|---|
-| Send | Frames and sound from the application, keyframe requests, bitrate measurement (100 ms) |
+| Take input | Frames and sound from the application, keyframe requests, bitrate measurement (100 ms) |
 | Write video | Queued packets, heartbeat (1 s) |
+| Write sound | Queued packets, burst limit (12 packets per 5 ms) |
 | Watch video connection | The receiver closing it |
 | Feedback | Timer (2 s). Its response updates the receiver's clock |
 | Retransmit | Requests for lost audio packets |
