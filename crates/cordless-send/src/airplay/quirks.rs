@@ -87,6 +87,8 @@ pub(crate) fn initial_volume(info: &Info, reported: Option<f64>) -> Option<f64> 
     let apple_tv = is(&info.model, "AppleTV") || is(&info.model, "AirPort");
     let keeps_volume = !apple_tv
         && (is(&info.model, "AudioAccessory")
+            || is(&info.model, "Mac")
+            || is(&info.model, "iMac")
             || is(&info.manufacturer, "Apple")
             || info.features.is_third_party() && info.features.has(Feature::ThirdPartyTv));
     let other = !apple_tv && !keeps_volume;
@@ -149,7 +151,8 @@ mod tests {
     fn initial_volumes() {
         let apple_tv = info("AppleTV6,2", &[], None);
         let home_pod = info("AudioAccessory5,1", &[], None);
-        let mac = info("Mac", &[], Some("Apple Inc."));
+        let mac = info("Mac15,6", &[], None);
+        let imac = info("iMac21,1", &[], None);
         let tv = [Feature::MfiAuthentication, Feature::ThirdPartyTv];
         let lg = info("OLED55", &tv, None);
         let other = info("Roku", &[], None);
@@ -160,7 +163,9 @@ mod tests {
             (&apple_tv, Some(-10.0), None),
             (&apple_tv, Some(0.0), None),
             (&home_pod, Some(-144.0), Some(-144.0)),
-            (&mac, Some(5.0), None),
+            (&mac, Some(0.0), None),
+            (&mac, Some(-20.0), None),
+            (&imac, Some(0.0), None),
             (&lg, Some(-5.0), None),
             (&lg, None, Some(-20.0)),
             (&other, Some(-5.0), Some(-5.0)),
