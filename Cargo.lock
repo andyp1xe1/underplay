@@ -120,6 +120,7 @@ name = "cordless-encode"
 version = "0.1.0"
 dependencies = [
  "cordless-send",
+ "cordless-sound",
  "gstreamer",
  "gstreamer-app",
  "gstreamer-video",

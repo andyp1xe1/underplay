@@ -31,10 +31,14 @@ cargo run --release -p cordless-send --example cast
 
 # Encode and send a test pattern
 cargo run --release -p cordless-encode --example slides -- "Living Room"
+
+# Play a video file (requires ffmpeg)
+cargo run --release -p cordless-encode --example play -- video.mkv "Living Room"
 ```
 
 - [`cast.rs`](crates/cordless-send/examples/cast.rs): send H.264 from another encoder
 - [`slides.rs`](crates/cordless-encode/examples/slides.rs): send raw frames
+- [`play.rs`](crates/cordless-encode/examples/play.rs): send the video and sound of a file
 
 ## Development
 
