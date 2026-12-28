@@ -60,6 +60,14 @@ pub(crate) fn prove(
     settings: &Settings,
     start: impl FnOnce(Output) -> Result<Box<dyn Backend>>,
 ) -> Result<()> {
+    prove_within(PROOF_TIME, settings, start)
+}
+
+fn prove_within(
+    limit: Duration,
+    settings: &Settings,
+    start: impl FnOnce(Output) -> Result<Box<dyn Backend>>,
+) -> Result<()> {
     let (tx, rx) = mpsc::channel();
     let mut encoder = start(Arc::new(move |h264: &[u8], _| {
         let _ = tx.send(h264.starts_with(&[0, 0, 0, 1]) || h264.starts_with(&[0, 0, 1]));
@@ -68,7 +76,7 @@ pub(crate) fn prove(
     for i in 0..3 {
         encoder.encode(&black, Duration::from_millis(33 * i), i == 0)?;
     }
-    match rx.recv_timeout(PROOF_TIME) {
+    match rx.recv_timeout(limit) {
         Ok(true) => Ok(()),
         Ok(false) => Err(Error::Failed("output is not Annex B H.264".into())),
         Err(_) => {
@@ -111,7 +119,7 @@ pub struct Encoder {
     shared: Arc<Shared>,
     worker: Option<JoinHandle<()>>,
     name: String,
-    rate: Mutex<RateLimit>,
+    rate: RateLimit,
     screen: (u32, u32),
 }
 
@@ -137,7 +145,7 @@ pub fn start(
 #[allow(clippy::disallowed_methods)]
 fn start_with(settings: Settings, output: Output, open: Open) -> Result<Encoder> {
     let screen = (settings.width, settings.height);
-    let rate = Mutex::new(RateLimit::new(settings.fps));
+    let rate = RateLimit::new(settings.fps);
     let shared = Arc::new(Shared::default());
     let (opened, result) = mpsc::channel();
     let for_worker = shared.clone();
@@ -180,11 +188,11 @@ impl Encoder {
     ///
     /// Scales it to the output size, with black borders if needed. Skips frames if the
     /// encoder is busy and repeats the last one every 200 ms if no new one arrives.
-    pub fn push(&self, frame: &Frame<'_>, time: Duration) -> Result<()> {
+    pub fn push(&mut self, frame: &Frame<'_>, time: Duration) -> Result<()> {
         if let Some(e) = &lock(&self.shared.next).failed {
             return Err(e.clone());
         }
-        if !lock(&self.rate).accept(time) {
+        if !self.rate.accept(time) {
             return Ok(());
         }
         let picture = frame.to_picture(self.screen)?;
@@ -229,7 +237,7 @@ impl Drop for Encoder {
     }
 }
 
-pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -312,6 +320,8 @@ mod tests {
     use super::*;
     use crate::Format;
 
+    const MAX_LAG: usize = 2;
+
     #[derive(Default)]
     struct Sent {
         frames: Mutex<Vec<(Vec<u8>, Duration)>>,
@@ -327,13 +337,14 @@ mod tests {
             })
         }
 
-        fn wait_for(&self, frames: usize) -> Vec<(Vec<u8>, Duration)> {
+        fn wait_for(&self, frames: usize) -> MutexGuard<'_, Vec<(Vec<u8>, Duration)>> {
             let limit = Duration::from_secs(5);
-            let sent = self
+            let (sent, timeout) = self
                 .arrived
                 .wait_timeout_while(lock(&self.frames), limit, |s| s.len() < frames)
                 .unwrap();
-            sent.0.clone()
+            assert!(!timeout.timed_out(), "{} of {frames} frames", sent.len());
+            sent
         }
 
         fn data(&self) -> Vec<Vec<u8>> {
@@ -418,6 +429,39 @@ mod tests {
         assert_eq!(sent.data(), [[1, 1, 60], [1, 1, 30]]);
     }
 
+    struct Silent(Option<Error>);
+
+    impl Backend for Silent {
+        fn name(&self) -> &str {
+            "silent"
+        }
+        fn encode(&mut self, _: &Picture, time: Duration, _: bool) -> Result<()> {
+            match &self.0 {
+                Some(e) if time >= Duration::from_millis(100) => Err(e.clone()),
+                _ => Ok(()),
+            }
+        }
+        fn set_bitrate(&mut self, _: u32) {}
+    }
+
+    #[test]
+    fn proves_only_encoders_that_answer_with_h264() {
+        let prove = |start: &dyn Fn(Output) -> Result<Box<dyn Backend>>| {
+            prove_within(Duration::from_millis(5), &settings(), start)
+        };
+        let failed = |why: &str| Error::Failed(why.into());
+        let silent = |e: Option<Error>| prove(&|_| Ok(Box::new(Silent(e.clone()))));
+        assert_eq!(silent(None), Err(failed("no output")));
+        assert_eq!(silent(Some(failed("gone"))), Err(failed("gone")));
+        let not_h264 = prove(&|output| fake(&settings(), output));
+        assert_eq!(not_h264, Err(failed("output is not Annex B H.264")));
+        let h264 = prove(&|output| {
+            output(&[0, 0, 0, 1, 0x67], Duration::ZERO);
+            Ok(Box::new(Silent(None)))
+        });
+        assert_eq!(h264, Ok(()));
+    }
+
     #[test]
     fn restarts_with_a_keyframe_after_a_failure() {
         let (sent, mut w) = worker();
@@ -438,16 +482,16 @@ mod tests {
     #[test]
     fn its_thread_wakes_for_frames_changes_and_repeats() {
         let sent = Arc::new(Sent::default());
-        let e = start_with(settings(), sent.output(), fake).unwrap();
+        let mut e = start_with(settings(), sent.output(), fake).unwrap();
         assert_eq!(e.name(), "fake");
         let data = [1; 16 * 16 * 4];
         let time = Duration::from_millis(7);
         e.push(&Frame::new(&data, 16, 16, Format::Bgra), time)
             .unwrap();
-        assert_eq!(sent.wait_for(1), [(vec![1, 1, 60], time)]);
+        assert_eq!(*sent.wait_for(1), [(vec![1, 1, 60], time)]);
         e.control().request_keyframe();
         assert_eq!(sent.wait_for(2)[1].0, [1, 1, 60]);
-        let repeated = &sent.wait_for(3)[2];
+        let repeated = sent.wait_for(3)[2].clone();
         assert_eq!(repeated.0, [0, 1, 60]);
         assert!(repeated.1 >= Duration::from_millis(200));
     }
@@ -455,8 +499,7 @@ mod tests {
     #[test]
     #[ignore]
     fn encodes_on_real_hardware() {
-        type Encoded = Vec<(Vec<u8>, Duration)>;
-        let got: Arc<Mutex<Encoded>> = Arc::default();
+        let sent = Arc::new(Sent::default());
         let settings = Settings {
             width: 1280,
             height: 720,
@@ -464,9 +507,7 @@ mod tests {
             bitrate_kbps: 4000,
             keyframe_every: 300,
         };
-        let out = got.clone();
-        let output: Output = Arc::new(move |d, t| out.lock().unwrap().push((d.to_vec(), t)));
-        let mut e = platform::open(&settings, output).unwrap();
+        let mut e = platform::open(&settings, sent.output()).unwrap();
         println!("{}", e.name());
         for i in 0..60u64 {
             let (w, h) = if i < 30 { (800, 600) } else { (1920, 1080) };
@@ -484,11 +525,11 @@ mod tests {
                 .unwrap();
             e.encode(&p, Duration::from_millis(33 * i), i == 0 || i == 45)
                 .unwrap();
-            std::thread::sleep(Duration::from_millis(10));
+            drop(sent.wait_for((i as usize).saturating_sub(MAX_LAG)));
         }
-        std::thread::sleep(Duration::from_millis(300));
+        drop(sent.wait_for(60));
         drop(e);
-        let got = got.lock().unwrap();
+        let got = lock(&sent.frames);
         if let Some(file) = std::env::var_os("CORDLESS_DUMP") {
             let video: Vec<u8> = got.iter().flat_map(|g| g.0.clone()).collect();
             std::fs::write(file, video).unwrap();
@@ -515,7 +556,7 @@ mod tests {
     #[test]
     #[ignore]
     fn changes_the_bitrate_on_real_hardware() {
-        let got: Arc<Mutex<Vec<usize>>> = Arc::default();
+        let sent = Arc::new(Sent::default());
         let settings = Settings {
             width: 1280,
             height: 720,
@@ -523,9 +564,7 @@ mod tests {
             bitrate_kbps: 6000,
             keyframe_every: 300,
         };
-        let out = got.clone();
-        let output: Output = Arc::new(move |d, _| out.lock().unwrap().push(d.len()));
-        let mut e = platform::open(&settings, output).unwrap();
+        let mut e = platform::open(&settings, sent.output()).unwrap();
         let mut seed = 1u32;
         let noise: Vec<Picture> = (0..4)
             .map(|_| {
@@ -545,11 +584,11 @@ mod tests {
             }
             let time = Duration::from_millis(33 * i as u64);
             e.encode(&noise[i % 4], time, i == 0).unwrap();
-            std::thread::sleep(Duration::from_millis(10));
+            drop(sent.wait_for(i.saturating_sub(MAX_LAG)));
         }
-        std::thread::sleep(Duration::from_millis(300));
+        drop(sent.wait_for(120));
         drop(e);
-        let got = got.lock().unwrap();
+        let got: Vec<usize> = sent.data().iter().map(Vec::len).collect();
         assert_eq!(got.len(), 120);
         let average = |frames: std::ops::Range<usize>| {
             got[frames.clone()].iter().sum::<usize>() / frames.len()

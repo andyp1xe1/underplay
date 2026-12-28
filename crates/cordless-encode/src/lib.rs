@@ -11,7 +11,7 @@
 //! # use std::time::Duration;
 //! use cordless_encode::{start, Format, Frame, Options};
 //!
-//! let encoder = start(Options::default(), |h264, time| {
+//! let mut encoder = start(Options::default(), |h264, time| {
 //!     println!("{} bytes at {time:?}", h264.len());
 //! })?;
 //! # let pixels = vec![0u8; 1280 * 720 * 4];
@@ -37,6 +37,8 @@ mod platform;
 #[cfg(not(any(target_os = "linux", windows)))]
 #[path = "unsupported.rs"]
 mod platform;
+#[cfg(any(windows, test))]
+mod progress;
 mod schedule;
 
 pub use encoder::{start, Control, Encoder, Options};

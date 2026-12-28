@@ -5,7 +5,8 @@
 // - `IMFActivate::ActivateObject` returns the same object until `ShutdownObject`.
 
 use std::mem::ManuallyDrop;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::mpsc::{channel, Sender};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use windows::core::{implement, Interface, Ref, Result, GUID, PWSTR};
@@ -17,11 +18,13 @@ use windows_core::IUnknownImpl;
 
 use super::gpu::{some, Device, Gpu};
 use super::{pointer, video_type};
-use crate::encoder::{lock, Output, Settings};
-use crate::Error;
+use crate::encoder::{Output, Settings};
+use crate::progress::{Limits, Progress, Signal};
 
-const STALLED: Duration = Duration::from_millis(500);
-const DRAIN: Duration = Duration::from_secs(1);
+const LIMITS: Limits = Limits {
+    input: Duration::from_millis(500),
+    drain: Duration::from_secs(1),
+};
 const MIN_OUTPUT_BUFFER: u32 = 1 << 20;
 const PROFILES: [u32; 2] = [
     eAVEncH264VProfile_High.0 as u32,
@@ -72,26 +75,14 @@ unsafe fn name(encoder: &IMFActivate) -> Result<String> {
     Ok(name)
 }
 
-#[derive(Default)]
-struct State {
-    inputs: u32,
-    failed: Option<String>,
-    drained: bool,
-    closing: bool,
-}
-
-#[derive(Default)]
-struct Shared {
-    state: Mutex<State>,
-    changed: Condvar,
-    output: Mutex<Option<Output>>,
-}
-
 pub(super) struct Transform {
     activation: IMFActivate,
     transform: IMFTransform,
     codec: ICodecAPI,
-    shared: Arc<Shared>,
+    events: IMFMediaEventGenerator,
+    callback: IMFAsyncCallback,
+    progress: Progress,
+    _output: Arc<Output>,
     settings: Settings,
 }
 
@@ -112,43 +103,41 @@ impl Transform {
 
             let codec: ICodecAPI = transform.cast()?;
             set_formats(&transform, &codec, settings)?;
-            let shared = Arc::new(Shared {
-                output: Mutex::new(Some(output)),
-                ..Shared::default()
-            });
+            let (signals, received) = channel();
+            let output = Arc::new(output);
             let events: IMFMediaEventGenerator = transform.cast()?;
-            let callback: IMFAsyncCallback = Events {
+            let callback = Events {
                 transform: transform.clone(),
                 events: events.clone(),
-                shared: shared.clone(),
-            }
-            .into();
+                signals,
+                output: Arc::downgrade(&output),
+            };
             transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
-            transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
-            events.BeginGetEvent(&callback, None)?;
-            Ok(Transform {
+            let started = Transform {
                 activation: encoder.clone(),
                 transform,
                 codec,
-                shared,
+                events,
+                callback: callback.into(),
+                progress: Progress::new(received, LIMITS),
+                _output: output,
                 settings: settings.clone(),
-            })
+            };
+            started.start_stream()?;
+            Ok(started)
         }
     }
 
-    pub(super) fn wait_for_input(&self) -> crate::Result<()> {
-        let wait = |s: &mut State| s.inputs == 0 && s.failed.is_none();
-        let state = lock(&self.shared.state);
-        let (state, _) = self
-            .shared
-            .changed
-            .wait_timeout_while(state, STALLED, wait)
-            .unwrap_or_else(|e| e.into_inner());
-        match &state.failed {
-            Some(why) => Err(Error::Failed(why.clone())),
-            None if state.inputs == 0 => Err(Error::Failed("no response".into())),
-            None => Ok(()),
+    fn start_stream(&self) -> Result<()> {
+        unsafe {
+            let transform = &self.transform;
+            transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
+            self.events.BeginGetEvent(&self.callback, None)
         }
+    }
+
+    pub(super) fn wait_for_input(&mut self) -> crate::Result<()> {
+        self.progress.take_input()
     }
 
     pub(super) fn encode(&self, sample: &IMFSample, time: Duration, keyframe: bool) -> Result<()> {
@@ -158,9 +147,6 @@ impl Transform {
             }
             sample.SetSampleTime((time.as_nanos() / 100) as i64)?;
             sample.SetSampleDuration(10_000_000 / i64::from(self.settings.fps))?;
-            let mut state = lock(&self.shared.state);
-            state.inputs = state.inputs.saturating_sub(1);
-            drop(state);
             self.transform.ProcessInput(0, sample, 0)
         }
     }
@@ -173,42 +159,31 @@ impl Transform {
                 set(&self.codec, bitrate, kbps * 1000);
                 return;
             }
-            self.drain();
-            set_formats(&self.transform, &self.codec, &self.settings).and_then(|()| {
-                self.transform
-                    .ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)
-            })
+            if self.drain().is_err() {
+                return;
+            }
+            set_formats(&self.transform, &self.codec, &self.settings)
+                .and_then(|()| self.start_stream())
         };
         if let Err(e) = result {
-            lock(&self.shared.state).failed = Some(e.to_string());
+            self.progress.fail(e.to_string());
         }
     }
 
-    fn drain(&self) {
-        lock(&self.shared.state).drained = false;
-        unsafe {
-            let transform = &self.transform;
+    fn drain(&mut self) -> crate::Result<()> {
+        let transform = &self.transform;
+        self.progress.drain(|| unsafe {
             let _ = transform.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
             let _ = transform.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
-        }
-        let wait = |s: &mut State| !s.drained && s.failed.is_none();
-        let state = lock(&self.shared.state);
-        let (mut state, timeout) = self
-            .shared
-            .changed
-            .wait_timeout_while(state, DRAIN, wait)
-            .unwrap_or_else(|e| e.into_inner());
-        if timeout.timed_out() {
-            state.failed = Some("did not finish its frames".into());
-        }
+        })
     }
 }
 
 impl Drop for Transform {
     fn drop(&mut self) {
-        lock(&self.shared.state).closing = true;
-        self.drain();
-        *lock(&self.shared.output) = None;
+        if let Err(e) = self.drain() {
+            debug!("closing the encoder: {e}");
+        }
         let _ = unsafe { self.activation.ShutdownObject() };
     }
 }
@@ -259,7 +234,8 @@ unsafe fn set_output_type(transform: &IMFTransform, settings: &Settings) -> Resu
 struct Events {
     transform: IMFTransform,
     events: IMFMediaEventGenerator,
-    shared: Arc<Shared>,
+    signals: Sender<Signal>,
+    output: Weak<Output>,
 }
 
 impl IMFAsyncCallback_Impl for Events_Impl {
@@ -272,9 +248,8 @@ impl IMFAsyncCallback_Impl for Events_Impl {
             self.events
                 .EndGetEvent(result.as_ref())
                 .and_then(|event| self.handle(&event))
-                .and_then(|()| {
-                    let state = lock(&self.shared.state);
-                    if state.drained && state.closing {
+                .and_then(|drained| {
+                    if drained {
                         return Ok(());
                     }
                     let callback: IMFAsyncCallback = self.to_interface();
@@ -282,28 +257,24 @@ impl IMFAsyncCallback_Impl for Events_Impl {
                 })
         };
         if let Err(e) = result {
-            lock(&self.shared.state).failed = Some(e.to_string());
+            let _ = self.signals.send(Signal::Failed(e.to_string()));
         }
-        self.shared.changed.notify_all();
         Ok(())
     }
 }
 
 impl Events {
-    unsafe fn handle(&self, event: &IMFMediaEvent) -> Result<()> {
+    unsafe fn handle(&self, event: &IMFMediaEvent) -> Result<bool> {
         event.GetStatus()?.ok()?;
         let kind = MF_EVENT_TYPE(event.GetType()? as i32);
         if kind == METransformHaveOutput {
-            return self.take_output();
-        }
-        let mut state = lock(&self.shared.state);
-        if kind == METransformNeedInput {
-            state.inputs += 1;
+            self.take_output()?;
+        } else if kind == METransformNeedInput {
+            let _ = self.signals.send(Signal::InputWanted);
         } else if kind == METransformDrainComplete {
-            state.inputs = 0;
-            state.drained = true;
+            let _ = self.signals.send(Signal::Drained);
         }
-        Ok(())
+        Ok(kind == METransformDrainComplete)
     }
 
     unsafe fn take_output(&self) -> Result<()> {
@@ -339,7 +310,7 @@ impl Events {
         let (mut data, mut length) = (std::ptr::null_mut(), 0);
         buffer.Lock(&mut data, None, Some(&mut length))?;
         let h264 = std::slice::from_raw_parts(data, length as usize);
-        if let Some(output) = &*lock(&self.shared.output) {
+        if let Some(output) = self.output.upgrade() {
             if needs_header(h264) {
                 output(&[&self.header()?, h264].concat(), time);
             } else {

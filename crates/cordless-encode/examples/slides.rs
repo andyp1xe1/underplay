@@ -50,7 +50,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         keyframe_every: format.keyframe_every,
     };
     let output = session.clone();
-    let encoder = start(options, move |h264, time| {
+    let mut encoder = start(options, move |h264, time| {
         let _ = output.send_h264(h264, time);
     })?;
     let control = encoder.control();
