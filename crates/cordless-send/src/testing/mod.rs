@@ -6,4 +6,5 @@ pub(crate) mod legacy;
 pub(crate) mod network;
 pub(crate) mod pairing;
 pub(crate) mod receiver;
+mod tool;
 pub(crate) mod vectors;

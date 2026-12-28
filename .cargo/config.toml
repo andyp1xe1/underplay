@@ -1,0 +1,2 @@
+[alias]
+fake-tv = "test -q -p cordless-send --lib -- --ignored --exact --nocapture testing::tool::fake_tv"

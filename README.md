@@ -39,6 +39,9 @@ cargo run --release -p cordless-encode --example slides -- "Living Room"
 
 # Play a video file (requires ffmpeg)
 cargo run --release -p cordless-encode --example play -- video.mkv "Living Room"
+
+# Add a screen and a speaker to the computer and send them (Linux)
+cargo run --release -p cordless-source --example tv -- "Living Room"
 ```
 
 - [`cast.rs`](crates/cordless-send/examples/cast.rs): send H.264 from another encoder
@@ -48,6 +51,7 @@ cargo run --release -p cordless-encode --example play -- video.mkv "Living Room"
   the existing one
 - [`screen.rs`](crates/cordless-source/examples/screen.rs): record a virtual screen, an existing
   screen or a window
+- [`tv.rs`](crates/cordless-source/examples/tv.rs): use a receiver as an extra screen and speaker
 
 ## Development
 
@@ -58,6 +62,10 @@ cargo test --workspace
 cargo test -p cordless-encode -- --ignored    # requires a hardware encoder
 cargo test -p cordless-source -- --ignored    # requires PipeWire or the Windows driver
 ```
+
+Without a receiver, `cargo fake-tv` starts a simulated one on this computer and prints its address,
+which the examples accept instead of a name. It saves the received video and sound to
+`target/fake-tv`. It does not check everything that a real receiver does.
 
 The design is described in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 

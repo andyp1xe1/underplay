@@ -35,6 +35,8 @@ features = [
 
 [dev-dependencies]
 cordless-encode = { path = "../cordless-encode" }
+cordless-send = { path = "../cordless-send" }
+cordless-storage = { path = "../cordless-storage" }
 ctrlc = { version = "3", features = ["termination"] }
 
 [[example]]
@@ -44,6 +46,10 @@ required-features = ["screen"]
 [[example]]
 name = "speaker"
 required-features = ["speaker"]
+
+[[example]]
+name = "tv"
+required-features = ["screen", "speaker"]
 
 [lints]
 workspace = true
