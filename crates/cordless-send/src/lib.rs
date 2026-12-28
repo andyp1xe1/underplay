@@ -45,14 +45,15 @@
 extern crate log;
 
 mod airplay;
-#[allow(clippy::disallowed_methods)]
 mod connect;
+mod engine;
 mod error;
 mod receiver;
-#[allow(clippy::disallowed_methods)]
 mod session;
 mod sound;
 mod system;
+#[cfg(test)]
+mod testing;
 #[allow(
     clippy::all,
     clippy::disallowed_methods,

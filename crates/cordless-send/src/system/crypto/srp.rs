@@ -217,7 +217,7 @@ impl SrpServer {
 mod tests {
     use super::*;
     use crate::system::random::Seeded;
-    use crate::tvpipe::util::vectors;
+    use crate::testing::vectors;
 
     #[test]
     fn vectors() {

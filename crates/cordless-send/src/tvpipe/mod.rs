@@ -5,30 +5,15 @@
 pub mod airplay;
 pub mod error;
 pub mod storage;
-pub mod types;
 
-pub mod codec {
-    pub mod bplist;
-}
-pub mod media {
-    pub mod abr;
-    pub mod clock;
-}
 pub mod net {
     pub mod device;
     pub mod discover;
     pub mod dns;
-    pub mod http;
     pub mod iface;
     pub mod mdns;
-    pub mod rtsp;
 }
 pub mod util {
     pub mod bytes;
     pub mod hex;
-    pub mod ratio;
-    pub mod thread;
-    pub mod time;
-    pub mod timer;
-    pub mod vectors;
 }

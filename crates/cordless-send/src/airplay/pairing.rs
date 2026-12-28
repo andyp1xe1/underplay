@@ -281,7 +281,7 @@ mod tests {
     use super::*;
     use crate::airplay::keys::ChannelKeys;
     use crate::system::random::Seeded;
-    use crate::tvpipe::util::vectors::{self, Block};
+    use crate::testing::vectors::{self, Block};
 
     fn identity(b: &Block, who: &str) -> Identity {
         Identity {

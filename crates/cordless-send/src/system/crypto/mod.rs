@@ -183,7 +183,7 @@ pub(crate) fn aes_cbc_decrypt(key: &[u8; 16], start: &[u8; 16], data: &mut [u8])
 mod tests {
     use super::*;
     use crate::system::random::Seeded;
-    use crate::tvpipe::util::vectors;
+    use crate::testing::vectors;
 
     #[test]
     fn sha512_vectors() {

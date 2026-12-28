@@ -153,7 +153,7 @@ impl Info {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tvpipe::util::vectors;
+    use crate::testing::vectors;
     use crate::wire::rtsp::Response;
 
     fn info(entries: &[(&str, Plist)]) -> Info {

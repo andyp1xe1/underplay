@@ -1,4 +1,7 @@
+use crate::airplay::pairing;
+use crate::system::crypto;
 use crate::tvpipe::error as inner;
+use crate::wire::Malformed;
 
 /// Error category.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +47,10 @@ impl Error {
         }
     }
 
+    pub(crate) fn protocol(message: impl Into<String>) -> Error {
+        Error::new(ErrorKind::Other, message)
+    }
+
     /// Returns the category.
     pub fn kind(&self) -> ErrorKind {
         self.kind
@@ -58,18 +65,41 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Error {
+        Error::new(ErrorKind::Unreachable, format!("connection failed: {e}"))
+    }
+}
+
+impl From<Malformed> for Error {
+    fn from(e: Malformed) -> Error {
+        Error::protocol(e.0)
+    }
+}
+
+impl From<crypto::Error> for Error {
+    fn from(e: crypto::Error) -> Error {
+        Error::protocol(e.0)
+    }
+}
+
+impl From<pairing::Error> for Error {
+    fn from(e: pairing::Error) -> Error {
+        let kind = match e {
+            pairing::Error::Invalid(_) => ErrorKind::Other,
+            _ => ErrorKind::WrongCode,
+        };
+        Error::new(kind, e.to_string())
+    }
+}
+
 impl From<inner::Error> for Error {
     fn from(e: inner::Error) -> Error {
         use inner::ErrorKind as K;
-        let kind = match (e.code(), e.kind()) {
-            (Some("not-approved"), _) => ErrorKind::NotAccepted,
-            (Some("home-only" | "forbidden"), _) => ErrorKind::NotAllowed,
-            (Some("password-unsupported"), _) => ErrorKind::Unsupported,
-            (_, K::Auth) => ErrorKind::WrongCode,
-            (_, K::NotFound) => ErrorKind::NotFound,
-            (_, K::Io | K::Timeout | K::Closed) => ErrorKind::Unreachable,
-            (_, K::Unsupported | K::Unimplemented) => ErrorKind::Unsupported,
-            (_, K::Usage) => ErrorKind::InvalidInput,
+        let kind = match e.kind() {
+            K::NotFound => ErrorKind::NotFound,
+            K::Io => ErrorKind::Unreachable,
+            K::Usage => ErrorKind::InvalidInput,
             _ => ErrorKind::Other,
         };
         Error::new(kind, e.to_string())

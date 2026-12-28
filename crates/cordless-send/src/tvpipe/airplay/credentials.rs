@@ -40,8 +40,8 @@
 use std::fmt::Write as _;
 
 use crate::airplay::pairing::Identity;
+use crate::engine::setup::ReceiverKey;
 use crate::system::crypto::{Ed25519KeyPair, Key};
-use crate::tvpipe::airplay::options::ReceiverKey;
 use crate::tvpipe::error::{Error, Result};
 use crate::tvpipe::storage::{Storage, CREDENTIALS};
 use crate::tvpipe::util::hex;
@@ -157,7 +157,8 @@ impl Store {
         }
         let store = Store {
             storage: storage.clone(),
-            identity: Identity::new(&mut crate::system::random::SystemRandom)?,
+            identity: Identity::new(&mut crate::system::random::SystemRandom)
+                .map_err(|e| Error::crypto(e.to_string()))?,
             receivers: Vec::new(),
             ptp_failed: Vec::new(),
         };

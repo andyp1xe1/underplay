@@ -10,8 +10,8 @@ following projects.
 - License: Apache-2.0, [`LICENSES/Apache-2.0-tvpipe.txt`](LICENSES/Apache-2.0-tvpipe.txt)
 - Copied to `crates/cordless-send/src/tvpipe/`, with test data in `crates/cordless-send/tests/`.
   Changes: [`README.md`](crates/cordless-send/src/tvpipe/README.md)
-- Adapted in `crates/cordless-send/src/airplay/`, `crates/cordless-send/src/wire/` and
-  `crates/cordless-send/src/system/crypto/srp.rs`
+- Adapted in `airplay/`, `engine/`, `testing/`, `wire/` and `system/crypto/srp.rs` in
+  `crates/cordless-send/src/`
 - tvpipe credits pyatv (MIT) for AirPlay pairing and feature flags
 
 ## tvpipe-fairplay

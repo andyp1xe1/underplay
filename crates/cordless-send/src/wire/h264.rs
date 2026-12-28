@@ -185,7 +185,7 @@ impl BitReader {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tvpipe::util::vectors;
+    use crate::testing::vectors;
 
     #[test]
     fn splits_nal_units() {

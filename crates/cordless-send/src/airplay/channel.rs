@@ -54,16 +54,13 @@ impl Channel {
         self.partial.drain(..used);
         Ok(out)
     }
-
-    pub(crate) fn has_partial_frame(&self) -> bool {
-        !self.partial.is_empty()
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tvpipe::util::{hex, vectors};
+    use crate::testing::vectors;
+    use crate::tvpipe::util::hex;
 
     fn pair() -> (Channel, Channel) {
         let keys = ChannelKeys::control(b"shared secret");
@@ -100,9 +97,6 @@ mod tests {
             .flat_map(|c| receiver.decrypt(c).unwrap())
             .collect();
         assert_eq!(plain, data);
-        assert!(!receiver.has_partial_frame());
-        receiver.decrypt(&sender.encrypt(b"x")[..5]).unwrap();
-        assert!(receiver.has_partial_frame());
     }
 
     #[test]

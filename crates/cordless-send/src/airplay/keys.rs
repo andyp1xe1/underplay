@@ -90,7 +90,7 @@ impl ChannelKeys {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tvpipe::util::vectors;
+    use crate::testing::vectors;
 
     fn aes(v: Vec<u8>) -> AesKey {
         v.try_into().unwrap()

@@ -3,6 +3,7 @@ allow-unwrap-in-tests = true
 disallowed-methods = [
     { path = "std::time::Instant::now", reason = "pass the time in" },
     { path = "std::time::Instant::elapsed", reason = "pass the time in" },
+    { path = "tokio::time::Instant::now", reason = "pass the time in", allow-invalid = true },
     { path = "std::time::SystemTime::now", reason = "pass the time in" },
     { path = "std::thread::sleep", reason = "wait for an event or a deadline in one place" },
     { path = "std::thread::spawn", reason = "threads are started by the engine" },

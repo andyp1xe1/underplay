@@ -201,7 +201,7 @@ pub(crate) fn sync_ntp(first: bool, playing: u32, time: Timestamp, next: u32) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tvpipe::util::vectors::{self, Block};
+    use crate::testing::vectors::{self, Block};
 
     fn block(prefix: &str) -> Block {
         vectors::load("airplay-mirror/audio.txt")

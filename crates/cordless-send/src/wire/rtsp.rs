@@ -1,5 +1,3 @@
-// AirPlay pairing requests use HTTP/1.1, everything else RTSP/1.0.
-
 use super::{Malformed, Result};
 
 const MAX_HEAD: usize = 64 << 10;
@@ -224,7 +222,7 @@ mod tests {
     use super::*;
 
     fn fixture(name: &str) -> Vec<u8> {
-        std::fs::read(crate::tvpipe::util::vectors::path(&format!(
+        std::fs::read(crate::testing::vectors::path(&format!(
             "tests/fixtures/net/{name}"
         )))
         .unwrap()

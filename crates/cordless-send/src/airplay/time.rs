@@ -53,15 +53,24 @@ pub(crate) struct Timeline {
     local: Instant,
     remote: Timestamp,
     id: u64,
+    ptp: bool,
 }
 
 impl Timeline {
     pub(crate) fn ptp(local: Instant, remote: Timestamp, id: u64) -> Timeline {
-        Timeline { local, remote, id }
+        Timeline {
+            local,
+            remote,
+            id,
+            ptp: true,
+        }
     }
 
     pub(crate) fn ntp(origin: Instant) -> Timeline {
-        Timeline::ptp(origin, Timestamp(0), 0)
+        Timeline {
+            ptp: false,
+            ..Timeline::ptp(origin, Timestamp(0), 0)
+        }
     }
 
     pub(crate) fn at(&self, t: Instant) -> Timestamp {
@@ -74,6 +83,10 @@ impl Timeline {
         }
     }
 
+    pub(crate) fn is_ptp(&self) -> bool {
+        self.ptp
+    }
+
     pub(crate) fn id(&self) -> u64 {
         self.id
     }
@@ -83,7 +96,7 @@ impl Timeline {
     }
 
     pub(crate) fn advance_to(&mut self, local: Instant, remote: Timestamp) {
-        *self = Timeline::ptp(local, remote.max(self.at(local)), self.id);
+        (self.remote, self.local) = (remote.max(self.at(local)), local);
     }
 }
 

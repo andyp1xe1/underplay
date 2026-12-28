@@ -1,7 +1,7 @@
 use super::keys::AesKey;
 use super::time::Timestamp;
 use crate::system::crypto::{AesCtr, ChaCha20Poly1305, Key, Nonce};
-use crate::wire::h264::{nal_units, with_lengths, NalType};
+use crate::wire::h264::{nal_units, picture_size, with_lengths, NalType};
 use crate::wire::{Malformed, Result};
 
 // 0..4    payload length, little-endian
@@ -34,21 +34,16 @@ pub(crate) fn heartbeat() -> [u8; HEADER] {
     h
 }
 
-pub(crate) fn parameter_packet(
-    sps: &[u8],
-    pps: &[u8],
-    (width, height): (u32, u32),
-    time: Timestamp,
-) -> Result<Vec<u8>> {
-    let record = parameter_record(sps, pps)?;
-    let mut h = header(PARAMETERS, record.len(), time);
+pub(crate) fn parameter_packet(parameters: &Parameters, time: Timestamp) -> Vec<u8> {
+    let mut h = header(PARAMETERS, parameters.record.len(), time);
     h[6] = FORMAT_H264;
     h[7] = 1;
+    let (width, height) = parameters.size;
     for at in [16, 40, 56] {
         h[at..at + 4].copy_from_slice(&(width as f32).to_le_bytes());
         h[at + 4..at + 8].copy_from_slice(&(height as f32).to_le_bytes());
     }
-    Ok([&h[..], &record].concat())
+    [&h[..], &parameters.record].concat()
 }
 
 // ISO/IEC 14496-15 AVCDecoderConfigurationRecord: version 1, 4-byte lengths, one SPS.
@@ -56,7 +51,22 @@ const RECORD_VERSION: u8 = 1;
 const RECORD_LENGTHS: [u8; 2] = [0xff, 0xe1];
 const RECORD_TRAILER: [u8; 4] = [2, 0, 0, 0];
 
-pub(crate) fn parameter_record(sps: &[u8], pps: &[u8]) -> Result<Vec<u8>> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Parameters {
+    record: Vec<u8>,
+    size: (u32, u32),
+}
+
+impl Parameters {
+    pub(crate) fn new(sps: &[u8], pps: &[u8]) -> Result<Parameters> {
+        Ok(Parameters {
+            record: parameter_record(sps, pps)?,
+            size: picture_size(sps)?,
+        })
+    }
+}
+
+fn parameter_record(sps: &[u8], pps: &[u8]) -> Result<Vec<u8>> {
     let (Some(profile), Ok(sps_len), Ok(pps_len)) = (
         sps.get(1..4),
         u16::try_from(sps.len()),
@@ -82,8 +92,7 @@ pub(crate) fn parameter_record(sps: &[u8], pps: &[u8]) -> Result<Vec<u8>> {
 pub(crate) struct AccessUnit {
     pub(crate) payload: Vec<u8>,
     pub(crate) keyframe: bool,
-    pub(crate) sps: Option<Vec<u8>>,
-    pub(crate) pps: Option<Vec<u8>>,
+    pub(crate) parameters: Option<Parameters>,
 }
 
 impl AccessUnit {
@@ -106,8 +115,10 @@ impl AccessUnit {
         Ok(AccessUnit {
             payload: with_lengths(sent),
             keyframe,
-            sps: first(NalType::Sps).map(<[u8]>::to_vec),
-            pps: first(NalType::Pps).map(<[u8]>::to_vec),
+            parameters: match (first(NalType::Sps), first(NalType::Pps)) {
+                (Some(sps), Some(pps)) => Some(Parameters::new(sps, pps)?),
+                _ => None,
+            },
         })
     }
 }
@@ -159,7 +170,8 @@ impl Cipher {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tvpipe::util::vectors::{self, Block};
+    use crate::testing::h264::{frame, keyframe};
+    use crate::testing::vectors::{self, Block};
 
     fn block(file: &str, name: &str) -> Block {
         vectors::load(file)
@@ -183,7 +195,9 @@ mod tests {
         let b = video("codec packet (H.264), 1920x1080");
         let expected = [b.hex("header"), b.hex("payload")].concat();
         let time = Timestamp(u64_at(&expected, 8));
-        let p = parameter_packet(&sps, &pps, (1920, 1080), time).unwrap();
+        let record = parameter_record(&sps, &pps).unwrap();
+        let size = (1920, 1080);
+        let p = parameter_packet(&Parameters { record, size }, time);
         assert_eq!(p, expected);
         assert!(parameter_record(&[0x67], &[0x68]).is_err());
     }
@@ -251,7 +265,9 @@ mod tests {
         let sps_len = u16::from_be_bytes([payload[6], payload[7]]) as usize;
         let (sps, rest) = payload[8..].split_at(sps_len);
         let pps = &rest[3..rest.len() - RECORD_TRAILER.len()];
-        let p = parameter_packet(sps, pps, (1920, 1080), time).unwrap();
+        let record = parameter_record(sps, pps).unwrap();
+        let size = (1920, 1080);
+        let p = parameter_packet(&Parameters { record, size }, time);
         assert_eq!(p, [expected, payload].concat());
 
         let expected = sent("sent video frame header");
@@ -268,19 +284,21 @@ mod tests {
 
     #[test]
     fn access_units() {
-        let nal = |t: u8, n: usize| [&[0, 0, 0, 1, 0x60 | t][..], &vec![0xab; n]].concat();
-        let all = [nal(9, 1), nal(7, 4), nal(8, 2), nal(6, 3), nal(5, 9)].concat();
-        let unit = AccessUnit::parse(&all).unwrap();
+        let extra = [&[0, 0, 1, 0x69, 0xf0][..], &keyframe(), &[0, 0, 1, 0x66, 9]].concat();
+        let unit = AccessUnit::parse(&extra).unwrap();
         assert!(unit.keyframe);
+        assert_eq!(unit.parameters.unwrap().size, (1280, 720));
+        let kinds: Vec<_> = nal_units(&keyframe()).map(NalType::of).collect();
+        assert_eq!(kinds, [NalType::Sps, NalType::Pps, NalType::Keyframe]);
+        let slice = nal_units(&keyframe()).nth(2).unwrap().to_vec();
         assert_eq!(
             unit.payload,
-            with_lengths(nal_units(&[nal(6, 3), nal(5, 9)].concat()))
+            with_lengths([&slice[..], &[0x66, 9]].into_iter())
         );
-        assert_eq!(unit.sps.unwrap().len(), 5);
-        assert_eq!(unit.pps.unwrap().len(), 3);
-        let unit = AccessUnit::parse(&nal(1, 3)).unwrap();
-        assert!(!unit.keyframe && unit.sps.is_none());
-        assert!(AccessUnit::parse(&nal(7, 4)).is_err());
-        assert!(AccessUnit::parse(&[1, 2, 3]).is_err());
+        let unit = AccessUnit::parse(&frame(1)).unwrap();
+        assert!(!unit.keyframe && unit.parameters.is_none());
+        for invalid in [&[0, 0, 1, 0x67, 1, 2, 3, 4][..], &[1, 2, 3], &[]] {
+            assert!(AccessUnit::parse(invalid).is_err());
+        }
     }
 }

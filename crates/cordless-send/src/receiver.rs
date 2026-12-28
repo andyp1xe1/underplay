@@ -3,8 +3,76 @@ use std::time::Duration;
 
 use crate::airplay::features::{Feature, Features};
 use crate::error::{Error, ErrorKind, Result};
-use crate::tvpipe::airplay::pair::{Target, DEFAULT_PORT};
+use crate::tvpipe::airplay::credentials::Query;
+use crate::tvpipe::airplay::discovery::AirPlayTxt;
+use crate::tvpipe::net::device::Device;
 use crate::tvpipe::net::discover;
+
+const DEFAULT_PORT: u16 = 7000;
+
+#[derive(Debug, Clone)]
+pub(crate) struct Target {
+    pub(crate) addr: SocketAddr,
+    pub(crate) device: Option<Device>,
+}
+
+impl Target {
+    pub(crate) fn label(&self) -> String {
+        match &self.device {
+            Some(d) => d.name.clone(),
+            None => self.addr.to_string(),
+        }
+    }
+
+    fn txt(&self) -> Option<&AirPlayTxt> {
+        let device = self.device.as_ref()?;
+        let service = device.airplay.as_ref().or(device.raop.as_ref())?;
+        Some(&service.txt)
+    }
+
+    pub(crate) fn query(&self) -> Query<'_> {
+        Query {
+            public_key: self.txt().and_then(|t| t.pk.as_deref()),
+            device_id: self.txt().and_then(|t| t.deviceid.as_deref()),
+            names: self.device.as_ref().map(Device::names).unwrap_or_default(),
+            addr: None,
+        }
+    }
+
+    pub(crate) fn device_id(&self) -> Option<String> {
+        self.txt()?.deviceid.clone()
+    }
+
+    pub(crate) fn features(&self) -> Option<Features> {
+        self.txt()?.features.map(Features)
+    }
+
+    pub(crate) fn requires_pin(&self) -> bool {
+        self.txt().is_some_and(AirPlayTxt::pin_required)
+    }
+
+    pub(crate) fn password_is_pin(&self) -> bool {
+        self.txt().is_some_and(AirPlayTxt::password_is_pin)
+    }
+
+    pub(crate) fn check_access(&self) -> Result<()> {
+        let label = self.label();
+        let message = match self.txt() {
+            Some(t) if t.home_only() => format!(
+                "{label} accepts only members of its Apple Home; in the Home app, under Home \
+                 Settings > Speakers & TV, set Allow Speaker & TV Access to \"Anyone On the \
+                 Same Network\""
+            ),
+            Some(t) if t.owner_only() => format!(
+                "{label} accepts only its own user; on that Mac, under System Settings > \
+                 General > AirDrop & Handoff, set Allow AirPlay for to \"Anyone on the same \
+                 network\""
+            ),
+            _ => return Ok(()),
+        };
+        Err(Error::new(ErrorKind::NotAllowed, message))
+    }
+}
 
 /// An AirPlay receiver that supports screen mirroring.
 #[derive(Debug, Clone)]

@@ -382,8 +382,8 @@ pub fn cache_from_packets<'a>(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::testing::vectors;
     use crate::tvpipe::net::dns::{Message, RData, Record, FLAG_AA, FLAG_QR};
-    use crate::tvpipe::util::vectors;
     use std::net::Ipv4Addr;
 
     /// The captured LAN responses (see `tests/fixtures/net/lan-airplay.txt`).

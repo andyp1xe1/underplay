@@ -1,18 +1,3 @@
-//! A fake mirroring receiver for loop tests (test-only): plain RTSP
-//! control (the tests skip pairing and hand the session a fixed shared
-//! secret), the HAP-profile media ciphers, an encrypted event channel,
-//! a video data port that decrypts what it gets, and audio RTP/RTCP
-//! sockets. Behaviour follows the Apple TV as the spec describes it.
-//!
-//! [`FakeMirror::vanish`] makes the sessions so far go dark, like a
-//! receiver that left the network (the control connections break, the
-//! data connection stays open but is no longer read); new connections
-//! are new sessions, unless [`FakeMirror::set_refusing`] turns them away.
-//!
-//! Sources: docs/airplay-mirroring.md §4, §6, §8, §9, §11.
-
-#![cfg(test)]
-
 use std::io::Read;
 use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -20,99 +5,64 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::legacy::RawReceiver;
+use super::net::Conn;
+use super::pairing::{self, Config, ConnState, State};
 use crate::airplay::keys::{self, ChannelKeys};
-use crate::system::crypto::{aes_cbc_decrypt, AesCtr, ChaCha20Poly1305, Nonce};
-use crate::tvpipe::airplay::secure::SecureStream;
-use crate::tvpipe::codec::bplist::Plist;
-use crate::tvpipe::net::http::{Conn, Request, Response};
-
-/// The Apple TV's features without FairPlay (the fake cannot do it).
-pub const FEATURES: u64 = 0x3c17_7fde_4a7f_dfd5 & !(1 << 14);
-pub const CLOCK_ID: u64 = 0xaabb_ccff_fe00_000a;
+use crate::system::crypto::{AesCtr, ChaCha20Poly1305, Nonce};
+use crate::wire::plist::Plist;
+use crate::wire::rtsp::{Request, Response, Version};
+pub(crate) const FEATURES: u64 = 0x3c17_7fde_4a7f_dfd5 & !(1 << 14);
+pub(crate) const CLOCK_ID: u64 = 0xaabb_ccff_fe00_000a;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VideoPacket {
-    pub kind: u8,
-    pub idr: bool,
-    pub ts: u64,
-    pub timeline: u64,
-    /// Decrypted payload.
-    pub payload: Vec<u8>,
-    /// The session (0, then 1 after a [`FakeMirror::vanish`], ...).
-    pub session: usize,
+pub(crate) struct VideoPacket {
+    pub(crate) kind: u8,
+    pub(crate) idr: bool,
+    pub(crate) ts: u64,
+    pub(crate) timeline: u64,
+    pub(crate) payload: Vec<u8>,
+    pub(crate) session: usize,
 }
 
 #[derive(Debug, Default)]
-pub struct Recorded {
-    pub requests: Vec<String>,
-    pub setup_bodies: Vec<Plist>,
-    pub video: Vec<VideoPacket>,
-    /// (seq, rtp ts, decrypted payload after the RFC 2198 header byte).
-    pub audio: Vec<(u16, u32, Vec<u8>)>,
-    pub sync: Vec<Vec<u8>>,
-    pub retransmits: Vec<Vec<u8>>,
-    /// UDP packets from someone other than our sender, ignored: a sink of
-    /// another test still sending to a port that was freed and then
-    /// given to this fake (both bind 127.0.0.1:0).
-    pub strays: usize,
-    pub event_replies: usize,
-    pub teardown: bool,
-    /// The last TEARDOWN's `Content-Type` and body.
-    pub teardown_body: Option<(Option<String>, Vec<u8>)>,
+pub(crate) struct Recorded {
+    pub(crate) requests: Vec<String>,
+    pub(crate) setup_bodies: Vec<Plist>,
+    pub(crate) video: Vec<VideoPacket>,
+    pub(crate) audio: Vec<(u16, u32, Vec<u8>)>,
+    pub(crate) sync: Vec<Vec<u8>>,
+    pub(crate) retransmits: Vec<Vec<u8>>,
+    pub(crate) strays: usize,
+    pub(crate) event_replies: usize,
+    pub(crate) teardown: bool,
+    pub(crate) teardown_body: Option<(Option<String>, Vec<u8>)>,
 }
-
-/// How the fake behaves.
 #[derive(Debug, Clone)]
-pub struct Behaviour {
-    /// Refuse the control-first SETUP with this status (media-first).
-    pub refuse_session_setup: Option<u16>,
-    pub refuse_after: Duration,
-    /// Close the data connection after this many video packets.
-    pub close_after_packets: Option<usize>,
-    /// Ask for retransmission of audio seq 1..2 after this many packets.
-    pub nack_after: Option<usize>,
-    /// Close the control connection instead of answering TEARDOWN.
-    pub teardown_eof: bool,
-    /// Send `forceKeyFrame` on the event channel once video flows.
-    pub force_keyframe: bool,
-    /// Omit the `X-Apple-*` timing headers (like the modelled LG and the
-    /// reported Samsung Frame).
-    pub no_timing_headers: bool,
-    /// Omit them only on SETUP responses: PTP fails although `/info`
-    /// promised anchors (exercises the §2.5 reconnect).
-    pub no_setup_timing_headers: bool,
-    /// After answering a PTP session SETUP, answer nothing for this long,
-    /// on any connection (the reported Samsung Frame: TEARDOWN and the
-    /// next pair-verify go unanswered, §10).
-    pub deaf_after_ptp: Option<Duration>,
-    /// Accept the data connection but never read from it.
-    pub stall_data: bool,
-    /// Legacy profile with these FairPlay keys (`K`, `eiv`): plaintext
-    /// events, AES-CTR video, AES-CBC audio.
-    pub legacy: Option<([u8; 16], [u8; 16])>,
-    /// Answer raw (legacy) pair-setup/verify with this Ed25519 seed.
-    pub raw_pairing: Option<[u8; 32]>,
-    /// Legacy without FairPlay: audio in the clear (video keyed from `shk`).
-    pub legacy_no_fairplay: bool,
-    /// Never answer `POST /feedback` (a wedged receiver).
-    pub hang_feedback: bool,
-    /// Advertise FairPlay (feature 14). The fake cannot do it, so both
-    /// `/fp-setup` requests get 404 (a FairPlay build goes on without).
-    pub fairplay_bit: bool,
-    /// `manufacturer` in `/info` (default: none, as the Apple TV).
-    pub manufacturer: Option<&'static str>,
-    /// The display it reports once a session exists: nominal and
-    /// decoder-maximum pixels and `maxFPS` (default: the dev Apple TV's
-    /// 1280x720, 3840x2160 max, 60 fps).
-    pub display: Display,
+pub(crate) struct Behaviour {
+    pub(crate) refuse_session_setup: Option<u16>,
+    pub(crate) answer_after: Duration,
+    pub(crate) close_after_packets: Option<usize>,
+    pub(crate) nack_after: Option<usize>,
+    pub(crate) teardown_eof: bool,
+    pub(crate) force_keyframe: bool,
+    pub(crate) no_timing_headers: bool,
+    pub(crate) no_setup_timing_headers: bool,
+    pub(crate) deaf_after_ptp: Option<Duration>,
+    pub(crate) stall_data: bool,
+    pub(crate) legacy: bool,
+    pub(crate) raw_pairing: Option<[u8; 32]>,
+    pub(crate) pairing: Config,
+    pub(crate) hang_feedback: bool,
+    pub(crate) fairplay_bit: bool,
+    pub(crate) manufacturer: Option<&'static str>,
+    pub(crate) display: Display,
 }
-
-/// A display in `/info` (`displays[0]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Display {
-    pub size: (u32, u32),
-    pub max: (u32, u32),
-    pub max_fps: u32,
+pub(crate) struct Display {
+    pub(crate) size: (u32, u32),
+    pub(crate) max: (u32, u32),
+    pub(crate) max_fps: u32,
 }
 
 impl Default for Display {
@@ -129,7 +79,9 @@ impl Default for Behaviour {
     fn default() -> Behaviour {
         Behaviour {
             refuse_session_setup: None,
-            refuse_after: Duration::ZERO,
+            answer_after: Duration::ZERO,
+            pairing: Config::default(),
+
             close_after_packets: None,
             nack_after: Some(5),
             teardown_eof: false,
@@ -138,9 +90,8 @@ impl Default for Behaviour {
             no_setup_timing_headers: false,
             deaf_after_ptp: None,
             stall_data: false,
-            legacy: None,
+            legacy: false,
             raw_pairing: None,
-            legacy_no_fairplay: false,
             hang_feedback: false,
             fairplay_bit: false,
             manufacturer: None,
@@ -149,25 +100,23 @@ impl Default for Behaviour {
     }
 }
 
-pub struct FakeMirror {
-    pub addr: SocketAddr,
-    pub rec: Arc<Mutex<Recorded>>,
-    pub secret: Vec<u8>,
+pub(crate) struct FakeReceiver {
+    pub(crate) addr: SocketAddr,
+    pub(crate) rec: Arc<Mutex<Recorded>>,
     ctx: Arc<Ctx>,
 }
 
 struct Ctx {
     rec: Arc<Mutex<Recorded>>,
-    secret: Vec<u8>,
+    secret: Mutex<Vec<u8>>,
+    pub(crate) peers: Mutex<State>,
     behaviour: Behaviour,
     audio_key: Mutex<Option<[u8; 32]>>,
     session: AtomicBool,
     close_data: Arc<AtomicBool>,
-    raw: Mutex<Option<crate::tvpipe::airplay::legacy_pair::fake::RawReceiver>>,
-    /// Bumped by `vanish`: connections of older generations are dark.
+    raw: Mutex<Option<RawReceiver>>,
     generation: AtomicUsize,
     refusing: AtomicBool,
-    /// Requests until then go unanswered (`deaf_after_ptp`).
     deaf_until: Mutex<Option<Instant>>,
 }
 
@@ -177,24 +126,25 @@ impl Ctx {
     }
 }
 
-impl FakeMirror {
-    pub fn start(behaviour: Behaviour) -> FakeMirror {
-        crate::tvpipe::util::timer::raise_resolution();
+impl FakeReceiver {
+    pub(crate) fn peers(&self) -> std::sync::MutexGuard<'_, State> {
+        self.ctx.peers.lock().unwrap()
+    }
+
+    pub(crate) fn start(behaviour: Behaviour) -> FakeReceiver {
         let behaviour_raw = behaviour.raw_pairing;
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let secret: Vec<u8> = (0x40u8..0x60).collect();
         let rec = Arc::new(Mutex::new(Recorded::default()));
         let ctx = Arc::new(Ctx {
             rec: rec.clone(),
-            secret: secret.clone(),
+            secret: Mutex::default(),
+            peers: Mutex::default(),
             behaviour,
             audio_key: Mutex::new(None),
             session: AtomicBool::new(false),
             close_data: Arc::new(AtomicBool::new(false)),
-            raw: Mutex::new(
-                behaviour_raw.map(crate::tvpipe::airplay::legacy_pair::fake::RawReceiver::new),
-            ),
+            raw: Mutex::new(behaviour_raw.map(RawReceiver::new)),
             generation: AtomicUsize::new(0),
             refusing: AtomicBool::new(false),
             deaf_until: Mutex::new(None),
@@ -204,7 +154,7 @@ impl FakeMirror {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { break };
                 if accept.refusing.load(Ordering::Acquire) {
-                    continue; // dropped: the sender sees EOF
+                    continue;
                 }
                 let ctx = accept.clone();
                 thread::spawn(move || {
@@ -212,25 +162,16 @@ impl FakeMirror {
                 });
             }
         });
-        FakeMirror {
-            addr,
-            rec,
-            secret,
-            ctx,
-        }
+        FakeReceiver { addr, rec, ctx }
     }
-
-    /// The sessions so far go dark (see the module docs).
-    pub fn vanish(&self) {
+    pub(crate) fn vanish(&self) {
         self.ctx.generation.fetch_add(1, Ordering::AcqRel);
     }
-
-    /// Closes new connections at once (an address nobody serves).
-    pub fn set_refusing(&self, refusing: bool) {
+    pub(crate) fn set_refusing(&self, refusing: bool) {
         self.ctx.refusing.store(refusing, Ordering::Release);
     }
 
-    pub fn rec(&self) -> std::sync::MutexGuard<'_, Recorded> {
+    pub(crate) fn rec(&self) -> std::sync::MutexGuard<'_, Recorded> {
         self.rec.lock().unwrap()
     }
 }
@@ -268,6 +209,7 @@ fn info(display: Option<Display>, behaviour: &Behaviour) -> Plist {
         .with("deviceID", "AA:BB:CC:00:00:0A")
         .with("features", features as i64)
         .with("sourceVersion", "960.13.1")
+        .with("statusFlags", behaviour.pairing.status_flags as i64)
         .with("initialVolume", 0.0)
         .with(
             "supportedFormats",
@@ -290,13 +232,14 @@ fn info(display: Option<Display>, behaviour: &Behaviour) -> Plist {
     p
 }
 
-fn serve(stream: TcpStream, ctx: &Arc<Ctx>) -> crate::tvpipe::error::Result<()> {
+fn serve(stream: TcpStream, ctx: &Arc<Ctx>) -> std::io::Result<()> {
     let generation = ctx.generation.load(Ordering::Acquire);
     let mut conn = Conn::new(stream);
+    let mut state = ConnState::default();
     loop {
         let req = conn.read_request()?;
         if ctx.gone(generation) {
-            return Ok(()); // vanished: the connection breaks
+            return Ok(());
         }
         ctx.rec
             .lock()
@@ -326,6 +269,16 @@ fn serve(stream: TcpStream, ctx: &Arc<Ctx>) -> crate::tvpipe::error::Result<()> 
         {
             continue;
         }
+        if req.target.starts_with("/pair-") && ctx.behaviour.raw_pairing.is_none() {
+            let config = &ctx.behaviour.pairing;
+            let (response, secret) = pairing::handle(&req, &mut state, &ctx.peers, config);
+            conn.respond(&response)?;
+            if let Some(secret) = secret {
+                conn.encrypt(&ChannelKeys::control(&secret).swapped());
+                *ctx.secret.lock().unwrap() = secret;
+            }
+            continue;
+        }
         let mut resp = handle(&req, ctx);
         if ctx.behaviour.no_timing_headers
             || (ctx.behaviour.no_setup_timing_headers && req.method == "SETUP")
@@ -333,7 +286,7 @@ fn serve(stream: TcpStream, ctx: &Arc<Ctx>) -> crate::tvpipe::error::Result<()> 
             resp.headers.remove("X-Apple-RequestReceivedTimestamp");
             resp.headers.remove("X-Apple-ProcessingTime");
         }
-        conn.send_response(&resp)?;
+        conn.respond(&resp)?;
         if let Some(d) = ctx.behaviour.deaf_after_ptp {
             let ptp_session = req.method == "SETUP"
                 && Plist::from_bytes(&req.body)
@@ -379,6 +332,9 @@ fn handle(req: &Request, ctx: &Arc<Ctx>) -> Response {
             });
             match out {
                 Some(body) => {
+                    if let Some(secret) = raw.as_ref().and_then(|r| r.verified.clone()) {
+                        *ctx.secret.lock().unwrap() = secret;
+                    }
                     let mut r = reply(req, 200, None);
                     r.body = body;
                     r
@@ -396,8 +352,8 @@ fn handle(req: &Request, ctx: &Arc<Ctx>) -> Response {
                 .cloned();
             let session_keys = body.get("sessionUUID").is_some();
             if session_keys && stream.is_none() {
+                thread::sleep(ctx.behaviour.answer_after);
                 if let Some(s) = ctx.behaviour.refuse_session_setup {
-                    std::thread::sleep(ctx.behaviour.refuse_after);
                     return reply(req, s, None);
                 }
             }
@@ -480,29 +436,25 @@ fn event_server(ctx: &Arc<Ctx>) -> u16 {
     let ctx = ctx.clone();
     thread::spawn(move || {
         let Ok((s, _)) = l.accept() else { return };
-        if ctx.behaviour.legacy.is_some() {
-            run_events(&mut Conn::new(s), &ctx);
-        } else {
-            let keys = ChannelKeys::events(&ctx.secret).swapped();
-            run_events(&mut Conn::new(SecureStream::new(s, &keys)), &ctx);
+        let mut conn = Conn::new(s);
+        if !ctx.behaviour.legacy {
+            let secret = ctx.secret.lock().unwrap().clone();
+            conn.encrypt(&ChannelKeys::events(&secret).swapped());
         }
+        run_events(&mut conn, &ctx);
     });
     port
 }
 
-fn run_events<S: Read + std::io::Write>(conn: &mut Conn<S>, ctx: &Ctx) {
+fn run_events(conn: &mut Conn, ctx: &Ctx) {
     {
         let body = Plist::dict()
             .with("type", "updateInfo")
             .with("value", info(Some(ctx.behaviour.display), &ctx.behaviour))
             .to_bytes();
-        let req = Request::new(
-            "POST",
-            "/command",
-            crate::tvpipe::net::http::Version::Rtsp10,
-        )
-        .header("CSeq", "1")
-        .body("application/x-apple-binary-plist", body);
+        let req = Request::new("POST", "/command", Version::Rtsp10)
+            .header("CSeq", "1")
+            .body("application/x-apple-binary-plist", body);
         if conn.request(&req).is_ok_and(|r| r.status == 200) {
             ctx.rec.lock().unwrap().event_replies += 1;
         }
@@ -511,18 +463,13 @@ fn run_events<S: Read + std::io::Write>(conn: &mut Conn<S>, ctx: &Ctx) {
                 thread::sleep(Duration::from_millis(5));
             }
             let body = Plist::dict().with("type", "forceKeyFrame").to_bytes();
-            let req = Request::new(
-                "POST",
-                "/command",
-                crate::tvpipe::net::http::Version::Rtsp10,
-            )
-            .header("CSeq", "2")
-            .body("application/x-apple-binary-plist", body);
+            let req = Request::new("POST", "/command", Version::Rtsp10)
+                .header("CSeq", "2")
+                .body("application/x-apple-binary-plist", body);
             if conn.request(&req).is_ok_and(|r| r.status == 200) {
                 ctx.rec.lock().unwrap().event_replies += 1;
             }
         }
-        // Keep the channel open until the sender closes it.
         let _ = conn.read_request();
     }
 }
@@ -541,10 +488,9 @@ fn data_server(ctx: &Arc<Ctx>, stream_id: u64, shk: [u8; 16]) -> u16 {
             return;
         }
         s.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
-        let key = keys::video(&ctx.secret, stream_id);
+        let key = keys::video(&ctx.secret.lock().unwrap(), stream_id);
         let cipher = ChaCha20Poly1305::new(&key);
-        // Legacy: the receiver derives the CTR key from the `shk` it got.
-        let mut ctr = ctx.behaviour.legacy.map(|_| {
+        let mut ctr = ctx.behaviour.legacy.then(|| {
             let (key, iv) = keys::legacy_video(&shk, stream_id);
             AesCtr::new(&key, &iv)
         });
@@ -554,8 +500,6 @@ fn data_server(ctx: &Arc<Ctx>, stream_id: u64, shk: [u8; 16]) -> u16 {
         let mut chunk = [0u8; 65536];
         loop {
             if ctx.gone(generation) {
-                // Dark: hold the connection without reading (no EOF),
-                // until the sender closes it or a while passed.
                 let _ = s.set_read_timeout(Some(Duration::from_millis(100)));
                 for _ in 0..200 {
                     thread::sleep(Duration::from_millis(100));
@@ -568,7 +512,7 @@ fn data_server(ctx: &Arc<Ctx>, stream_id: u64, shk: [u8; 16]) -> u16 {
             if ctx.close_data.load(Ordering::Acquire)
                 || ctx.behaviour.close_after_packets.is_some_and(|c| n >= c)
             {
-                return; // drops the socket: the sender sees EOF
+                return;
             }
             match s.read(&mut chunk) {
                 Ok(0) => return,
@@ -616,20 +560,14 @@ fn audio_server(ctx: &Arc<Ctx>, sender_control: u16) -> (u16, u16) {
         rtcp.local_addr().unwrap().port(),
     );
     let key = *ctx.audio_key.lock().unwrap();
-    assert_eq!(key.is_none(), ctx.behaviour.legacy.is_some(), "shk iff HAP");
+    assert_eq!(key.is_none(), ctx.behaviour.legacy, "shk iff HAP");
     {
         let ctx = ctx.clone();
         let rtcp = rtcp.try_clone().unwrap();
         thread::spawn(move || {
             let cipher = key.map(|k| ChaCha20Poly1305::new(&k));
-            let cbc = ctx
-                .behaviour
-                .legacy
-                .filter(|_| !ctx.behaviour.legacy_no_fairplay);
             let mut buf = [0u8; 2048];
             let mut n = 0usize;
-            // Where our sender's audio comes from: the source of the first
-            // packet that authenticates.
             let mut sender = None;
             while let Ok((len, from)) = rtp.recv_from(&mut buf) {
                 let p = &buf[..len];
@@ -642,8 +580,8 @@ fn audio_server(ctx: &Arc<Ctx>, sender_control: u16) -> (u16, u16) {
                 let clear = if p[1] == 97 { 1 } else { 0 };
                 assert!(clear == 0 || p[12] == 0x60, "no redundant blocks expected");
                 let body = &p[12 + clear..];
-                let pt = match (&cipher, &cbc) {
-                    (Some(c), _) => {
+                let pt = match &cipher {
+                    Some(c) => {
                         let opened = body.len().checked_sub(8).ok_or(()).and_then(|tag| {
                             let nonce = u64::from_le_bytes(body[tag..].try_into().unwrap());
                             c.open(Nonce::count(nonce), &p[4..12], &mut body[..tag].to_vec())
@@ -655,7 +593,6 @@ fn audio_server(ctx: &Arc<Ctx>, sender_control: u16) -> (u16, u16) {
                                 sender = Some(from);
                                 pt
                             }
-                            // Our sender's packets must all authenticate.
                             (Err(()), Some(_)) => panic!("audio packet does not authenticate"),
                             (Err(()), None) => {
                                 ctx.rec.lock().unwrap().strays += 1;
@@ -663,13 +600,7 @@ fn audio_server(ctx: &Arc<Ctx>, sender_control: u16) -> (u16, u16) {
                             }
                         }
                     }
-                    (None, Some((key, iv))) => {
-                        let mut b = body.to_vec();
-                        let whole = b.len() / 16 * 16;
-                        aes_cbc_decrypt(key, iv, &mut b[..whole]);
-                        b
-                    }
-                    (None, None) => body.to_vec(),
+                    None => body.to_vec(),
                 };
                 ctx.rec.lock().unwrap().audio.push((seq, ts, pt));
                 n += 1;
@@ -685,8 +616,6 @@ fn audio_server(ctx: &Arc<Ctx>, sender_control: u16) -> (u16, u16) {
         thread::spawn(move || {
             let mut buf = [0u8; 2048];
             while let Ok((len, from)) = rtcp.recv_from(&mut buf) {
-                // Sync and retransmissions come from the sender's control
-                // socket.
                 if from.port() != sender_control {
                     ctx.rec.lock().unwrap().strays += 1;
                     continue;

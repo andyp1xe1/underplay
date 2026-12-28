@@ -59,6 +59,10 @@ impl<P> Schedule<P> {
         self.keyframe = false;
     }
 
+    pub(crate) fn deadline(&self) -> Option<Instant> {
+        self.current.as_ref().map(|c| c.at + REPEAT_AFTER)
+    }
+
     pub(crate) fn next(&mut self, new: Option<(P, Duration)>, now: Instant) -> Option<Due<'_, P>> {
         match (new, &mut self.current) {
             (Some((picture, time)), current) => {

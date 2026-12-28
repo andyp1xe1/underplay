@@ -692,8 +692,8 @@ pub fn txt_pairs(strings: &[Vec<u8>]) -> Vec<(String, Option<Vec<u8>>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::vectors;
     use crate::tvpipe::util::hex;
-    use crate::tvpipe::util::vectors;
 
     fn n(s: &str) -> Name {
         Name::parse(s).unwrap()

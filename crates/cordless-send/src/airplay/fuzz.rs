@@ -7,7 +7,7 @@ use super::pairing::{message, Identity, Peer, SetupChallenge, SetupKey, Verify};
 use super::setup::{AudioPorts, SessionResponse};
 use super::video::AccessUnit;
 use crate::system::random::Seeded;
-use crate::tvpipe::util::vectors;
+use crate::testing::vectors;
 use crate::wire::plist::Plist;
 use crate::wire::tlv::tag;
 

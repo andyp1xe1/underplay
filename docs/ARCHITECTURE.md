@@ -27,23 +27,39 @@ Not supported: software encoding, HEVC mirroring, Chromecast, multiple receivers
 
 Each layer depends only on the layers below it.
 
-| Module | Contents | Status |
-|---|---|---|
-| crate root | Public API: receiver, connect, session, error | Done |
-| `engine/` | Sockets, timers, bitrate control | In `tvpipe/` |
-| `airplay/` | Protocol state: setup, video, audio, timing, pairing | Session flow in `tvpipe/` |
-| `wire/` | RTSP, binary plist, TLV8, H.264 parsing | Done |
-| `system/` | Crypto, discovery, storage | Crypto done |
+| Module | Contents |
+|---|---|
+| crate root | Public API: receiver, connect, session, error |
+| `engine/` | Connections, timers, session flow |
+| `airplay/` | Protocol: keys, pairing, setup messages, streams, device quirks, bitrate |
+| `wire/` | RTSP, binary plist, TLV8, H.264 parsing |
+| `system/` | Crypto, random numbers, configuration directory |
+
+Discovery and the pairing store are still in `tvpipe/`, which contains code not yet migrated.
 
 - `airplay/` and `wire/` are deterministic: no I/O, threads, clock or random number generator.
   Received bytes, the current time and a `Random` source are arguments. Results are bytes to
   send and the next deadline.
-- `engine/` is the only module that reads the clock, starts threads or waits. It waits for the
-  next event or timer deadline in one place and does not sleep or poll.
+- `engine/` runs one thread per session with a single-threaded tokio runtime. It is the only
+  module that reads the clock or waits.
 - `system/` is the only module that uses the random number generator, files and environment.
 - `system/crypto` is the only module that uses crypto libraries.
 
-`tvpipe/` contains the code not yet migrated. It is removed when the migration is complete.
+
+### Session
+
+These tasks run concurrently on the session thread. The first one to finish ends the session or
+starts a reconnect, and the others are cancelled.
+
+| Task | Waits for |
+|---|---|
+| Send | Frames and sound from the application, keyframe requests, bitrate measurement (100 ms) |
+| Write video | Queued packets, heartbeat (1 s) |
+| Watch video connection | The receiver closing it |
+| Feedback | Timer (2 s). Its response updates the receiver's clock |
+| Retransmit | Requests for lost audio packets |
+
+Event, timing and report connections are served in the background until the session ends.
 
 ### Connecting
 

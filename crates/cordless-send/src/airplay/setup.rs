@@ -227,7 +227,7 @@ pub(crate) fn video_port(response: &Plist) -> Option<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tvpipe::util::vectors;
+    use crate::testing::vectors;
 
     fn sorted(p: &Plist) -> Plist {
         match p {

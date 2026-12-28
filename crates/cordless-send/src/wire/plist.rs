@@ -459,7 +459,7 @@ fn write(v: &Plist) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tvpipe::util::vectors;
+    use crate::testing::vectors;
 
     fn sample() -> Plist {
         Plist::dict()
