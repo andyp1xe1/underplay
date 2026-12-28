@@ -133,7 +133,6 @@ impl Session {
     /// Sets a function that receives encoder requests as they are made, or removes it.
     ///
     /// It is called on any thread and must not block or call this session.
-    /// `cordless-encode` sets one.
     pub fn on_request(&self, handler: Option<Box<dyn Fn(Request) + Send>>) {
         self.front.requests.set_handler(handler);
     }

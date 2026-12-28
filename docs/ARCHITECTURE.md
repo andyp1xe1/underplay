@@ -12,7 +12,7 @@
 | Crate | Input | Depends on | Status |
 |---|---|---|---|
 | `cordless-send` | H.264, 44.1 kHz stereo PCM | `storage` | Linux, Windows |
-| `cordless-encode` | BGRA or RGBA frames | `send` | Linux |
+| `cordless-encode` | BGRA or RGBA frames | | Linux |
 | `cordless-sound` | PCM | | Linux, Windows |
 | `cordless-storage` | Bytes | | Linux, Windows |
 | `cordless-capture` | Screen, window, virtual display, audio | `encode`, `send` | Planned |

@@ -62,6 +62,8 @@ impl Prompts for Person {
 }
 
 struct World {
+    volume: Option<f64>,
+    reconnect_for: Duration,
     network: Memory,
     fake: FakeReceiver,
     target: Target,
@@ -85,6 +87,8 @@ impl World {
         let network = Memory::default();
         let fake = FakeReceiver::start(Rc::new(network.clone()), behaviour);
         World {
+            volume: None,
+            reconnect_for: Duration::from_secs(60),
             target: Target {
                 addr: fake.addr,
                 advertised: None,
@@ -122,12 +126,14 @@ impl World {
             self.target.clone(),
             "Test".into(),
             true,
+            self.volume,
             self.storage.clone(),
             Box::new(Seeded(1)),
         )?;
         let engine = Engine {
             connector,
             bitrate_kbps: 6000,
+            reconnect_for: self.reconnect_for,
             inbox,
             front: front.clone(),
         };
@@ -381,6 +387,35 @@ fn gives_up_reconnecting_after_a_minute() {
 }
 
 #[test]
+fn ends_without_reconnecting_if_disabled() {
+    simulate(async {
+        let mut world = World::new(|_| {});
+        world.reconnect_for = Duration::ZERO;
+        let caster = world.connect().await.unwrap();
+        caster.stream(0..3).await;
+        assert_eq!(caster.event().await, Some(Event::Live));
+        world.fake.vanish();
+        let last = caster.event().await;
+        assert!(
+            matches!(last, Some(Event::Stopped(StopReason::Lost(_)))),
+            "{last:?}"
+        );
+    });
+}
+
+#[test]
+fn sets_the_volume_if_requested() {
+    simulate(async {
+        for (volume, sent) in [(None, 0), (Some(-12.5), 1)] {
+            let mut world = World::new(|_| {});
+            world.volume = volume;
+            world.connect().await.unwrap().stream(0..3).await;
+            assert_eq!(world.count("SET_PARAMETER"), sent);
+        }
+    });
+}
+
+#[test]
 fn a_receiver_that_stops_answering_is_lost() {
     simulate(async {
         let world = World::new(|b| b.hang_feedback = true);
@@ -505,7 +540,7 @@ fn waits_for_a_busy_receiver_after_a_failed_ptp_setup() {
         assert_eq!(world.timing(), ["PTP", "NTP"]);
         let error = busy(60).connect().await.err().unwrap();
         assert_eq!(error.kind(), ErrorKind::Unreachable);
-        assert!(error.to_string().contains("try again"), "{error}");
+        assert!(error.to_string().contains("new connection"), "{error}");
     });
 }
 
@@ -541,7 +576,7 @@ fn refused_sessions() {
     simulate(async {
         for (status, kind) in [
             (403, ErrorKind::NotAllowed),
-            (401, ErrorKind::Unsupported),
+            (401, ErrorKind::PasswordUnsupported),
             (500, ErrorKind::Other),
         ] {
             let world = World::new(|b| b.refuse_session_setup = Some(status));
@@ -726,12 +761,15 @@ fn transient_pairing_variants() {
 fn checks_access_before_connecting() {
     simulate(async {
         let mut world = World::new(|_| {});
-        let restrict: [fn(&mut Advertisement); 2] =
-            [|a| a.home_only = true, |a| a.owner_only = true];
-        for change in restrict {
+        type Change = fn(&mut Advertisement);
+        let restrict: [(Change, ErrorKind); 2] = [
+            (|a| a.home_only = true, ErrorKind::HomeMembersOnly),
+            (|a| a.owner_only = true, ErrorKind::OwnerOnly),
+        ];
+        for (change, kind) in restrict {
             world.advertise(change);
             let error = world.connect().await.err().unwrap();
-            assert_eq!(error.kind(), ErrorKind::NotAllowed);
+            assert_eq!(error.kind(), kind);
         }
         assert!(world.fake.rec().requests.is_empty());
         world.target.addr.set_port(9);

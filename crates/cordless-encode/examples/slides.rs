@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cordless_encode::{start, Format, Frame, Options};
-use cordless_send::{connect, find, Code, Event, Prompts, Receiver};
+use cordless_send::{connect, find, Code, Event, Prompts, Receiver, Request};
 
 struct Terminal;
 
@@ -41,7 +41,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(_) => find(&name, Duration::from_secs(10))?,
     };
     let session = Arc::new(connect(&receiver, Default::default(), &mut Terminal)?);
-    let encoder = start(&session, Options::default())?;
+    let format = session.video_format();
+    let options = Options {
+        width: format.width.min(1920),
+        height: format.height.min(1080),
+        fps: format.max_fps.min(30),
+        bitrate_kbps: format.bitrate_kbps,
+        keyframe_every: format.keyframe_every,
+    };
+    let output = session.clone();
+    let encoder = start(options, move |h264, time| {
+        let _ = output.send_h264(h264, time);
+    })?;
+    let control = encoder.control();
+    session.on_request(Some(Box::new(move |request| match request {
+        Request::Keyframe => control.request_keyframe(),
+        Request::Bitrate { kbps } => control.set_bitrate(kbps),
+        _ => {}
+    })));
     println!("Encoding with {}", encoder.name());
 
     let mut picture = vec![0u8; W * H * 4];

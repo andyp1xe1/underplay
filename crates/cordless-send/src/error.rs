@@ -16,8 +16,14 @@ pub enum ErrorKind {
     WrongCode,
     /// [`Prompts::enter_code`](crate::Prompts::enter_code) returned `None`.
     Cancelled,
-    /// Blocked by the receiver's access settings.
+    /// Refused by the receiver's access settings.
     NotAllowed,
+    /// The receiver accepts only members of its Apple Home.
+    HomeMembersOnly,
+    /// The Mac accepts only its own user.
+    OwnerOnly,
+    /// The receiver requires a password for every session, which is not supported.
+    PasswordUnsupported,
     /// Feature missing on either side.
     Unsupported,
     /// Invalid argument.

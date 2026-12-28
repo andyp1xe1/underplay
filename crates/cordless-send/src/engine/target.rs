@@ -34,20 +34,12 @@ impl Target {
     }
 
     pub(crate) fn check_access(&self) -> Result<()> {
-        let label = self.label();
-        let message = match &self.advertised {
-            Some(a) if a.home_only => format!(
-                "{label} accepts only members of its Apple Home; in the Home app, under Home \
-                 Settings > Speakers & TV, set Allow Speaker & TV Access to \"Anyone On the \
-                 Same Network\""
-            ),
-            Some(a) if a.owner_only => format!(
-                "{label} accepts only its own user; on that Mac, under System Settings > \
-                 General > AirDrop & Handoff, set Allow AirPlay for to \"Anyone on the same \
-                 network\""
-            ),
+        let (kind, who) = match &self.advertised {
+            Some(a) if a.home_only => (ErrorKind::HomeMembersOnly, "members of its Apple Home"),
+            Some(a) if a.owner_only => (ErrorKind::OwnerOnly, "its own user"),
             _ => return Ok(()),
         };
-        Err(Error::new(ErrorKind::NotAllowed, message))
+        let message = format!("{} accepts only {who}", self.label());
+        Err(Error::new(kind, message))
     }
 }

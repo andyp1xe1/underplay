@@ -1,4 +1,5 @@
 use std::sync::{mpsc, Arc};
+use std::time::Duration;
 
 use cordless_storage::{Directory, Memory, Storage};
 
@@ -23,8 +24,13 @@ pub struct Options {
     pub storage: Arc<dyn Storage>,
     /// Enables [`Session::send_sound`].
     pub sound: bool,
+    /// Receiver volume at the start, from -30 to 0 dB. `None` changes it only if the
+    /// receiver does not report a usable one.
+    pub volume_db: Option<f64>,
     /// Initial and maximum video bitrate.
     pub bitrate_kbps: u32,
+    /// Time to keep reconnecting after a lost connection. Zero ends the session.
+    pub reconnect_for: Duration,
 }
 
 impl Default for Options {
@@ -36,7 +42,9 @@ impl Default for Options {
                 None => Arc::new(Memory::default()),
             },
             sound: true,
+            volume_db: None,
             bitrate_kbps: 6000,
+            reconnect_for: Duration::from_secs(60),
         }
     }
 }
@@ -70,6 +78,7 @@ pub fn connect(
         receiver.target.clone(),
         options.name,
         options.sound,
+        options.volume_db.map(|v| v.clamp(-30.0, 0.0)),
         options.storage,
         Box::new(SystemRandom),
     )?;
@@ -77,6 +86,7 @@ pub fn connect(
     let engine = Engine {
         connector,
         bitrate_kbps: options.bitrate_kbps,
+        reconnect_for: options.reconnect_for,
         inbox,
         front: Arc::default(),
     };

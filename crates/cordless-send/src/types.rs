@@ -21,7 +21,7 @@ pub struct VideoFormat {
 pub enum Event {
     /// The first frame was sent. Emitted again after a reconnect.
     Live,
-    /// Connection lost. Reconnects for up to 60 s; keep sending.
+    /// Connection lost, reconnecting. Keep sending.
     Reconnecting,
     /// The session ended. No more events follow.
     Stopped(StopReason),
@@ -48,7 +48,7 @@ pub enum StopReason {
     Requested,
     /// The receiver closed the session.
     EndedByReceiver,
-    /// Reconnecting failed. Contains the last error.
+    /// Connection lost. Contains the last error.
     Lost(String),
 }
 

@@ -1,4 +1,4 @@
-//! Hardware H.264 encoding for [`cordless_send`].
+//! Hardware H.264 encoding.
 //!
 //! | Platform | Backend |
 //! |---|---|
@@ -7,14 +7,15 @@
 //! Other platforms return [`Error::NoEncoder`]. There is no software fallback.
 //!
 //! ```no_run
-//! # use std::{sync::Arc, time::{Duration, Instant}};
-//! # use cordless_encode::{Format, Frame, Options};
-//! # fn run(session: Arc<cordless_send::Session>) -> cordless_encode::Result<()> {
-//! let encoder = cordless_encode::start(&session, Options::default())?;
-//! let start = Instant::now();
+//! # use std::time::Duration;
+//! use cordless_encode::{start, Format, Frame, Options};
+//!
+//! let encoder = start(Options::default(), |h264, time| {
+//!     println!("{} bytes at {time:?}", h264.len());
+//! })?;
 //! # let pixels = vec![0u8; 1280 * 720 * 4];
-//! encoder.push(&Frame::new(&pixels, 1280, 720, Format::Bgra), start.elapsed())?;
-//! # Ok(()) }
+//! encoder.push(&Frame::new(&pixels, 1280, 720, Format::Bgra), Duration::ZERO)?;
+//! # Ok::<(), cordless_encode::Error>(())
 //! ```
 
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
@@ -33,7 +34,7 @@ mod platform;
 mod platform;
 mod schedule;
 
-pub use encoder::{start, Encoder, Options};
+pub use encoder::{start, Control, Encoder, Options};
 pub use frame::{Format, Frame};
 
 /// Error returned by this crate.

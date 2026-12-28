@@ -34,7 +34,7 @@ impl std::fmt::Display for Error {
         let reason = match *self {
             Error::Untrusted(reason) | Error::Invalid(reason) => reason,
             Error::Rejected(AUTHENTICATION) => "receiver rejected the code or pairing",
-            Error::Rejected(BACK_OFF | MAX_TRIES) => "too many pairing attempts, try again later",
+            Error::Rejected(BACK_OFF | MAX_TRIES) => "too many pairing attempts",
             Error::Rejected(MAX_PEERS) => "receiver cannot store more pairings",
             Error::Rejected(UNAVAILABLE) => "receiver does not accept pairing now",
             Error::Rejected(BUSY) => "receiver is busy with another pairing",

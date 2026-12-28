@@ -40,7 +40,6 @@ const DEFAULT_FPS: u32 = 60;
 const MAX_FPS: u32 = 60;
 const KEYFRAME_EVERY: Duration = Duration::from_millis(500);
 
-const RECONNECT_FOR: Duration = Duration::from_secs(60);
 const RECONNECT_EVERY: Duration = Duration::from_secs(2);
 
 #[allow(clippy::disallowed_methods)]
@@ -65,6 +64,7 @@ pub(crate) fn block_on<T: Send, F: Future<Output = T>>(
 pub(crate) struct Engine {
     pub(crate) connector: Connector,
     pub(crate) bitrate_kbps: u32,
+    pub(crate) reconnect_for: Duration,
     pub(crate) inbox: tokio::sync::mpsc::Receiver<Item>,
     pub(crate) front: Arc<Front>,
 }
@@ -100,16 +100,21 @@ impl Engine {
                 () = front.stop.notified() => Ok(StopReason::Requested),
                 r = live.serve(&mut self.inbox, &front, &mut bitrate) => r,
             };
-            let lost = result.as_ref().err().map(Error::to_string);
-            if let Some(e) = &lost {
-                warn!("connection lost: {e}");
-                front.events.put(Event::Reconnecting);
-            } else {
-                front.end();
+            let ended = match result {
+                Ok(reason) => Some(reason),
+                Err(e) => {
+                    warn!("connection lost: {e}");
+                    let give_up = self.reconnect_for.is_zero();
+                    give_up.then(|| StopReason::Lost(e.to_string()))
+                }
+            };
+            match &ended {
+                Some(_) => front.end(),
+                None => front.events.put(Event::Reconnecting),
             }
             live.teardown().await;
             drop(live);
-            if let Ok(reason) = result {
+            if let Some(reason) = ended {
                 break reason;
             }
             let reconnected = tokio::select! {
@@ -131,7 +136,7 @@ impl Engine {
         &mut self,
         network: &Rc<dyn Network>,
     ) -> std::result::Result<Live, StopReason> {
-        let give_up = now() + RECONNECT_FOR;
+        let give_up = now() + self.reconnect_for;
         loop {
             let error = match self.connector.connect(network, None).await {
                 Ok(live) => return Ok(live),

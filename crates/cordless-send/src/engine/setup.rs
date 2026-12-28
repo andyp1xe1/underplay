@@ -59,9 +59,6 @@ const PORT_ATTEMPTS: usize = 16;
 const TIMING_REQUESTS: u16 = 3;
 const TIMING_REQUEST_GAP: Duration = Duration::from_millis(100);
 
-const HOME_ACCESS: &str = "in the Home app, under Home Settings > Speakers & TV, set Allow \
-    Speaker & TV Access to \"Anyone On the Same Network\"";
-
 #[derive(Debug)]
 pub(crate) enum SetupError {
     Ptp {
@@ -134,6 +131,7 @@ pub(crate) struct Streams {
 pub(crate) struct Offer<'a> {
     pub(crate) name: &'a str,
     pub(crate) sound: bool,
+    pub(crate) volume: Option<f64>,
     pub(crate) ptp: bool,
     pub(crate) ptp_failed: &'a dyn Fn(&ReceiverVersion) -> bool,
 }
@@ -158,6 +156,7 @@ pub(crate) struct Live {
     media_data_seed: Option<u64>,
     audio_ports: Option<AudioPorts>,
     sound: bool,
+    volume: Option<f64>,
     recording: bool,
     has_events: bool,
     background: JoinSet<()>,
@@ -242,6 +241,7 @@ impl Live {
             },
             audio_ports: None,
             sound: offer.sound,
+            volume: offer.volume,
             recording: false,
             has_events: false,
             background: JoinSet::new(),
@@ -451,23 +451,15 @@ impl Live {
     }
 
     fn refusal(&self, status: u16) -> Option<Error> {
-        let name = self.name();
-        match status {
-            401 => Some(Error::new(
-                ErrorKind::Unsupported,
-                format!(
-                    "{name} requires its password for every session, which is not supported; \
-                     turn off Require Password in its AirPlay settings"
-                ),
-            )),
-            403 => Some(Error::new(
-                ErrorKind::NotAllowed,
-                format!(
-                    "{name} refused the session; if it belongs to an Apple Home, {HOME_ACCESS}"
-                ),
-            )),
-            _ => None,
-        }
+        let (kind, why) = match status {
+            401 => (
+                ErrorKind::PasswordUnsupported,
+                "requires its password for every session",
+            ),
+            403 => (ErrorKind::NotAllowed, "does not allow this session"),
+            _ => return None,
+        };
+        Some(Error::new(kind, format!("{} {why}", self.name())))
     }
 
     async fn set_up_audio(&mut self, layout: AudioLayout, session: Plist) -> Result<Response> {
@@ -601,7 +593,8 @@ impl Live {
         let uri = self.uri(self.audio_id);
         let parameter = |method, body: Vec<u8>| request(method, &uri).body(PARAMETERS, body);
         let mut volume = self.info.volume;
-        if self.sound && quirks::should_query_volume(&self.info, self.version) {
+        let automatic = self.sound && self.volume.is_none();
+        if automatic && quirks::should_query_volume(&self.info, self.version) {
             let query = parameter("GET_PARAMETER", b"volume\r\n".to_vec());
             let response = self.control.send(query, SHORT_TIMEOUT).await?;
             if response.is_success() {
@@ -612,8 +605,11 @@ impl Live {
             check(self.record().await?, "recording")?;
             self.recording = true;
         }
-        let volume = quirks::initial_volume(&self.info, volume).filter(|_| self.sound);
-        if let Some(volume) = volume {
+        let volume = match self.volume {
+            Some(volume) => Some(volume),
+            None => quirks::initial_volume(&self.info, volume),
+        };
+        if let Some(volume) = volume.filter(|_| self.sound) {
             let set: Request = parameter("SET_PARAMETER", quirks::volume_body(volume));
             let response = self.control.send(set, REQUEST_TIMEOUT).await?;
             debug!("volume {volume}: {}", response.status);

@@ -76,6 +76,7 @@ pub(crate) struct Connector {
     target: Target,
     name: String,
     sound: bool,
+    volume: Option<f64>,
     pairings: Pairings,
     identity: Identity,
     storage: Arc<dyn Storage>,
@@ -93,6 +94,7 @@ impl Connector {
         target: Target,
         name: String,
         sound: bool,
+        volume: Option<f64>,
         storage: Arc<dyn Storage>,
         mut random: Box<dyn Random + Send>,
     ) -> Result<Connector> {
@@ -104,6 +106,7 @@ impl Connector {
             target,
             name,
             sound,
+            volume,
             identity: pairings.identity(&mut *random)?,
             pairings,
             storage,
@@ -129,6 +132,7 @@ impl Connector {
             let offer = Offer {
                 name: &self.name,
                 sound: self.sound,
+                volume: self.volume,
                 ptp,
                 ptp_failed: &|receiver| self.pairings.lacks_ptp(receiver),
             };
@@ -175,7 +179,7 @@ impl Connector {
                 Err(_) => debug!("reconnecting: no answer"),
             }
         }
-        let message = format!("{name} does not accept a new connection; try again in a minute");
+        let message = format!("{name} does not accept a new connection");
         Err(Error::new(ErrorKind::Unreachable, message))
     }
 

@@ -1,28 +1,34 @@
-use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-
-use cordless_send::{Request, Session};
 
 use crate::frame::{Frame, Picture};
 use crate::schedule::{RateLimit, Schedule};
 use crate::{platform, Error, Result};
 
-/// Encoder options.
-#[derive(Debug, Clone)]
+/// Encoder settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Options {
+    /// Output width. Rounded down to an even number.
+    pub width: u32,
+    /// Output height. Rounded down to an even number.
+    pub height: u32,
     /// Frames above this rate are dropped.
-    pub max_fps: u32,
-    /// Maximum output size. The receiver's limit also applies.
-    pub max_size: (u32, u32),
+    pub fps: u32,
+    /// Initial bitrate.
+    pub bitrate_kbps: u32,
+    /// Maximum keyframe interval.
+    pub keyframe_every: Duration,
 }
 
 impl Default for Options {
     fn default() -> Options {
         Options {
-            max_fps: 30,
-            max_size: (1920, 1080),
+            width: 1920,
+            height: 1080,
+            fps: 30,
+            bitrate_kbps: 6000,
+            keyframe_every: Duration::from_millis(500),
         }
     }
 }
@@ -46,25 +52,6 @@ pub(crate) trait Backend: Send {
 
 pub(crate) type Open = fn(&Settings, Output) -> Result<Box<dyn Backend>>;
 
-pub(crate) type Handler = Box<dyn Fn(Request) + Send>;
-
-pub(crate) trait Target: Send + Sync + 'static {
-    fn send(&self, h264: &[u8], time: Duration);
-    fn on_request(&self, handler: Option<Handler>);
-}
-
-impl Target for Session {
-    fn send(&self, h264: &[u8], time: Duration) {
-        if let Err(e) = self.send_h264(h264, time) {
-            debug!("not sent: {e}");
-        }
-    }
-
-    fn on_request(&self, handler: Option<Handler>) {
-        Session::on_request(self, handler);
-    }
-}
-
 #[derive(Default)]
 struct Shared {
     next: Mutex<Slot>,
@@ -74,14 +61,15 @@ struct Shared {
 #[derive(Default)]
 struct Slot {
     picture: Option<(Picture, Duration)>,
-    requests: VecDeque<Request>,
+    keyframe: bool,
+    bitrate: Option<u32>,
     stop: bool,
     failed: Option<Error>,
 }
 
 impl Slot {
     fn is_empty(&self) -> bool {
-        self.picture.is_none() && self.requests.is_empty() && !self.stop
+        self.picture.is_none() && !self.keyframe && self.bitrate.is_none() && !self.stop
     }
 }
 
@@ -92,46 +80,40 @@ impl Shared {
     }
 }
 
-/// Running encoder. Dropping it stops encoding and leaves the session open.
+/// Running encoder. Dropping it stops encoding.
 pub struct Encoder {
     shared: Arc<Shared>,
-    target: Arc<dyn Target>,
     worker: Option<JoinHandle<()>>,
     name: String,
     rate: Mutex<RateLimit>,
     screen: (u32, u32),
 }
 
-/// Starts a hardware encoder for `session`.
+/// Starts the first hardware encoder that works.
 ///
-/// Test-encodes with each available encoder and uses the first that works.
-/// Sets [`Session::on_request`] until the encoder is dropped.
-pub fn start(session: &Arc<Session>, options: Options) -> Result<Encoder> {
-    let format = session.video_format();
-    let fps = options.max_fps.clamp(1, format.max_fps.max(1));
+/// `output` receives each encoded frame in Annex B format with its capture time. It is called
+/// on other threads.
+pub fn start(
+    options: Options,
+    output: impl Fn(&[u8], Duration) + Send + Sync + 'static,
+) -> Result<Encoder> {
+    let fps = options.fps.max(1);
     let settings = Settings {
-        width: format.width.min(options.max_size.0).max(64) & !1,
-        height: format.height.min(options.max_size.1).max(64) & !1,
+        width: options.width.max(64) & !1,
+        height: options.height.max(64) & !1,
         fps,
-        bitrate_kbps: format.bitrate_kbps,
-        keyframe_every: ((fps as f64 * format.keyframe_every.as_secs_f64()) as u32).max(1),
+        bitrate_kbps: options.bitrate_kbps,
+        keyframe_every: ((fps as f64 * options.keyframe_every.as_secs_f64()) as u32).max(1),
     };
-    start_with(session.clone(), settings, platform::open)
+    start_with(settings, Arc::new(output), platform::open)
 }
 
 #[allow(clippy::disallowed_methods)]
-fn start_with(target: Arc<dyn Target>, settings: Settings, open: Open) -> Result<Encoder> {
-    let output: Output = {
-        let target = target.clone();
-        Arc::new(move |h264, time| target.send(h264, time))
-    };
+fn start_with(settings: Settings, output: Output, open: Open) -> Result<Encoder> {
     let backend = open(&settings, output.clone())?;
     let name = backend.name().to_owned();
-    info!(
-        "encoding {}x{} with {name}",
-        settings.width, settings.height
-    );
     let screen = (settings.width, settings.height);
+    info!("encoding {}x{} with {name}", screen.0, screen.1);
     let rate = Mutex::new(RateLimit::new(settings.fps));
     let shared = Arc::new(Shared::default());
     let worker = Worker {
@@ -146,13 +128,8 @@ fn start_with(target: Arc<dyn Target>, settings: Settings, open: Open) -> Result
         .name("cordless-encode".into())
         .spawn(move || worker.run())
         .map_err(|e| Error::Failed(format!("cannot start a thread: {e}")))?;
-    let requests = shared.clone();
-    target.on_request(Some(Box::new(move |request| {
-        requests.change(|slot| slot.requests.push_back(request));
-    })));
     Ok(Encoder {
         shared,
-        target,
         worker: Some(worker),
         name,
         rate,
@@ -161,12 +138,10 @@ fn start_with(target: Arc<dyn Target>, settings: Settings, open: Open) -> Result
 }
 
 impl Encoder {
-    /// Submits a frame captured at `time`, on the same clock as
-    /// [`Session::send_sound`]. Copies the frame and does not wait for encoding.
+    /// Copies a frame captured at `time` and encodes it in the background.
     ///
-    /// - The frame is scaled to the output size and letterboxed if needed.
-    /// - Only the latest frame is kept if the encoder is busy.
-    /// - The last frame is repeated every 200 ms if no new one arrives.
+    /// Scales it to the output size, with black borders if needed. Skips frames if the
+    /// encoder is busy and repeats the last one every 200 ms if no new one arrives.
     pub fn push(&self, frame: &Frame<'_>, time: Duration) -> Result<()> {
         if let Some(e) = &lock(&self.shared.next).failed {
             return Err(e.clone());
@@ -180,15 +155,35 @@ impl Encoder {
         Ok(())
     }
 
+    /// Returns a handle that can be moved to other threads.
+    pub fn control(&self) -> Control {
+        Control(self.shared.clone())
+    }
+
     /// Name of the encoder in use, e.g. `vah264enc`.
     pub fn name(&self) -> &str {
         &self.name
     }
 }
 
+/// Changes a running [`Encoder`].
+#[derive(Clone)]
+pub struct Control(Arc<Shared>);
+
+impl Control {
+    /// Makes the next frame a keyframe. Repeats the last frame if there is no new one.
+    pub fn request_keyframe(&self) {
+        self.0.change(|slot| slot.keyframe = true);
+    }
+
+    /// Changes the bitrate.
+    pub fn set_bitrate(&self, kbps: u32) {
+        self.0.change(|slot| slot.bitrate = Some(kbps));
+    }
+}
+
 impl Drop for Encoder {
     fn drop(&mut self) {
-        self.target.on_request(None);
         self.shared.change(|slot| slot.stop = true);
         if let Some(w) = self.worker.take() {
             let _ = w.join();
@@ -200,7 +195,12 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-type Work = (Option<(Picture, Duration)>, VecDeque<Request>);
+#[derive(Default)]
+struct Work {
+    picture: Option<(Picture, Duration)>,
+    keyframe: bool,
+    bitrate: Option<u32>,
+}
 
 struct Worker {
     shared: Arc<Shared>,
@@ -214,8 +214,8 @@ struct Worker {
 impl Worker {
     #[allow(clippy::disallowed_methods)]
     fn run(mut self) {
-        while let Some((new, requests)) = self.wait(Instant::now()) {
-            if let Err(e) = self.step(new, requests, Instant::now()) {
+        while let Some(work) = self.wait(Instant::now()) {
+            if let Err(e) = self.step(work, Instant::now()) {
                 error!("{e}");
                 lock(&self.shared.next).failed = Some(e);
                 return;
@@ -238,27 +238,23 @@ impl Worker {
                     .0
             }
         };
-        let work = (slot.picture.take(), std::mem::take(&mut slot.requests));
+        let work = Work {
+            picture: slot.picture.take(),
+            keyframe: std::mem::take(&mut slot.keyframe),
+            bitrate: slot.bitrate.take(),
+        };
         (!slot.stop).then_some(work)
     }
 
-    fn step(
-        &mut self,
-        new: Option<(Picture, Duration)>,
-        requests: VecDeque<Request>,
-        now: Instant,
-    ) -> Result<()> {
-        for request in requests {
-            match request {
-                Request::Keyframe => self.schedule.request_keyframe(),
-                Request::Bitrate { kbps } => {
-                    self.settings.bitrate_kbps = kbps;
-                    self.backend.set_bitrate(kbps);
-                }
-                _ => {}
-            }
+    fn step(&mut self, work: Work, now: Instant) -> Result<()> {
+        if work.keyframe {
+            self.schedule.request_keyframe();
         }
-        let Some(due) = self.schedule.next(new, now) else {
+        if let Some(kbps) = work.bitrate {
+            self.settings.bitrate_kbps = kbps;
+            self.backend.set_bitrate(kbps);
+        }
+        let Some(due) = self.schedule.next(work.picture, now) else {
             return Ok(());
         };
         match self.backend.encode(due.picture, due.time, due.keyframe) {
@@ -279,32 +275,31 @@ mod tests {
     use crate::Format;
 
     #[derive(Default)]
-    struct FakeTarget {
-        sent: Mutex<Vec<(Vec<u8>, Duration)>>,
+    struct Sent {
+        frames: Mutex<Vec<(Vec<u8>, Duration)>>,
         arrived: Condvar,
-        handler: Mutex<Option<Handler>>,
     }
 
-    impl Target for FakeTarget {
-        fn send(&self, h264: &[u8], time: Duration) {
-            lock(&self.sent).push((h264.to_vec(), time));
-            self.arrived.notify_all();
+    impl Sent {
+        fn output(self: &Arc<Self>) -> Output {
+            let sent = self.clone();
+            Arc::new(move |h264, time| {
+                lock(&sent.frames).push((h264.to_vec(), time));
+                sent.arrived.notify_all();
+            })
         }
 
-        fn on_request(&self, handler: Option<Handler>) {
-            *lock(&self.handler) = handler;
-        }
-    }
-
-    impl FakeTarget {
         fn wait_for(&self, frames: usize) -> Vec<(Vec<u8>, Duration)> {
-            let sent = lock(&self.sent);
             let limit = Duration::from_secs(5);
             let sent = self
                 .arrived
-                .wait_timeout_while(sent, limit, |s| s.len() < frames)
+                .wait_timeout_while(lock(&self.frames), limit, |s| s.len() < frames)
                 .unwrap();
             sent.0.clone()
+        }
+
+        fn data(&self) -> Vec<Vec<u8>> {
+            lock(&self.frames).iter().map(|s| s.0.clone()).collect()
         }
     }
 
@@ -343,12 +338,9 @@ mod tests {
         }
     }
 
-    fn worker() -> (Arc<FakeTarget>, Worker) {
-        let target = Arc::new(FakeTarget::default());
-        let output: Output = {
-            let target = target.clone();
-            Arc::new(move |h264, time| target.send(h264, time))
-        };
+    fn worker() -> (Arc<Sent>, Worker) {
+        let sent = Arc::new(Sent::default());
+        let output = sent.output();
         let worker = Worker {
             shared: Arc::default(),
             settings: settings(),
@@ -357,7 +349,7 @@ mod tests {
             output,
             schedule: Schedule::new(),
         };
-        (target, worker)
+        (sent, worker)
     }
 
     fn picture(shade: u8, ms: u64) -> Option<(Picture, Duration)> {
@@ -366,64 +358,59 @@ mod tests {
         Some((picture.unwrap(), Duration::from_millis(ms)))
     }
 
-    fn sent(target: &FakeTarget) -> Vec<Vec<u8>> {
-        lock(&target.sent).iter().map(|s| s.0.clone()).collect()
-    }
-
-    fn step(w: &mut Worker, new: Option<(Picture, Duration)>, requests: &[Request]) -> Result<()> {
-        w.step(new, requests.iter().copied().collect(), w.start())
-    }
-
-    impl Worker {
-        fn start(&self) -> Instant {
-            let deadline = self.schedule.deadline();
-            deadline.map_or_else(Instant::now, |d| d - Duration::from_millis(200))
+    fn new(shade: u8, ms: u64) -> Work {
+        Work {
+            picture: picture(shade, ms),
+            ..Work::default()
         }
     }
 
     #[test]
-    fn applies_requests_without_new_frames() {
-        let (target, mut w) = worker();
-        step(&mut w, picture(1, 0), &[]).unwrap();
-        step(&mut w, None, &[]).unwrap();
-        let requests = [Request::Bitrate { kbps: 3000 }, Request::Keyframe];
-        step(&mut w, None, &requests).unwrap();
-        assert_eq!(sent(&target), [[1, 1, 60], [1, 1, 30]]);
+    fn applies_changes_without_new_frames() {
+        let (sent, mut w) = worker();
+        let now = Instant::now();
+        w.step(new(1, 0), now).unwrap();
+        w.step(Work::default(), now).unwrap();
+        let changes = Work {
+            keyframe: true,
+            bitrate: Some(3000),
+            ..Work::default()
+        };
+        w.step(changes, now).unwrap();
+        assert_eq!(sent.data(), [[1, 1, 60], [1, 1, 30]]);
     }
 
     #[test]
     fn restarts_with_a_keyframe_after_a_failure() {
-        let (target, mut w) = worker();
+        let (sent, mut w) = worker();
         for shade in [1, 66, 2, 3] {
-            step(&mut w, picture(shade, 0), &[]).unwrap();
+            w.step(new(shade, 0), Instant::now()).unwrap();
         }
-        assert_eq!(sent(&target), [[1, 1, 60], [1, 2, 60], [0, 3, 60]]);
+        assert_eq!(sent.data(), [[1, 1, 60], [1, 2, 60], [0, 3, 60]]);
     }
 
     #[test]
     fn stops_when_the_encoder_cannot_restart() {
         let (_, mut w) = worker();
         w.open = |_, _| Err(Error::NoEncoder("gone".into()));
-        let result = step(&mut w, picture(66, 0), &[]);
+        let result = w.step(new(66, 0), Instant::now());
         assert_eq!(result, Err(Error::NoEncoder("gone".into())));
     }
 
     #[test]
-    fn its_thread_wakes_for_frames_requests_and_repeats() {
-        let target = Arc::new(FakeTarget::default());
-        let e = start_with(target.clone(), settings(), fake).unwrap();
+    fn its_thread_wakes_for_frames_changes_and_repeats() {
+        let sent = Arc::new(Sent::default());
+        let e = start_with(settings(), sent.output(), fake).unwrap();
         assert_eq!(e.name(), "fake");
         let data = [1; 16 * 16 * 4];
         let time = Duration::from_millis(7);
         e.push(&Frame::new(&data, 16, 16, Format::Bgra), time)
             .unwrap();
-        assert_eq!(target.wait_for(1), [(vec![1, 1, 60], time)]);
-        lock(&target.handler).as_ref().unwrap()(Request::Keyframe);
-        assert_eq!(target.wait_for(2)[1].0, [1, 1, 60]);
-        let repeated = &target.wait_for(3)[2];
+        assert_eq!(sent.wait_for(1), [(vec![1, 1, 60], time)]);
+        e.control().request_keyframe();
+        assert_eq!(sent.wait_for(2)[1].0, [1, 1, 60]);
+        let repeated = &sent.wait_for(3)[2];
         assert_eq!(repeated.0, [0, 1, 60]);
         assert!(repeated.1 >= Duration::from_millis(200));
-        drop(e);
-        assert!(lock(&target.handler).is_none());
     }
 }
