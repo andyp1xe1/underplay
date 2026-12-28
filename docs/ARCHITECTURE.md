@@ -159,13 +159,19 @@ Creating is preferred. Capturing is for systems where it is not possible.
 
 | Function | Linux | Windows |
 |---|---|---|
-| `create_screen` | Desktop portal, virtual source. The compositor draws the screen and delivers its frames | Virtual Display Driver. The driver does not deliver frames, so the new screen is captured |
-| `create_speaker` | PipeWire sink. No driver, removed when the process ends | Requires an audio driver |
+| `create_screen` | Desktop portal, virtual source. The compositor draws the screen and delivers its frames | SudoVDA. The driver discards the frames, so the new screen is captured |
+| `create_speaker` | PipeWire sink. No driver | Synchronous Audio Router. The driver delivers the sound in shared memory |
 | `capture_screen`, `capture_window` | Desktop portal, PipeWire | Windows.Graphics.Capture |
 | `capture_sound` | PipeWire | WASAPI loopback |
 
 - All functions return the same types, so an application can use whichever works.
 - Pictures and sound work without each other.
+- A created speaker disappears when the process ends or crashes, and the system selects the previous
+  one. SudoVDA removes a screen 3 s after the last request from any process, so a screen can remain
+  after a crash while Apollo runs. It must be removed at the next start.
+- Windows mirrors the desktop to a new screen until it is told to extend it.
+- Both Windows drivers need an administrator to install them. The audio driver is signed by
+  Microsoft and requires Windows 10 version 2004. SudoVDA has its own certificate.
 - The portal shows a dialog for screens and windows. A `CancellationToken` closes it.
 - Windows reduces the capture rate to 3-4 fps while the display is asleep, so capturing must keep
   it awake.
