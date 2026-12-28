@@ -25,7 +25,7 @@ use tokio::task::LocalSet;
 use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 
-use connect::{Connector, Prompt, Step};
+use connect::{Connector, Progress, Prompt};
 use front::Front;
 use media::Inbox;
 use network::{Network, SystemNetwork};
@@ -94,7 +94,7 @@ pub(crate) struct Engine {
 
 impl Engine {
     #[allow(clippy::disallowed_methods)]
-    pub(crate) fn start(self, steps: mpsc::Sender<Step>) -> Result<JoinHandle<()>> {
+    pub(crate) fn start(self, steps: mpsc::Sender<Progress>) -> Result<JoinHandle<()>> {
         let runtime = runtime()?;
         let thread = std::thread::Builder::new().name("cordless-send".into());
         Ok(thread.spawn(move || {
@@ -103,18 +103,18 @@ impl Engine {
         })?)
     }
 
-    async fn run(mut self, network: Rc<dyn Network>, steps: mpsc::Sender<Step>) {
+    async fn run(mut self, network: Rc<dyn Network>, steps: mpsc::Sender<Progress>) {
         let prompt = Prompt::new(steps);
         let connecting = self.connector.connect(&network, Some(&prompt));
         let mut live = match cancellable(&self.front.cancel, connecting).await {
             Ok(live) => live,
             Err(e) => {
-                let _ = prompt.steps.send(Step::Done(Err(e)));
+                let _ = prompt.steps.send(Progress::Done(Err(e)));
                 return;
             }
         };
         let format = video_format(&live, self.bitrate_kbps);
-        let _ = prompt.steps.send(Step::Done(Ok(format)));
+        let _ = prompt.steps.send(Progress::Done(Ok(format)));
         drop(prompt);
         let front = &self.front;
         let mut bitrate = Bitrate::new(format.bitrate_kbps, now());

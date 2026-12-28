@@ -10,7 +10,7 @@ use tokio::task::{spawn_local, JoinHandle, LocalSet};
 use tokio::time::{sleep, sleep_until, Instant};
 use tokio_util::sync::CancellationToken;
 
-use super::connect::{Connector, Step};
+use super::connect::{Connector, Progress};
 use super::network::Network;
 use super::target::Target;
 use super::Engine;
@@ -18,7 +18,6 @@ use crate::airplay::audio::alac_frame;
 use crate::airplay::discovery::Advertisement;
 use crate::airplay::features::Features;
 use crate::airplay::quirks::Latency;
-use crate::connect::Prompts;
 use crate::error::{ErrorKind, Result};
 use crate::session::{channel, Sent, Session, Sound, Video};
 use crate::system::random::Seeded;
@@ -49,9 +48,10 @@ fn ms(n: u64) -> Duration {
 struct Person {
     seen: Vec<String>,
     answer: Option<&'static str>,
+    is_slow: bool,
 }
 
-impl Prompts for Person {
+impl Person {
     fn awaiting_approval(&mut self) {
         self.seen.push("approval".into());
     }
@@ -143,12 +143,18 @@ impl World {
         let (steps, waiting) = mpsc::channel();
         let network: Rc<dyn Network> = Rc::new(self.network.clone());
         let engine = spawn_local(engine.run(network, steps));
+        let mut unanswered = None;
         loop {
             match waiting.try_recv() {
                 Err(_) => sleep(ms(1)).await,
-                Ok(Step::AwaitingApproval) => person.awaiting_approval(),
-                Ok(Step::Code(code, answer)) => answer.send(person.enter_code(code)).unwrap(),
-                Ok(Step::Done(format)) => {
+                Ok(Progress::AwaitingApproval) => person.awaiting_approval(),
+                Ok(Progress::Code(code, answer)) if person.is_slow => {
+                    person.enter_code(code);
+                    unanswered = Some(answer);
+                }
+                Ok(Progress::Code(code, answer)) => answer.send(person.enter_code(code)).unwrap(),
+                Ok(Progress::Done(format)) => {
+                    drop(unanswered);
                     let (session, video, sound) = parts.open(format?, true, None);
                     return Ok(Caster {
                         begin: Instant::now().into_std(),
@@ -848,6 +854,46 @@ fn wrong_and_cancelled_codes() {
     });
 }
 
+fn slow() -> Person {
+    Person {
+        is_slow: true,
+        ..Person::default()
+    }
+}
+
+#[test]
+fn stopping_ends_the_wait_for_a_code() {
+    simulate(async {
+        let world = needs_pairing(|_| {});
+        let start = Instant::now();
+        let stop = async {
+            sleep(ms(60_000)).await;
+            world.cancel.cancel();
+        };
+        let mut person = slow();
+        let (result, ()) = tokio::join!(world.connect_as(&mut person), stop);
+        assert_eq!(result.err().unwrap().kind(), ErrorKind::Cancelled);
+        assert_eq!(person.seen, ["Pin"]);
+        assert!(start.elapsed() <= ms(60_002));
+    });
+}
+
+#[test]
+fn the_receiver_can_end_the_wait_for_a_code() {
+    simulate(async {
+        let world = needs_pairing(|_| {});
+        let start = Instant::now();
+        let close = async {
+            sleep(ms(5000)).await;
+            world.fake.vanish();
+        };
+        let mut person = slow();
+        let (result, ()) = tokio::join!(world.connect_as(&mut person), close);
+        assert_eq!(result.err().unwrap().kind(), ErrorKind::NotAccepted);
+        assert!(start.elapsed() <= ms(5002));
+    });
+}
+
 #[test]
 fn asks_for_the_pin_first_if_advertised() {
     simulate(async {
@@ -934,8 +980,13 @@ fn works_over_real_sockets() {
         storage: Arc::new(cordless_storage::Memory::default()),
         ..crate::Options::default()
     };
-    let (session, mut video, mut sound) =
-        crate::connect(&receiver_address, options, &mut Person::default()).unwrap();
+    let mut steps = crate::connect(&receiver_address, options).unwrap();
+    let connected = steps.find_map(|step| match step {
+        crate::Step::Connected(session, video, sound) => Some((session, video, sound)),
+        _ => None,
+    });
+    assert!(steps.next().is_none());
+    let (session, mut video, mut sound) = connected.unwrap();
     let start = std::time::Instant::now();
     for n in 0..20 {
         let time = FRAME * n;

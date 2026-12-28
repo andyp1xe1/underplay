@@ -11,14 +11,14 @@
 
 #![allow(clippy::disallowed_methods)]
 
-use std::io::{BufRead, Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::time::{Duration, Instant};
 
 use cordless_send::{
-    connect, discover, find, CancellationToken, Code, Event, Options, Prompts, Receiver, Sent,
+    connect, discover, find, CancellationToken, Connecting, Event, Options, Receiver, Sent,
+    Session, Sound, Step, Video,
 };
 
-struct Terminal;
 struct Log;
 
 impl log::Log for Log {
@@ -31,26 +31,26 @@ impl log::Log for Log {
     fn flush(&self) {}
 }
 
-impl Prompts for Terminal {
-    fn awaiting_approval(&mut self) {
-        say(format_args!(
-            "Waiting. If the TV or Mac asks, choose Accept."
-        ));
-    }
-
-    fn enter_code(&mut self, code: Code) -> Option<String> {
-        match code {
-            Code::Pin => print!("PIN shown on the screen: "),
-            Code::Password => print!("AirPlay password: "),
+fn wait(steps: Connecting) -> cordless_send::Result<(Session, Video, Sound)> {
+    for step in steps {
+        match step {
+            Step::AwaitingApproval => say(format_args!(
+                "Waiting. If the TV or Mac asks, choose Accept."
+            )),
+            Step::Code(code, answer) => {
+                say(format_args!("{code:?}:"));
+                let tty = if cfg!(windows) { "CONIN$" } else { "/dev/tty" };
+                let mut lines = BufReader::new(std::fs::File::open(tty)?).lines();
+                if let Some(Ok(line)) = lines.next() {
+                    answer.send(line);
+                }
+            }
+            Step::Connected(session, video, sound) => return Ok((session, video, sound)),
+            Step::Failed(error) => return Err(error),
+            _ => {}
         }
-        std::io::stdout().flush().ok()?;
-        let tty = if cfg!(windows) { "CONIN$" } else { "/dev/tty" };
-        let mut line = String::new();
-        std::io::BufReader::new(std::fs::File::open(tty).ok()?)
-            .read_line(&mut line)
-            .ok()?;
-        Some(line.trim().to_owned())
     }
+    unreachable!("the last step is `Connected` or `Failed`")
 }
 
 fn say(text: std::fmt::Arguments<'_>) {
@@ -105,7 +105,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         ..Options::default()
     };
     let began = Instant::now();
-    let (session, mut video, mut sound) = connect(&receiver, options, &mut Terminal)?;
+    let (session, mut video, mut sound) = wait(connect(&receiver, options)?)?;
     say(format_args!(
         "Connected in {:.1?}: {:?}",
         began.elapsed(),

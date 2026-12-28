@@ -8,11 +8,10 @@
 
 #![allow(clippy::disallowed_methods)]
 
-use std::io::Write;
 use std::time::Duration;
 
 use cordless_encode::{start, Encoded, Encoder};
-use cordless_send::{connect, find, Code, Event, Prompts, Receiver, Video};
+use cordless_send::{connect, find, Connecting, Event, Receiver, Session, Step, Video};
 use cordless_source::{
     self as source, CancellationToken, Gpu, OpenScreen, Pictures, Screen, ScreenOptions, Sound,
     Speaker,
@@ -25,18 +24,22 @@ const MAX_WIDTH: u32 = 1920;
 const MAX_HEIGHT: u32 = 1080;
 const MAX_FPS: u32 = 60;
 
-struct Terminal;
-
-impl Prompts for Terminal {
-    fn awaiting_approval(&mut self) {
-        println!("Waiting. If the TV or Mac asks, choose Accept.");
+fn wait(steps: Connecting) -> cordless_send::Result<(Session, Video, cordless_send::Sound)> {
+    for step in steps {
+        match step {
+            Step::AwaitingApproval => println!("Waiting. If the TV or Mac asks, choose Accept."),
+            Step::Code(code, answer) => {
+                println!("{code:?}:");
+                if let Some(Ok(line)) = std::io::stdin().lines().next() {
+                    answer.send(line);
+                }
+            }
+            Step::Connected(session, video, sound) => return Ok((session, video, sound)),
+            Step::Failed(error) => return Err(error),
+            _ => {}
+        }
     }
-
-    fn enter_code(&mut self, code: Code) -> Option<String> {
-        print!("{code:?}: ");
-        std::io::stdout().flush().ok()?;
-        std::io::stdin().lines().next()?.ok()
-    }
+    unreachable!("the last step is `Connected` or `Failed`")
 }
 
 fn main() -> Result<()> {
@@ -55,7 +58,7 @@ fn main() -> Result<()> {
         cancel: cancel.clone(),
         ..Default::default()
     };
-    let (session, video, tv_sound) = connect(&receiver, options, &mut Terminal)?;
+    let (session, video, tv_sound) = wait(connect(&receiver, options)?)?;
     let format = video.format();
     let (width, height) = (format.width.min(MAX_WIDTH), format.height.min(MAX_HEIGHT));
     let fps = format.max_fps.min(MAX_FPS);

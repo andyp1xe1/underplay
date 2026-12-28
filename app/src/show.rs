@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use cordless_encode::{start, Encoded, Encoder};
 use cordless_send::{
-    connect, CancellationToken, Code, ErrorKind, Event, Prompts, Receiver, StopReason, Video,
+    connect, CancellationToken, Code, Connecting, ErrorKind, Event, Receiver, Session, StopReason,
+    Video,
 };
 use cordless_source::{
     self as source, Gpu, OpenScreen, Pictures, Screen, ScreenOptions, Sound, Speaker,
@@ -83,20 +84,28 @@ impl Drop for Show {
     }
 }
 
-struct Questions<'a, F> {
-    step: &'a F,
-    entered: Queue<String>,
-}
-
-impl<F: Fn(Step)> Prompts for Questions<'_, F> {
-    fn awaiting_approval(&mut self) {
-        (self.step)(Step::Waiting);
+fn wait(
+    steps: Connecting,
+    entered: &Queue<String>,
+    step: &impl Fn(Step),
+) -> Result<(Session, Video, cordless_send::Sound)> {
+    for next in steps {
+        match next {
+            cordless_send::Step::AwaitingApproval => step(Step::Waiting),
+            cordless_send::Step::Code(code, answer) => {
+                step(Step::Code(code));
+                if let Ok(code) = entered.recv() {
+                    answer.send(code);
+                }
+            }
+            cordless_send::Step::Connected(session, video, sound) => {
+                return Ok((session, video, sound));
+            }
+            cordless_send::Step::Failed(error) => return Err(error.into()),
+            _ => {}
+        }
     }
-
-    fn enter_code(&mut self, code: Code) -> Option<String> {
-        (self.step)(Step::Code(code));
-        self.entered.recv().ok()
-    }
+    Err(Problem("The connection ended".into()))
 }
 
 fn run(
@@ -111,8 +120,8 @@ fn run(
         cancel: cancel.clone(),
         ..Default::default()
     };
-    let mut questions = Questions { step, entered };
-    let (session, video, tv_sound) = connect(receiver, options, &mut questions)?;
+    let steps = connect(receiver, options)?;
+    let (session, video, tv_sound) = wait(steps, &entered, step)?;
     let format = video.format();
     let (width, height) = (format.width.min(MAX_WIDTH), format.height.min(MAX_HEIGHT));
     let fps = format.max_fps.min(MAX_FPS);

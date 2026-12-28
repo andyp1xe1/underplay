@@ -72,6 +72,10 @@ impl Control {
         self.link.encrypt(&ChannelKeys::control(secret))
     }
 
+    pub(crate) async fn closed(&mut self) {
+        while self.link.receive().await.is_ok_and(|is_open| is_open) {}
+    }
+
     pub(crate) async fn send(&mut self, request: Request, limit: Duration) -> Result<Response> {
         if !self.usable {
             let message = "connection unusable after an error";

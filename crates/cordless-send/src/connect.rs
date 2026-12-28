@@ -1,14 +1,16 @@
 use std::sync::{mpsc, Arc};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use cordless_storage::{Directory, Memory, Storage};
-use tokio_util::sync::CancellationToken;
+use tokio::sync::oneshot;
+use tokio_util::sync::{CancellationToken, DropGuard};
 
-use crate::engine::connect::{Connector, Step};
+use crate::engine::connect::{Connector, Progress};
 use crate::engine::Engine;
 use crate::error::{Error, ErrorKind, Result};
 use crate::receiver::Receiver;
-use crate::session::{channel, Session, Sound, Video};
+use crate::session::{channel, Parts, Session, Sound, Video};
 use crate::system::random::SystemRandom;
 use crate::types::Code;
 
@@ -30,7 +32,7 @@ pub struct Options {
     pub bitrate_kbps: u32,
     /// Time to keep reconnecting after a lost connection. Zero ends the session.
     pub reconnect_for: Duration,
-    /// Cancels [`connect`], or ends the session like dropping [`Session`].
+    /// Cancels a [`Connecting`], or ends the session like dropping [`Session`].
     pub cancel: CancellationToken,
 }
 
@@ -51,31 +53,79 @@ impl Default for Options {
     }
 }
 
-/// User interaction during [`connect`]. Called on the thread that called it.
-pub trait Prompts {
+/// Step of [`connect`].
+#[non_exhaustive]
+pub enum Step {
     /// The receiver accepted the connection but has not answered for 1.5 s.
     ///
-    /// Usually it is waiting for the user to accept the session. macOS rejects
-    /// it after 15 s.
-    fn awaiting_approval(&mut self);
+    /// Usually it is waiting for the user to accept the session. macOS rejects it after 15 s.
+    AwaitingApproval,
+    /// The receiver requires a code. It waits until [`Answer::send`] is used.
+    Code(Code, Answer),
+    /// The receiver is ready for video. Last step.
+    Connected(Session, Video, Sound),
+    /// Last step. [`ErrorKind::NotAccepted`], [`ErrorKind::WrongCode`] and
+    /// [`ErrorKind::Unreachable`] can be retried.
+    Failed(Error),
+}
 
-    /// Returns the requested code, or `None` to cancel.
-    fn enter_code(&mut self, code: Code) -> Option<String>;
+/// Answer to [`Step::Code`]. Dropping it cancels the connection attempt.
+pub struct Answer(oneshot::Sender<Option<String>>);
+
+impl Answer {
+    /// Sends the code that the user entered.
+    pub fn send(self, code: impl Into<String>) {
+        let _ = self.0.send(Some(code.into()));
+    }
+}
+
+/// Connection attempt. Returns each [`Step`] when it happens.
+///
+/// Dropping it cancels the attempt, as does [`Options::cancel`]. Both work during every step.
+pub struct Connecting {
+    progress: mpsc::Receiver<Progress>,
+    attempt: Option<Attempt>,
+}
+
+struct Attempt {
+    parts: Parts,
+    sound: bool,
+    thread: JoinHandle<()>,
+    guard: DropGuard,
+}
+
+impl Iterator for Connecting {
+    type Item = Step;
+
+    fn next(&mut self) -> Option<Step> {
+        self.attempt.as_ref()?;
+        let result = match self.progress.recv() {
+            Ok(Progress::AwaitingApproval) => return Some(Step::AwaitingApproval),
+            Ok(Progress::Code(code, answer)) => return Some(Step::Code(code, Answer(answer))),
+            Ok(Progress::Done(result)) => result,
+            Err(_) => Err(Error::new(ErrorKind::Other, "connection thread panicked")),
+        };
+        let attempt = self.attempt.take()?;
+        Some(match result {
+            Err(error) => Step::Failed(error),
+            Ok(format) => {
+                attempt.guard.disarm();
+                let thread = Some(attempt.thread);
+                let (session, video, sound) = attempt.parts.open(format, attempt.sound, thread);
+                Step::Connected(session, video, sound)
+            }
+        })
+    }
 }
 
 /// Connects to a receiver, pairing first if required.
 ///
-/// Blocks until the receiver is ready for video.
+/// Returns at once. The connection attempt runs in the background.
 ///
 /// # Errors
 ///
-/// See [`ErrorKind`]. [`ErrorKind::NotAccepted`], [`ErrorKind::WrongCode`] and
-/// [`ErrorKind::Unreachable`] can be retried.
-pub fn connect(
-    receiver: &Receiver,
-    options: Options,
-    prompts: &mut dyn Prompts,
-) -> Result<(Session, Video, Sound)> {
+/// If the saved pairings cannot be read. All other errors are a [`Step::Failed`].
+pub fn connect(receiver: &Receiver, options: Options) -> Result<Connecting> {
     let connector = Connector::new(
         receiver.target.clone(),
         options.name,
@@ -85,6 +135,7 @@ pub fn connect(
         Box::new(SystemRandom),
     )?;
     let (parts, front, inbox) = channel(&options.cancel);
+    let guard = front.cancel.clone().drop_guard();
     let engine = Engine {
         connector,
         bitrate_kbps: options.bitrate_kbps,
@@ -92,18 +143,15 @@ pub fn connect(
         inbox,
         front,
     };
-    let (steps, inbox) = mpsc::channel();
+    let (steps, progress) = mpsc::channel();
     let thread = engine.start(steps)?;
-    for step in inbox {
-        match step {
-            Step::AwaitingApproval => prompts.awaiting_approval(),
-            Step::Code(code, answer) => {
-                let _ = answer.send(prompts.enter_code(code));
-            }
-            Step::Done(format) => {
-                return Ok(parts.open(format?, options.sound, Some(thread)));
-            }
-        }
-    }
-    Err(Error::new(ErrorKind::Other, "connection thread panicked"))
+    Ok(Connecting {
+        progress,
+        attempt: Some(Attempt {
+            parts,
+            sound: options.sound,
+            thread,
+            guard,
+        }),
+    })
 }

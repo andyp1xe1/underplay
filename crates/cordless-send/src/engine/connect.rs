@@ -30,24 +30,24 @@ const RETRY_PAUSES: [Duration; 3] = [
 ];
 const RETRY_TIMEOUT: Duration = Duration::from_secs(5);
 
-pub(crate) enum Step {
+pub(crate) enum Progress {
     AwaitingApproval,
     Code(Code, oneshot::Sender<Option<String>>),
     Done(Result<VideoFormat>),
 }
 
 pub(crate) struct Prompt {
-    pub(crate) steps: mpsc::Sender<Step>,
+    pub(crate) steps: mpsc::Sender<Progress>,
     approval: Rc<Approval>,
 }
 
 impl Prompt {
-    pub(crate) fn new(steps: mpsc::Sender<Step>) -> Prompt {
+    pub(crate) fn new(steps: mpsc::Sender<Progress>) -> Prompt {
         let notify = steps.clone();
         Prompt {
             steps,
             approval: Approval::new(move || {
-                let _ = notify.send(Step::AwaitingApproval);
+                let _ = notify.send(Progress::AwaitingApproval);
             }),
         }
     }
@@ -55,7 +55,7 @@ impl Prompt {
     async fn code(&self, code: Code) -> Result<String> {
         self.approval.code_entered();
         let (answer, entered) = oneshot::channel();
-        let _ = self.steps.send(Step::Code(code, answer));
+        let _ = self.steps.send(Progress::Code(code, answer));
         let text = entered.await.ok().flatten();
         let text = text.filter(|t| !t.trim().is_empty());
         let text = text.ok_or(Error::new(ErrorKind::Cancelled, "code entry cancelled"))?;
@@ -326,7 +326,14 @@ impl Connector {
             Code::Pin
         };
         let challenge = pairing::start_with_code(&mut control, !is_password).await?;
-        let text = prompt.code(code).await?;
+        let text = tokio::select! {
+            biased;
+            text = prompt.code(code) => text?,
+            () = control.closed() => {
+                let message = "the receiver no longer waits for the code";
+                return Err(Error::new(ErrorKind::NotAccepted, message));
+            }
+        };
         let random = &mut *self.random;
         let identity = &self.identity;
         let peer =

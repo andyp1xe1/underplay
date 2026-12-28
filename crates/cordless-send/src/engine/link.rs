@@ -45,15 +45,19 @@ impl Link {
                 self.received.drain(..len);
                 return Ok(Some(message));
             }
-            let mut chunk = [0; 4096];
-            let n = self.stream.read(&mut chunk).await?;
-            if n == 0 {
+            if !self.receive().await? {
                 return Ok(None);
             }
-            match &mut self.channel {
-                Some(c) => self.received.extend(c.decrypt(&chunk[..n])?),
-                None => self.received.extend_from_slice(&chunk[..n]),
-            }
         }
+    }
+
+    pub(crate) async fn receive(&mut self) -> Result<bool> {
+        let mut chunk = [0; 4096];
+        let n = self.stream.read(&mut chunk).await?;
+        match &mut self.channel {
+            Some(c) => self.received.extend(c.decrypt(&chunk[..n])?),
+            None => self.received.extend_from_slice(&chunk[..n]),
+        }
+        Ok(n > 0)
     }
 }

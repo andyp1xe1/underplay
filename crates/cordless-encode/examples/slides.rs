@@ -12,22 +12,28 @@ use std::io::Write;
 use std::time::{Duration, Instant};
 
 use cordless_encode::{start, Format, Frame, Options};
-use cordless_send::{connect, find, CancellationToken, Code, Event, Prompts, Receiver};
+use cordless_send::{
+    connect, find, CancellationToken, Connecting, Event, Receiver, Session, Sound, Step, Video,
+};
 
-struct Terminal;
-
-impl Prompts for Terminal {
-    fn awaiting_approval(&mut self) {
-        say(format_args!(
-            "Waiting. If the TV or Mac asks, choose Accept."
-        ));
+fn wait(steps: Connecting) -> cordless_send::Result<(Session, Video, Sound)> {
+    for step in steps {
+        match step {
+            Step::AwaitingApproval => say(format_args!(
+                "Waiting. If the TV or Mac asks, choose Accept."
+            )),
+            Step::Code(code, answer) => {
+                say(format_args!("{code:?}:"));
+                if let Some(Ok(line)) = std::io::stdin().lines().next() {
+                    answer.send(line);
+                }
+            }
+            Step::Connected(session, video, sound) => return Ok((session, video, sound)),
+            Step::Failed(error) => return Err(error),
+            _ => {}
+        }
     }
-
-    fn enter_code(&mut self, code: Code) -> Option<String> {
-        print!("{code:?}: ");
-        std::io::stdout().flush().ok()?;
-        std::io::stdin().lines().next()?.ok()
-    }
+    unreachable!("the last step is `Connected` or `Failed`")
 }
 
 const W: usize = 1920;
@@ -62,7 +68,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         cancel,
         ..Default::default()
     };
-    let (session, mut video, mut sound) = connect(&receiver, options, &mut Terminal)?;
+    let (session, mut video, mut sound) = wait(connect(&receiver, options)?)?;
     let format = video.format();
     let (mut encoder, control, encoded) = start(Options {
         width: format.width.min(1920),
