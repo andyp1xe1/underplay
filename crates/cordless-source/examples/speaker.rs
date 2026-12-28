@@ -28,9 +28,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     for (samples, _) in sound {
         let loudest = samples.iter().flatten().map(|s| s.unsigned_abs()).max();
-        let bar = usize::from(loudest.unwrap_or_default() / 700);
+        let decibels = 20.0 * (f32::from(loudest.unwrap_or_default()) / 32768.0).log10();
+        let bar = (60.0 + decibels).max(0.0) as usize;
         let mut out = std::io::stdout();
-        let _ = write!(out, "\r{:47}", "#".repeat(bar)).and_then(|()| out.flush());
+        let _ = write!(out, "\r{:60}", "#".repeat(bar)).and_then(|()| out.flush());
         if let Some(file) = &mut recording {
             let bytes: Vec<u8> = samples
                 .iter()

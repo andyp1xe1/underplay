@@ -89,6 +89,7 @@ fn run(
         *keys::NODE_NAME => format!("cordless.{name}"),
         *keys::NODE_DESCRIPTION => name,
         *keys::NODE_VIRTUAL => "true",
+        "device.icon-name" => "video-display",
         "priority.session" => "0",
     };
     let stream = StreamBox::new(&core, "cordless", properties)?;
