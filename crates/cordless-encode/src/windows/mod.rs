@@ -158,7 +158,6 @@ fn pointer(object: &impl Interface) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
 
     #[test]
     #[ignore]
@@ -171,7 +170,7 @@ mod tests {
             bitrate_kbps: 6000,
             keyframe_every: 15,
         };
-        let output: Output = Arc::new(|_, _| {});
+        let (output, _encoded) = std::sync::mpsc::channel();
         for gpu in Gpu::all().unwrap() {
             println!("{}", gpu.name);
             for (encoder, name) in transform::encoders(&gpu).unwrap() {

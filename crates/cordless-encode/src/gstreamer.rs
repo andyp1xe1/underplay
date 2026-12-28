@@ -131,7 +131,7 @@ impl Pipeline {
                         .and_then(|s| s.to_running_time(buffer.pts()?))
                         .ok_or(gst::FlowError::Error)?;
                     let data = buffer.map_readable().map_err(|_| gst::FlowError::Error)?;
-                    output(&data, time.into());
+                    let _ = output.send((data.to_vec(), time.into()));
                     Ok(gst::FlowSuccess::Ok)
                 })
                 .build(),

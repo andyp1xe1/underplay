@@ -7,11 +7,9 @@ use crate::engine::connect::{Connector, Step};
 use crate::engine::Engine;
 use crate::error::{Error, ErrorKind, Result};
 use crate::receiver::Receiver;
-use crate::session::Session;
+use crate::session::{channel, Session, Sound, Video};
 use crate::system::random::SystemRandom;
 use crate::types::Code;
-
-const QUEUE: usize = 64;
 
 /// Session options.
 #[derive(Clone)]
@@ -22,7 +20,7 @@ pub struct Options {
     ///
     /// Default: [`Directory::for_app("cordless")`](cordless_storage::Directory::for_app).
     pub storage: Arc<dyn Storage>,
-    /// Enables [`Session::send_sound`].
+    /// Enables [`Sound::send`].
     pub sound: bool,
     /// Receiver volume at the start, from -30 to 0 dB. `None` changes it only if the
     /// receiver does not report a usable one.
@@ -73,7 +71,7 @@ pub fn connect(
     receiver: &Receiver,
     options: Options,
     prompts: &mut dyn Prompts,
-) -> Result<Session> {
+) -> Result<(Session, Video, Sound)> {
     let connector = Connector::new(
         receiver.target.clone(),
         options.name,
@@ -82,15 +80,14 @@ pub fn connect(
         options.storage,
         Box::new(SystemRandom),
     )?;
-    let (queue, inbox) = tokio::sync::mpsc::channel(QUEUE);
+    let (parts, front, inbox) = channel();
     let engine = Engine {
         connector,
         bitrate_kbps: options.bitrate_kbps,
         reconnect_for: options.reconnect_for,
         inbox,
-        front: Arc::default(),
+        front,
     };
-    let (front, sound) = (engine.front.clone(), options.sound);
     let (steps, inbox) = mpsc::channel();
     let thread = engine.start(steps)?;
     for step in inbox {
@@ -100,7 +97,7 @@ pub fn connect(
                 let _ = answer.send(prompts.enter_code(code));
             }
             Step::Done(format) => {
-                return Ok(Session::new(front, queue, Some(thread), format?, sound));
+                return Ok(parts.open(format?, options.sound, Some(thread)));
             }
         }
     }

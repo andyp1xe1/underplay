@@ -311,11 +311,13 @@ impl Events {
         buffer.Lock(&mut data, None, Some(&mut length))?;
         let h264 = std::slice::from_raw_parts(data, length as usize);
         if let Some(output) = self.output.upgrade() {
-            if needs_header(h264) {
-                output(&[&self.header()?, h264].concat(), time);
+            let mut frame = if needs_header(h264) {
+                self.header()?
             } else {
-                output(h264, time);
-            }
+                Vec::new()
+            };
+            frame.extend_from_slice(h264);
+            let _ = output.send((frame, time));
         }
         buffer.Unlock()
     }

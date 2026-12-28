@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::future::Future;
 use std::ops::Range;
 use std::rc::Rc;
@@ -5,11 +6,10 @@ use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
 use cordless_storage::Storage;
-use tokio::task::{JoinHandle, LocalSet};
+use tokio::task::{spawn_local, JoinHandle, LocalSet};
 use tokio::time::{sleep, sleep_until, Instant};
 
 use super::connect::{Connector, Step};
-use super::front::Front;
 use super::network::Network;
 use super::target::Target;
 use super::Engine;
@@ -19,13 +19,13 @@ use crate::airplay::features::Features;
 use crate::airplay::quirks::Latency;
 use crate::connect::Prompts;
 use crate::error::{ErrorKind, Result};
-use crate::session::{Sent, Session};
+use crate::session::{channel, Sent, Session, Sound, Video};
 use crate::system::random::Seeded;
 use crate::testing::h264::{frame, keyframe, with_lengths};
 use crate::testing::network::Memory;
 use crate::testing::pairing::Config;
 use crate::testing::receiver::{Behaviour, FakeReceiver, Recorded, VideoPacket, CLOCK_ID};
-use crate::types::{Code, Event, Request, StopReason, VideoFormat};
+use crate::types::{Code, Event, StopReason};
 use crate::wire::h264::nal_units;
 use crate::wire::plist::Plist;
 
@@ -72,9 +72,9 @@ struct World {
 
 struct Caster {
     session: Session,
-    front: Arc<Front>,
-    engine: JoinHandle<()>,
-    format: VideoFormat,
+    video: RefCell<Video>,
+    sound: RefCell<Sound>,
+    engine: RefCell<JoinHandle<()>>,
 }
 
 impl World {
@@ -120,8 +120,7 @@ impl World {
     }
 
     async fn connect_as(&self, person: &mut Person) -> Result<Caster> {
-        let (queue, inbox) = tokio::sync::mpsc::channel(64);
-        let front = Arc::new(Front::default());
+        let (parts, front, inbox) = channel();
         let connector = Connector::new(
             self.target.clone(),
             "Test".into(),
@@ -135,23 +134,23 @@ impl World {
             bitrate_kbps: 6000,
             reconnect_for: self.reconnect_for,
             inbox,
-            front: front.clone(),
+            front,
         };
         let (steps, waiting) = mpsc::channel();
         let network: Rc<dyn Network> = Rc::new(self.network.clone());
-        let engine = tokio::task::spawn_local(engine.run(network, steps));
+        let engine = spawn_local(engine.run(network, steps));
         loop {
             match waiting.try_recv() {
                 Err(_) => sleep(ms(1)).await,
                 Ok(Step::AwaitingApproval) => person.awaiting_approval(),
                 Ok(Step::Code(code, answer)) => answer.send(person.enter_code(code)).unwrap(),
                 Ok(Step::Done(format)) => {
-                    let format = format?;
+                    let (session, video, sound) = parts.open(format?, true, None);
                     return Ok(Caster {
-                        session: Session::new(front.clone(), queue, None, format, true),
-                        front,
-                        engine,
-                        format,
+                        session,
+                        video: video.into(),
+                        sound: sound.into(),
+                        engine: engine.into(),
                     });
                 }
             }
@@ -176,6 +175,14 @@ impl World {
 }
 
 impl Caster {
+    fn send(&self, h264: &[u8], time: Duration) -> Result<Sent> {
+        self.video.borrow_mut().send(h264, time)
+    }
+
+    fn events(&self) -> Vec<Event> {
+        std::iter::from_fn(|| self.session.next_event(Duration::ZERO)).collect()
+    }
+
     async fn stream(&self, frames: Range<u64>) {
         let start = Instant::now();
         let first = frames.start;
@@ -188,13 +195,13 @@ impl Caster {
             } else {
                 frame(n as u8)
             };
-            let _ = self.session.send_h264(&picture, time);
+            let _ = self.send(&picture, time);
             loop {
                 let at = Duration::from_nanos(sound * 352 * 1_000_000_000 / 44_100);
                 if at > time {
                     break;
                 }
-                let _ = self.session.send_sound(&pcm(sound), at);
+                let _ = self.sound.borrow_mut().send(&pcm(sound), at);
                 sound += 1;
             }
         }
@@ -203,18 +210,19 @@ impl Caster {
 
     async fn event(&self) -> Option<Event> {
         for _ in 0..100_000 {
-            if let Some(event) = self.session.next_event(Duration::ZERO) {
-                return Some(event);
+            match self.session.next_event(Duration::ZERO) {
+                None => sleep(ms(1)).await,
+                Some(Event::Keyframe | Event::Bitrate { .. }) => {}
+                event => return event,
             }
-            sleep(ms(1)).await;
         }
         None
     }
 
-    async fn stop(self) -> Duration {
+    async fn stop(&self) -> Duration {
         let start = Instant::now();
-        self.front.stop.notify_one();
-        self.engine.await.unwrap();
+        self.session.stop.notify_one();
+        self.engine.replace(spawn_local(async {})).await.unwrap();
         start.elapsed()
     }
 }
@@ -248,7 +256,7 @@ fn streams_video_and_sound() {
     simulate(async {
         let world = World::new(|b| b.nack_after = Some(5));
         let caster = world.connect().await.unwrap();
-        let format = caster.format;
+        let format = caster.video.borrow().format();
         assert_eq!(
             (format.width, format.height, format.max_fps),
             (1280, 720, 60)
@@ -256,10 +264,9 @@ fn streams_video_and_sound() {
         caster.stream(0..40).await;
         assert_eq!(world.pictures(), 40);
         assert_eq!(caster.event().await, Some(Event::Live));
-        let front = caster.front.clone();
         caster.stop().await;
-        let last = front.events.take(Duration::ZERO);
-        assert_eq!(last, Some(Event::Stopped(StopReason::Requested)));
+        let last = Event::Stopped(StopReason::Requested);
+        assert_eq!(caster.event().await, Some(last));
         check_recording(&world.fake.rec());
     });
 }
@@ -340,7 +347,7 @@ fn ends_when_the_receiver_closes_the_stream() {
         assert_eq!(caster.event().await, Some(Event::Live));
         let ended = Event::Stopped(StopReason::EndedByReceiver);
         assert_eq!(caster.event().await, Some(ended));
-        let error = caster.session.send_h264(&keyframe(), ms(5000)).unwrap_err();
+        let error = caster.send(&keyframe(), ms(5000)).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Ended);
     });
 }
@@ -355,9 +362,8 @@ fn reconnects_and_resumes_at_a_keyframe() {
         world.fake.vanish();
         assert_eq!(caster.event().await, Some(Event::Reconnecting));
         sleep(ms(100)).await;
-        let request = caster.session.next_request(Duration::ZERO);
-        assert_eq!(request, Some(Request::Keyframe));
-        let send = |data: &[u8], time| caster.session.send_h264(data, ms(time)).unwrap();
+        assert_eq!(caster.events(), [Event::Keyframe]);
+        let send = |data: &[u8], time| caster.send(data, ms(time)).unwrap();
         assert_eq!(send(&frame(1), 2000), Sent::Dropped);
         assert_eq!(send(&keyframe(), 2100), Sent::Queued);
         assert_eq!(caster.event().await, Some(Event::Live));
@@ -479,12 +485,13 @@ fn a_receiver_that_stops_reading_is_lost() {
         let big = [keyframe(), vec![0, 0, 1, 0x65], vec![0x41; 200 << 10]].concat();
         let (mut events, mut bitrates) = (Vec::new(), Vec::new());
         for n in 0.. {
-            let _ = caster.session.send_h264(&big, FRAME * n);
+            let _ = caster.send(&big, FRAME * n);
             sleep(FRAME).await;
-            events.extend(caster.session.next_event(Duration::ZERO));
-            while let Some(request) = caster.session.next_request(Duration::ZERO) {
-                if let Request::Bitrate { kbps } = request {
-                    bitrates.push(kbps);
+            for event in caster.events() {
+                match event {
+                    Event::Bitrate { kbps } => bitrates.push(kbps),
+                    Event::Keyframe => {}
+                    event => events.push(event),
                 }
             }
             if events.len() == 2 {
@@ -501,11 +508,10 @@ fn forwards_keyframe_requests() {
     simulate(async {
         let world = World::new(|b| b.force_keyframe = true);
         let caster = world.connect().await.unwrap();
-        let send = |data: &[u8], time| caster.session.send_h264(data, ms(time)).unwrap();
+        let send = |data: &[u8], time| caster.send(data, ms(time)).unwrap();
         assert_eq!(send(&keyframe(), 0), Sent::Queued);
         sleep(ms(10)).await;
-        let request = caster.session.next_request(Duration::ZERO);
-        assert_eq!(request, Some(Request::Keyframe));
+        assert!(caster.events().contains(&Event::Keyframe));
         assert_eq!(send(&frame(1), 33), Sent::Dropped);
         assert_eq!(send(&keyframe(), 66), Sent::Queued);
     });
@@ -515,11 +521,8 @@ fn forwards_keyframe_requests() {
 fn rejects_invalid_input() {
     simulate(async {
         let world = World::new(|_| {});
-        let session = world.connect().await.unwrap().session;
-        let video = |data: &[u8], time| {
-            let sent = session.send_h264(data, ms(time));
-            sent.map_err(|e| e.kind())
-        };
+        let caster = world.connect().await.unwrap();
+        let video = |data: &[u8], time| caster.send(data, ms(time)).map_err(|e| e.kind());
         let invalid = Err(ErrorKind::InvalidInput);
         assert_eq!(video(&[1, 2, 3], 1), invalid);
         assert_eq!(video(&[], 1), invalid);
@@ -527,7 +530,7 @@ fn rejects_invalid_input() {
         assert_eq!(video(&frame(1), 5), Ok(Sent::Dropped));
         assert_eq!(video(&keyframe(), 10), Ok(Sent::Queued));
         assert_eq!(video(&frame(1), 10), invalid);
-        assert!(session.send_sound(&[0; 3], ms(1)).is_err());
+        assert!(caster.sound.borrow_mut().send(&[0; 3], ms(1)).is_err());
     });
 }
 
@@ -848,14 +851,15 @@ fn works_over_real_sockets() {
         storage: Arc::new(cordless_storage::Memory::default()),
         ..crate::Options::default()
     };
-    let session = crate::connect(&receiver_address, options, &mut Person::default()).unwrap();
+    let (session, mut video, mut sound) =
+        crate::connect(&receiver_address, options, &mut Person::default()).unwrap();
     let start = std::time::Instant::now();
     for n in 0..20 {
         let time = FRAME * n;
         std::thread::sleep(time.saturating_sub(start.elapsed()));
         let picture = if n == 0 { keyframe() } else { frame(1) };
-        let _ = session.send_h264(&picture, time).unwrap();
-        session.send_sound(&[1; 2910], time).unwrap();
+        let _ = video.send(&picture, time).unwrap();
+        sound.send(&[1; 2910], time).unwrap();
     }
     assert_eq!(
         session.next_event(Duration::from_secs(5)),

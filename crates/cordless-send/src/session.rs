@@ -1,17 +1,103 @@
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use tokio::sync::mpsc::error::TrySendError;
-use tokio::sync::mpsc::Sender;
+use tokio::sync::Notify;
 
 use crate::airplay::video::AccessUnit;
-use crate::engine::front::{lock, Front};
+use crate::engine::front::Front;
 use crate::engine::media::Item;
 use crate::error::{Error, ErrorKind, Result};
-use crate::types::{Event, Request, VideoFormat};
+use crate::types::{Event, VideoFormat};
 
-/// Result of [`Session::send_h264`].
+const QUEUE: usize = 64;
+const ASK_AGAIN: Duration = Duration::from_secs(1);
+
+pub(crate) struct Parts {
+    events: mpsc::Receiver<Event>,
+    asks: mpsc::Sender<Event>,
+    keyframe_needed: Arc<AtomicBool>,
+    stop: Arc<Notify>,
+    queue: tokio::sync::mpsc::Sender<Item>,
+}
+
+pub(crate) fn channel() -> (Parts, Front, tokio::sync::mpsc::Receiver<Item>) {
+    let (asks, events) = mpsc::channel();
+    let (queue, inbox) = tokio::sync::mpsc::channel(QUEUE);
+    let front = Front {
+        events: asks.clone(),
+        keyframe_needed: Arc::new(AtomicBool::new(true)),
+        stop: Arc::default(),
+    };
+    let parts = Parts {
+        events,
+        asks,
+        keyframe_needed: front.keyframe_needed.clone(),
+        stop: front.stop.clone(),
+        queue,
+    };
+    (parts, front, inbox)
+}
+
+impl Parts {
+    pub(crate) fn open(
+        self,
+        format: VideoFormat,
+        sound: bool,
+        engine: Option<JoinHandle<()>>,
+    ) -> (Session, Video, Sound) {
+        let session = Session {
+            events: self.events,
+            stop: self.stop,
+            engine,
+        };
+        let sound = Sound {
+            queue: self.queue.clone(),
+            enabled: sound,
+        };
+        let video = Video {
+            queue: self.queue,
+            asks: self.asks,
+            keyframe_needed: self.keyframe_needed,
+            format,
+            last: None,
+            asked: None,
+        };
+        (session, video, sound)
+    }
+}
+
+/// Connection to a receiver. Dropping it ends the connection.
+pub struct Session {
+    events: mpsc::Receiver<Event>,
+    pub(crate) stop: Arc<Notify>,
+    engine: Option<JoinHandle<()>>,
+}
+
+impl Session {
+    /// Returns the next event, waiting up to `wait`.
+    ///
+    /// Events must be read during the whole session: some are requests to the encoder.
+    pub fn next_event(&self, wait: Duration) -> Option<Event> {
+        self.events.recv_timeout(wait).ok()
+    }
+
+    /// Ends the session and waits for the teardown.
+    pub fn stop(self) {}
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.stop.notify_one();
+        if let Some(engine) = self.engine.take() {
+            let _ = engine.join();
+        }
+    }
+}
+
+/// Result of [`Video::send`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[must_use]
 pub enum Sent {
@@ -21,36 +107,19 @@ pub enum Sent {
     Dropped,
 }
 
-/// Connection to a receiver. Dropping it ends the session.
-///
-/// All methods take `&self` and can be called from any thread.
-pub struct Session {
-    front: Arc<Front>,
-    queue: Sender<Item>,
-    engine: Mutex<Option<JoinHandle<()>>>,
+/// Video input of a [`Session`].
+pub struct Video {
+    queue: tokio::sync::mpsc::Sender<Item>,
+    asks: mpsc::Sender<Event>,
+    keyframe_needed: Arc<AtomicBool>,
     format: VideoFormat,
-    sound: bool,
+    last: Option<Duration>,
+    asked: Option<Duration>,
 }
 
-impl Session {
-    pub(crate) fn new(
-        front: Arc<Front>,
-        queue: Sender<Item>,
-        engine: Option<JoinHandle<()>>,
-        format: VideoFormat,
-        sound: bool,
-    ) -> Session {
-        Session {
-            front,
-            queue,
-            engine: Mutex::new(engine),
-            format,
-            sound,
-        }
-    }
-
-    /// Returns the receiver's video limits.
-    pub fn video_format(&self) -> VideoFormat {
+impl Video {
+    /// Returns the receiver's limits.
+    pub fn format(&self) -> VideoFormat {
         self.format
     }
 
@@ -59,7 +128,7 @@ impl Session {
     /// - Annex B, with SPS and PPS in every keyframe.
     /// - No B-frames.
     /// - `time` is the capture time, strictly increasing, on the same clock as
-    ///   [`Session::send_sound`].
+    ///   [`Sound::send`].
     ///
     /// Receivers need at least 5 frames per second. Repeat the last frame if the
     /// picture is static.
@@ -67,98 +136,147 @@ impl Session {
     /// # Errors
     ///
     /// [`ErrorKind::InvalidInput`] or [`ErrorKind::Ended`].
-    pub fn send_h264(&self, picture: &[u8], time: Duration) -> Result<Sent> {
-        self.check_open()?;
-        let unit =
-            AccessUnit::parse(picture).map_err(|e| Error::new(ErrorKind::InvalidInput, e.0))?;
-        let keyframe = unit.keyframe && unit.parameters.is_some();
-        let mut gate = lock(&self.front.gate);
-        if !gate.advance(time) {
-            return Err(Error::new(
-                ErrorKind::InvalidInput,
+    pub fn send(&mut self, h264: &[u8], time: Duration) -> Result<Sent> {
+        if self.queue.is_closed() {
+            return Err(ended());
+        }
+        let unit = AccessUnit::parse(h264).map_err(|e| invalid(e.0))?;
+        if self.last.is_some_and(|last| time <= last) {
+            return Err(invalid(
                 "frame times must increase; B-frames are not supported",
             ));
         }
-        if gate.accepts(keyframe) {
+        self.last = Some(time);
+        let keyframe = unit.keyframe && unit.parameters.is_some();
+        if keyframe {
+            self.keyframe_needed.store(false, Ordering::Release);
+        }
+        if keyframe || !self.keyframe_needed.load(Ordering::Acquire) {
             match self.queue.try_send(Item::Video(unit, time)) {
                 Ok(()) => {
-                    if keyframe {
-                        gate.keyframe_queued();
-                    }
+                    self.asked = None;
                     return Ok(Sent::Queued);
                 }
                 Err(TrySendError::Closed(_)) => return Err(ended()),
-                Err(TrySendError::Full(_)) => {}
+                Err(TrySendError::Full(_)) => self.keyframe_needed.store(true, Ordering::Release),
             }
         }
-        drop(gate);
-        self.front.require_keyframe();
+        if self.asked.is_none_or(|asked| time >= asked + ASK_AGAIN) {
+            self.asked = Some(time);
+            let _ = self.asks.send(Event::Keyframe);
+        }
         Ok(Sent::Dropped)
     }
+}
 
+/// Sound input of a [`Session`].
+pub struct Sound {
+    queue: tokio::sync::mpsc::Sender<Item>,
+    enabled: bool,
+}
+
+impl Sound {
     /// Queues 44.1 kHz stereo sound as interleaved 16-bit samples. Never blocks.
     ///
     /// `time` is the capture time of the first sample. Audio sent before the first
     /// video frame is dropped. `cordless-sound` converts other formats.
-    pub fn send_sound(&self, samples: &[i16], time: Duration) -> Result<()> {
-        self.check_open()?;
-        if !self.sound {
-            return Err(Error::new(
-                ErrorKind::InvalidInput,
-                "sound is disabled for this session",
-            ));
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::InvalidInput`] or [`ErrorKind::Ended`].
+    pub fn send(&mut self, samples: &[i16], time: Duration) -> Result<()> {
+        if self.queue.is_closed() {
+            return Err(ended());
+        }
+        if !self.enabled {
+            return Err(invalid("sound is disabled for this session"));
         }
         if samples.len() % 2 != 0 {
-            return Err(Error::new(
-                ErrorKind::InvalidInput,
-                "stereo sound needs an even number of samples",
-            ));
+            return Err(invalid("stereo sound needs an even number of samples"));
         }
         let _ = self.queue.try_send(Item::Sound(samples.to_vec(), time));
         Ok(())
     }
-
-    /// Returns the next event, waiting up to `wait`.
-    pub fn next_event(&self, wait: Duration) -> Option<Event> {
-        self.front.events.take(wait)
-    }
-
-    /// Returns the next encoder request, waiting up to `wait`.
-    ///
-    /// Returns nothing while a handler is set with [`Session::on_request`].
-    pub fn next_request(&self, wait: Duration) -> Option<Request> {
-        self.front.requests.take(wait)
-    }
-
-    /// Sets a function that receives encoder requests as they are made, or removes it.
-    ///
-    /// It is called on any thread and must not block or call this session.
-    pub fn on_request(&self, handler: Option<Box<dyn Fn(Request) + Send>>) {
-        self.front.requests.set_handler(handler);
-    }
-
-    /// Ends the session and waits for the teardown.
-    pub fn stop(&self) {
-        self.front.stop.notify_one();
-        if let Some(engine) = lock(&self.engine).take() {
-            let _ = engine.join();
-        }
-    }
-
-    fn check_open(&self) -> Result<()> {
-        if self.front.has_ended() {
-            return Err(ended());
-        }
-        Ok(())
-    }
 }
 
-impl Drop for Session {
-    fn drop(&mut self) {
-        self.stop();
-    }
+fn invalid(why: &str) -> Error {
+    Error::new(ErrorKind::InvalidInput, why)
 }
 
 fn ended() -> Error {
     Error::new(ErrorKind::Ended, "session ended")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::h264::{frame, keyframe};
+
+    const FORMAT: VideoFormat = VideoFormat {
+        width: 1920,
+        height: 1080,
+        max_fps: 60,
+        bitrate_kbps: 6000,
+        keyframe_every: Duration::from_millis(500),
+    };
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    fn send(video: &mut Video, h264: &[u8], time: u64) -> std::result::Result<Sent, ErrorKind> {
+        video.send(h264, ms(time)).map_err(|e| e.kind())
+    }
+
+    #[test]
+    fn asks_for_a_keyframe_once_per_second() {
+        let (parts, _front, _inbox) = channel();
+        let (session, mut video, _sound) = parts.open(FORMAT, true, None);
+        let asked = [1, 500, 1000, 1001, 1500].map(|t| {
+            assert_eq!(send(&mut video, &frame(1), t), Ok(Sent::Dropped));
+            session.next_event(Duration::ZERO).is_some()
+        });
+        assert_eq!(asked, [true, false, false, true, false]);
+        assert_eq!(send(&mut video, &keyframe(), 1600), Ok(Sent::Queued));
+        assert_eq!(send(&mut video, &frame(1), 1700), Ok(Sent::Queued));
+        assert_eq!(session.next_event(Duration::ZERO), None);
+    }
+
+    #[test]
+    fn a_full_queue_requires_a_keyframe() {
+        let (parts, _front, mut inbox) = channel();
+        let (session, mut video, _sound) = parts.open(FORMAT, true, None);
+        for t in 0..QUEUE as u64 {
+            assert_eq!(send(&mut video, &keyframe(), t), Ok(Sent::Queued));
+        }
+        assert_eq!(send(&mut video, &keyframe(), 100), Ok(Sent::Dropped));
+        assert_eq!(session.next_event(Duration::ZERO), Some(Event::Keyframe));
+        inbox.try_recv().unwrap();
+        assert_eq!(send(&mut video, &frame(1), 101), Ok(Sent::Dropped));
+        assert_eq!(send(&mut video, &keyframe(), 102), Ok(Sent::Queued));
+    }
+
+    #[test]
+    fn the_engine_asks_once_until_a_keyframe_is_sent() {
+        let (parts, front, _inbox) = channel();
+        let (session, mut video, _sound) = parts.open(FORMAT, true, None);
+        assert_eq!(send(&mut video, &keyframe(), 1), Ok(Sent::Queued));
+        front.require_keyframe();
+        front.require_keyframe();
+        assert_eq!(session.next_event(Duration::ZERO), Some(Event::Keyframe));
+        assert_eq!(session.next_event(Duration::ZERO), None);
+        front.restart();
+        assert_eq!(session.next_event(Duration::ZERO), Some(Event::Keyframe));
+        assert_eq!(send(&mut video, &frame(1), 2), Ok(Sent::Dropped));
+    }
+
+    #[test]
+    fn inputs_end_with_the_connection() {
+        let (parts, _front, inbox) = channel();
+        let (_session, mut video, mut sound) = parts.open(FORMAT, true, None);
+        drop(inbox);
+        assert_eq!(send(&mut video, &keyframe(), 1), Err(ErrorKind::Ended));
+        let error = sound.send(&[0; 2], ms(1)).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Ended);
+    }
 }

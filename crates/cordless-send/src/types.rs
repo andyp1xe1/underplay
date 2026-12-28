@@ -9,13 +9,13 @@ pub struct VideoFormat {
     pub height: u32,
     /// Maximum frame rate.
     pub max_fps: u32,
-    /// Initial bitrate. Changed by [`Request::Bitrate`].
+    /// Initial bitrate. Changed by [`Event::Bitrate`].
     pub bitrate_kbps: u32,
     /// Maximum keyframe interval.
     pub keyframe_every: Duration,
 }
 
-/// Session state change.
+/// Session state change or request to the video encoder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Event {
@@ -23,14 +23,6 @@ pub enum Event {
     Live,
     /// Connection lost, reconnecting. Keep sending.
     Reconnecting,
-    /// The session ended. No more events follow.
-    Stopped(StopReason),
-}
-
-/// Request to the video encoder.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Request {
     /// Encode the next frame as an IDR frame. Other frames are dropped until then.
     Keyframe,
     /// Change the target bitrate.
@@ -38,13 +30,15 @@ pub enum Request {
         /// Bitrate in kbit/s.
         kbps: u32,
     },
+    /// The session ended. No more events follow.
+    Stopped(StopReason),
 }
 
 /// Why a session ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum StopReason {
-    /// [`Session::stop`](crate::Session::stop) was called.
+    /// Ended by the application.
     Requested,
     /// The receiver closed the session.
     EndedByReceiver,

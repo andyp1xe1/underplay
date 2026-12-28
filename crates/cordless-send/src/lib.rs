@@ -6,7 +6,7 @@
 //!
 //! ```no_run
 //! use std::time::Duration;
-//! use cordless_send::{connect, find, Code, Event, Options, Prompts, Request};
+//! use cordless_send::{connect, find, Code, Event, Options, Prompts};
 //!
 //! struct Terminal;
 //!
@@ -24,17 +24,15 @@
 //! # fn next_frame() -> (Vec<u8>, Duration) { unimplemented!() }
 //! # fn main() -> cordless_send::Result<()> {
 //! let receiver = find("Living Room", Duration::from_secs(10))?;
-//! let session = connect(&receiver, Options::default(), &mut Terminal)?;
+//! let (session, mut video, _sound) = connect(&receiver, Options::default(), &mut Terminal)?;
 //! loop {
 //!     let (h264, time) = next_frame();
-//!     session.send_h264(&h264, time)?;
-//!     match session.next_request(Duration::ZERO) {
-//!         Some(Request::Keyframe) => { /* force an IDR frame */ }
-//!         Some(Request::Bitrate { kbps }) => { /* reconfigure the encoder */ }
+//!     let _ = video.send(&h264, time)?;
+//!     match session.next_event(Duration::ZERO) {
+//!         Some(Event::Keyframe) => { /* force an IDR frame */ }
+//!         Some(Event::Bitrate { kbps }) => { /* reconfigure the encoder */ }
+//!         Some(Event::Stopped(_)) => return Ok(()),
 //!         _ => {}
-//!     }
-//!     if let Some(Event::Stopped(_)) = session.next_event(Duration::ZERO) {
-//!         return Ok(());
 //!     }
 //! }
 //! # }
@@ -60,5 +58,5 @@ mod wire;
 pub use connect::{connect, Options, Prompts};
 pub use error::{Error, ErrorKind, Result};
 pub use receiver::{discover, find, Receiver};
-pub use session::{Sent, Session};
-pub use types::{Code, Event, Request, StopReason, VideoFormat};
+pub use session::{Sent, Session, Sound, Video};
+pub use types::{Code, Event, StopReason, VideoFormat};

@@ -16,7 +16,7 @@ mod tests;
 
 use std::future::Future;
 use std::rc::Rc;
-use std::sync::{mpsc, Arc};
+use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -66,7 +66,7 @@ pub(crate) struct Engine {
     pub(crate) bitrate_kbps: u32,
     pub(crate) reconnect_for: Duration,
     pub(crate) inbox: tokio::sync::mpsc::Receiver<Item>,
-    pub(crate) front: Arc<Front>,
+    pub(crate) front: Front,
 }
 
 impl Engine {
@@ -92,13 +92,13 @@ impl Engine {
         let format = video_format(&live, self.bitrate_kbps);
         let _ = prompt.steps.send(Step::Done(Ok(format)));
         drop(prompt);
-        let front = self.front.clone();
+        let front = &self.front;
         let mut bitrate = Bitrate::new(format.bitrate_kbps, now());
         let reason = loop {
             let result = tokio::select! {
                 biased;
                 () = front.stop.notified() => Ok(StopReason::Requested),
-                r = live.serve(&mut self.inbox, &front, &mut bitrate) => r,
+                r = live.serve(&mut self.inbox, front, &mut bitrate) => r,
             };
             let ended = match result {
                 Ok(reason) => Some(reason),
@@ -109,8 +109,8 @@ impl Engine {
                 }
             };
             match &ended {
-                Some(_) => front.end(),
-                None => front.events.put(Event::Reconnecting),
+                Some(_) => self.inbox.close(),
+                None => front.put(Event::Reconnecting),
             }
             live.teardown().await;
             drop(live);
@@ -120,34 +120,35 @@ impl Engine {
             let reconnected = tokio::select! {
                 biased;
                 () = front.stop.notified() => Err(StopReason::Requested),
-                r = self.reconnect(&network) => r,
+                r = reconnect(&mut self.connector, &network, self.reconnect_for) => r,
             };
             match reconnected {
                 Ok(new) => live = new,
                 Err(reason) => break reason,
             }
-            media::drain(&mut self.inbox, &front);
+            media::drain(&mut self.inbox, front);
         };
-        front.end();
-        front.events.put(Event::Stopped(reason));
+        self.inbox.close();
+        front.put(Event::Stopped(reason));
     }
+}
 
-    async fn reconnect(
-        &mut self,
-        network: &Rc<dyn Network>,
-    ) -> std::result::Result<Live, StopReason> {
-        let give_up = now() + self.reconnect_for;
-        loop {
-            let error = match self.connector.connect(network, None).await {
-                Ok(live) => return Ok(live),
-                Err(e) => e,
-            };
-            debug!("reconnecting: {error}");
-            if now() + RECONNECT_EVERY >= give_up {
-                return Err(StopReason::Lost(error.to_string()));
-            }
-            sleep(RECONNECT_EVERY).await;
+async fn reconnect(
+    connector: &mut Connector,
+    network: &Rc<dyn Network>,
+    limit: Duration,
+) -> std::result::Result<Live, StopReason> {
+    let give_up = now() + limit;
+    loop {
+        let error = match connector.connect(network, None).await {
+            Ok(live) => return Ok(live),
+            Err(e) => e,
+        };
+        debug!("reconnecting: {error}");
+        if now() + RECONNECT_EVERY >= give_up {
+            return Err(StopReason::Lost(error.to_string()));
         }
+        sleep(RECONNECT_EVERY).await;
     }
 }
 

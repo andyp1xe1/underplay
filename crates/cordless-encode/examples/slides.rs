@@ -9,11 +9,10 @@
 #![allow(clippy::disallowed_methods)]
 
 use std::io::Write;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cordless_encode::{start, Format, Frame, Options};
-use cordless_send::{connect, find, Code, Event, Prompts, Receiver, Request};
+use cordless_send::{connect, find, Code, Event, Prompts, Receiver};
 
 struct Terminal;
 
@@ -40,25 +39,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok(r) => r,
         Err(_) => find(&name, Duration::from_secs(10))?,
     };
-    let session = Arc::new(connect(&receiver, Default::default(), &mut Terminal)?);
-    let format = session.video_format();
-    let options = Options {
+    let (session, mut video, mut sound) = connect(&receiver, Default::default(), &mut Terminal)?;
+    let format = video.format();
+    let (mut encoder, control, encoded) = start(Options {
         width: format.width.min(1920),
         height: format.height.min(1080),
         fps: format.max_fps.min(30),
         bitrate_kbps: format.bitrate_kbps,
         keyframe_every: format.keyframe_every,
-    };
-    let output = session.clone();
-    let mut encoder = start(options, move |h264, time| {
-        let _ = output.send_h264(h264, time);
     })?;
-    let control = encoder.control();
-    session.on_request(Some(Box::new(move |request| match request {
-        Request::Keyframe => control.request_keyframe(),
-        Request::Bitrate { kbps } => control.set_bitrate(kbps),
-        _ => {}
-    })));
+    let sender = std::thread::spawn(move || -> cordless_send::Result<()> {
+        for (h264, time) in encoded {
+            let _ = video.send(&h264, time)?;
+        }
+        Ok(())
+    });
     println!("Encoding with {}", encoder.name());
 
     let mut picture = vec![0u8; W * H * 4];
@@ -76,18 +71,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             frames += 1;
         }
         while Duration::from_millis(10) * beeps <= time {
-            session.send_sound(&beep(beeps), Duration::from_millis(10) * beeps)?;
+            sound.send(&beep(beeps), Duration::from_millis(10) * beeps)?;
             beeps += 1;
         }
         while let Some(event) = session.next_event(Duration::ZERO) {
             println!("{:6.1?}  {event:?}", begin.elapsed());
-            if let Event::Stopped(_) = event {
-                return Ok(());
+            match event {
+                Event::Keyframe => control.request_keyframe(),
+                Event::Bitrate { kbps } => control.set_bitrate(kbps),
+                Event::Stopped(_) => return Ok(()),
+                _ => {}
             }
         }
         std::thread::sleep(Duration::from_millis(33).saturating_sub(begin.elapsed() - time));
     }
     drop(encoder);
+    let _ = sender.join();
     session.stop();
     println!("Pushed {frames} pictures in {:.1?}", begin.elapsed());
     Ok(())

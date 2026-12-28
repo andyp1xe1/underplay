@@ -50,6 +50,19 @@ Each layer depends only on the layers below it.
 - `system/crypto` is the only module that uses crypto libraries.
 
 
+### Threads
+
+`connect` returns three parts. Each is used by one thread at a time and can be moved to another.
+
+| Part | Use |
+|---|---|
+| `Session` | Events, including keyframe and bitrate requests to the encoder. Dropping it ends the session |
+| `Video` | H.264 input |
+| `Sound` | PCM input |
+
+They reach the session thread through channels. There are no locks. The only shared state is a flag
+that drops frames until the next keyframe.
+
 ### Session
 
 These tasks run concurrently on the session thread. The first one to finish ends the session or
@@ -110,6 +123,9 @@ trait Backend {
 - Intel drivers on Windows ignore bitrate changes while encoding, so the encoder is drained and
   configured again.
 - A backend is opened, used and dropped on the encoder's thread.
+- `start` returns `Encoder` (frames), `Control` (keyframe and bitrate requests) and `Encoded`
+  (output), for up to three threads.
+- The newest frame waits for the encoder behind a lock, because a newer one replaces it.
 - Encoders are tested with three frames before use, because drivers can list encoders that do
   not work.
 - Letterboxing runs on the CPU. The AMD VA-API scaler leaves borders uninitialized.

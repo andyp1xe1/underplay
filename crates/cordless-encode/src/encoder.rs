@@ -42,7 +42,7 @@ pub(crate) struct Settings {
     pub keyframe_every: u32,
 }
 
-pub(crate) type Output = Arc<dyn Fn(&[u8], Duration) + Send + Sync>;
+pub(crate) type Output = mpsc::Sender<(Vec<u8>, Duration)>;
 
 pub(crate) trait Backend {
     fn name(&self) -> &str;
@@ -68,17 +68,15 @@ fn prove_within(
     settings: &Settings,
     start: impl FnOnce(Output) -> Result<Box<dyn Backend>>,
 ) -> Result<()> {
-    let (tx, rx) = mpsc::channel();
-    let mut encoder = start(Arc::new(move |h264: &[u8], _| {
-        let _ = tx.send(h264.starts_with(&[0, 0, 0, 1]) || h264.starts_with(&[0, 0, 1]));
-    }))?;
+    let (output, encoded) = mpsc::channel();
+    let mut encoder = start(output)?;
     let black = Picture::black(settings.width, settings.height);
     for i in 0..3 {
         encoder.encode(&black, Duration::from_millis(33 * i), i == 0)?;
     }
-    match rx.recv_timeout(limit) {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(Error::Failed("output is not Annex B H.264".into())),
+    match encoded.recv_timeout(limit) {
+        Ok((h264, _)) if h264.starts_with(&[0, 0, 0, 1]) || h264.starts_with(&[0, 0, 1]) => Ok(()),
+        Ok(_) => Err(Error::Failed("output is not Annex B H.264".into())),
         Err(_) => {
             encoder.encode(&black, Duration::from_millis(100), false)?;
             Err(Error::Failed("no output".into()))
@@ -124,13 +122,7 @@ pub struct Encoder {
 }
 
 /// Starts the first hardware encoder that works.
-///
-/// `output` receives each encoded frame in Annex B format with its capture time. It is called
-/// on other threads.
-pub fn start(
-    options: Options,
-    output: impl Fn(&[u8], Duration) + Send + Sync + 'static,
-) -> Result<Encoder> {
+pub fn start(options: Options) -> Result<(Encoder, Control, Encoded)> {
     let fps = options.fps.max(1);
     let settings = Settings {
         width: options.width.max(64) & !1,
@@ -139,11 +131,12 @@ pub fn start(
         bitrate_kbps: options.bitrate_kbps,
         keyframe_every: ((fps as f64 * options.keyframe_every.as_secs_f64()) as u32).max(1),
     };
-    start_with(settings, Arc::new(output), platform::open)
+    start_with(settings, platform::open)
 }
 
 #[allow(clippy::disallowed_methods)]
-fn start_with(settings: Settings, output: Output, open: Open) -> Result<Encoder> {
+fn start_with(settings: Settings, open: Open) -> Result<(Encoder, Control, Encoded)> {
+    let (output, encoded) = mpsc::channel();
     let screen = (settings.width, settings.height);
     let rate = RateLimit::new(settings.fps);
     let shared = Arc::new(Shared::default());
@@ -174,13 +167,15 @@ fn start_with(settings: Settings, output: Output, open: Open) -> Result<Encoder>
         .recv()
         .unwrap_or_else(|_| Err(Error::Failed("the encoder thread ended".into())))?;
     info!("encoding {}x{} with {name}", screen.0, screen.1);
-    Ok(Encoder {
+    let control = Control(shared.clone());
+    let encoder = Encoder {
         shared,
         worker: Some(worker),
         name,
         rate,
         screen,
-    })
+    };
+    Ok((encoder, control, Encoded(encoded)))
 }
 
 impl Encoder {
@@ -201,11 +196,6 @@ impl Encoder {
         Ok(())
     }
 
-    /// Returns a handle that can be moved to other threads.
-    pub fn control(&self) -> Control {
-        Control(self.shared.clone())
-    }
-
     /// Name of the encoder in use, e.g. `vah264enc`.
     pub fn name(&self) -> &str {
         &self.name
@@ -213,7 +203,6 @@ impl Encoder {
 }
 
 /// Changes a running [`Encoder`].
-#[derive(Clone)]
 pub struct Control(Arc<Shared>);
 
 impl Control {
@@ -225,6 +214,19 @@ impl Control {
     /// Changes the bitrate.
     pub fn set_bitrate(&self, kbps: u32) {
         self.0.change(|slot| slot.bitrate = Some(kbps));
+    }
+}
+
+/// Encoded frames of an [`Encoder`], in Annex B format, with their capture times.
+///
+/// Waits for the next frame. Ends when the encoder is dropped or fails.
+pub struct Encoded(mpsc::Receiver<(Vec<u8>, Duration)>);
+
+impl Iterator for Encoded {
+    type Item = (Vec<u8>, Duration);
+
+    fn next(&mut self) -> Option<(Vec<u8>, Duration)> {
+        self.0.recv().ok()
     }
 }
 
@@ -322,33 +324,28 @@ mod tests {
 
     const MAX_LAG: usize = 2;
 
-    #[derive(Default)]
     struct Sent {
-        frames: Mutex<Vec<(Vec<u8>, Duration)>>,
-        arrived: Condvar,
+        encoded: mpsc::Receiver<(Vec<u8>, Duration)>,
+        frames: Vec<(Vec<u8>, Duration)>,
     }
 
     impl Sent {
-        fn output(self: &Arc<Self>) -> Output {
-            let sent = self.clone();
-            Arc::new(move |h264, time| {
-                lock(&sent.frames).push((h264.to_vec(), time));
-                sent.arrived.notify_all();
-            })
+        fn new() -> (Output, Sent) {
+            let (output, encoded) = mpsc::channel();
+            let frames = Vec::new();
+            (output, Sent { encoded, frames })
         }
 
-        fn wait_for(&self, frames: usize) -> MutexGuard<'_, Vec<(Vec<u8>, Duration)>> {
-            let limit = Duration::from_secs(5);
-            let (sent, timeout) = self
-                .arrived
-                .wait_timeout_while(lock(&self.frames), limit, |s| s.len() < frames)
-                .unwrap();
-            assert!(!timeout.timed_out(), "{} of {frames} frames", sent.len());
-            sent
+        fn wait_for(&mut self, frames: usize) {
+            while self.frames.len() < frames {
+                let next = self.encoded.recv_timeout(Duration::from_secs(5));
+                self.frames.push(next.unwrap());
+            }
         }
 
-        fn data(&self) -> Vec<Vec<u8>> {
-            lock(&self.frames).iter().map(|s| s.0.clone()).collect()
+        fn data(&mut self) -> Vec<Vec<u8>> {
+            self.frames.extend(self.encoded.try_iter());
+            self.frames.iter().map(|s| s.0.clone()).collect()
         }
     }
 
@@ -362,7 +359,8 @@ mod tests {
             if p.data[0] == 66 {
                 return Err(Error::Failed("broken".into()));
             }
-            (self.0)(&[keyframe as u8, p.data[0], self.1], time);
+            let frame = vec![keyframe as u8, p.data[0], self.1];
+            self.0.send((frame, time)).unwrap();
             Ok(())
         }
         fn set_bitrate(&mut self, kbps: u32) {
@@ -387,9 +385,8 @@ mod tests {
         }
     }
 
-    fn worker() -> (Arc<Sent>, Worker) {
-        let sent = Arc::new(Sent::default());
-        let output = sent.output();
+    fn worker() -> (Sent, Worker) {
+        let (output, sent) = Sent::new();
         let worker = Worker {
             shared: Arc::default(),
             settings: settings(),
@@ -416,7 +413,7 @@ mod tests {
 
     #[test]
     fn applies_changes_without_new_frames() {
-        let (sent, mut w) = worker();
+        let (mut sent, mut w) = worker();
         let now = Instant::now();
         w.step(new(1, 0), now).unwrap();
         w.step(Work::default(), now).unwrap();
@@ -456,7 +453,8 @@ mod tests {
         let not_h264 = prove(&|output| fake(&settings(), output));
         assert_eq!(not_h264, Err(failed("output is not Annex B H.264")));
         let h264 = prove(&|output| {
-            output(&[0, 0, 0, 1, 0x67], Duration::ZERO);
+            let frame = vec![0, 0, 0, 1, 0x67];
+            output.send((frame, Duration::ZERO)).unwrap();
             Ok(Box::new(Silent(None)))
         });
         assert_eq!(h264, Ok(()));
@@ -464,7 +462,7 @@ mod tests {
 
     #[test]
     fn restarts_with_a_keyframe_after_a_failure() {
-        let (sent, mut w) = worker();
+        let (mut sent, mut w) = worker();
         for shade in [1, 66, 2, 3] {
             w.step(new(shade, 0), Instant::now()).unwrap();
         }
@@ -481,25 +479,26 @@ mod tests {
 
     #[test]
     fn its_thread_wakes_for_frames_changes_and_repeats() {
-        let sent = Arc::new(Sent::default());
-        let mut e = start_with(settings(), sent.output(), fake).unwrap();
+        let (mut e, control, mut encoded) = start_with(settings(), fake).unwrap();
         assert_eq!(e.name(), "fake");
         let data = [1; 16 * 16 * 4];
         let time = Duration::from_millis(7);
         e.push(&Frame::new(&data, 16, 16, Format::Bgra), time)
             .unwrap();
-        assert_eq!(*sent.wait_for(1), [(vec![1, 1, 60], time)]);
-        e.control().request_keyframe();
-        assert_eq!(sent.wait_for(2)[1].0, [1, 1, 60]);
-        let repeated = sent.wait_for(3)[2].clone();
+        assert_eq!(encoded.next(), Some((vec![1, 1, 60], time)));
+        control.request_keyframe();
+        assert_eq!(encoded.next().unwrap().0, [1, 1, 60]);
+        let repeated = encoded.next().unwrap();
         assert_eq!(repeated.0, [0, 1, 60]);
         assert!(repeated.1 >= Duration::from_millis(200));
+        drop(e);
+        assert_eq!(encoded.next(), None);
     }
 
     #[test]
     #[ignore]
     fn encodes_on_real_hardware() {
-        let sent = Arc::new(Sent::default());
+        let (output, mut sent) = Sent::new();
         let settings = Settings {
             width: 1280,
             height: 720,
@@ -507,7 +506,7 @@ mod tests {
             bitrate_kbps: 4000,
             keyframe_every: 300,
         };
-        let mut e = platform::open(&settings, sent.output()).unwrap();
+        let mut e = platform::open(&settings, output).unwrap();
         println!("{}", e.name());
         for i in 0..60u64 {
             let (w, h) = if i < 30 { (800, 600) } else { (1920, 1080) };
@@ -525,11 +524,11 @@ mod tests {
                 .unwrap();
             e.encode(&p, Duration::from_millis(33 * i), i == 0 || i == 45)
                 .unwrap();
-            drop(sent.wait_for((i as usize).saturating_sub(MAX_LAG)));
+            sent.wait_for((i as usize).saturating_sub(MAX_LAG));
         }
-        drop(sent.wait_for(60));
+        sent.wait_for(60);
         drop(e);
-        let got = lock(&sent.frames);
+        let got = sent.frames;
         if let Some(file) = std::env::var_os("CORDLESS_DUMP") {
             let video: Vec<u8> = got.iter().flat_map(|g| g.0.clone()).collect();
             std::fs::write(file, video).unwrap();
@@ -556,7 +555,7 @@ mod tests {
     #[test]
     #[ignore]
     fn changes_the_bitrate_on_real_hardware() {
-        let sent = Arc::new(Sent::default());
+        let (output, mut sent) = Sent::new();
         let settings = Settings {
             width: 1280,
             height: 720,
@@ -564,7 +563,7 @@ mod tests {
             bitrate_kbps: 6000,
             keyframe_every: 300,
         };
-        let mut e = platform::open(&settings, sent.output()).unwrap();
+        let mut e = platform::open(&settings, output).unwrap();
         let mut seed = 1u32;
         let noise: Vec<Picture> = (0..4)
             .map(|_| {
@@ -584,9 +583,9 @@ mod tests {
             }
             let time = Duration::from_millis(33 * i as u64);
             e.encode(&noise[i % 4], time, i == 0).unwrap();
-            drop(sent.wait_for(i.saturating_sub(MAX_LAG)));
+            sent.wait_for(i.saturating_sub(MAX_LAG));
         }
-        drop(sent.wait_for(120));
+        sent.wait_for(120);
         drop(e);
         let got: Vec<usize> = sent.data().iter().map(Vec::len).collect();
         assert_eq!(got.len(), 120);

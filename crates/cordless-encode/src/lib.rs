@@ -11,9 +11,12 @@
 //! # use std::time::Duration;
 //! use cordless_encode::{start, Format, Frame, Options};
 //!
-//! let mut encoder = start(Options::default(), |h264, time| {
-//!     println!("{} bytes at {time:?}", h264.len());
-//! })?;
+//! let (mut encoder, _control, encoded) = start(Options::default())?;
+//! std::thread::spawn(|| {
+//!     for (h264, time) in encoded {
+//!         println!("{} bytes at {time:?}", h264.len());
+//!     }
+//! });
 //! # let pixels = vec![0u8; 1280 * 720 * 4];
 //! encoder.push(&Frame::new(&pixels, 1280, 720, Format::Bgra), Duration::ZERO)?;
 //! # Ok::<(), cordless_encode::Error>(())
@@ -41,7 +44,7 @@ mod platform;
 mod progress;
 mod schedule;
 
-pub use encoder::{start, Control, Encoder, Options};
+pub use encoder::{start, Control, Encoded, Encoder, Options};
 pub use frame::{Format, Frame};
 
 /// Error returned by this crate.

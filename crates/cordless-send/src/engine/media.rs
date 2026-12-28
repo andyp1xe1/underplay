@@ -16,7 +16,7 @@ use crate::airplay::sending::{Datagram, Notice, Sending};
 use crate::airplay::time::Timestamp;
 use crate::airplay::video::AccessUnit;
 use crate::error::{Error, ErrorKind, Result};
-use crate::types::{Event, Request, StopReason};
+use crate::types::{Event, StopReason};
 
 const FEEDBACK_EVERY: Duration = Duration::from_secs(2);
 const FEEDBACK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -44,11 +44,11 @@ impl<'a> Output<'a> {
         let result = change(&mut sending);
         while let Some(notice) = sending.next_notice() {
             match notice {
-                Notice::Live => self.front.events.put(Event::Live),
+                Notice::Live => self.front.put(Event::Live),
                 Notice::NeedsKeyframe => self.front.require_keyframe(),
                 Notice::Bitrate(kbps) => {
                     info!("bitrate {kbps} kbit/s");
-                    self.front.requests.put(Request::Bitrate { kbps });
+                    self.front.put(Event::Bitrate { kbps });
                 }
             }
         }

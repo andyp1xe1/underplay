@@ -80,12 +80,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let began = Instant::now();
-    let session = connect(&receiver, Options::default(), &mut Terminal)?;
-    println!(
-        "Connected in {:.1?}: {:?}",
-        began.elapsed(),
-        session.video_format()
-    );
+    let (session, mut video, mut sound) = connect(&receiver, Options::default(), &mut Terminal)?;
+    println!("Connected in {:.1?}: {:?}", began.elapsed(), video.format());
 
     let mut pictures = Pictures::new(std::io::stdin().lock());
     let (mut sent, mut dropped, mut heard) = (0u32, 0u32, 0u32);
@@ -93,12 +89,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     while let Some(picture) = pictures.next()? {
         let time = Duration::from_secs(1) * (sent + dropped) / fps;
         std::thread::sleep((began + time).saturating_duration_since(Instant::now()));
-        match session.send_h264(&picture, time)? {
+        match video.send(&picture, time)? {
             Sent::Queued => sent += 1,
             Sent::Dropped => dropped += 1,
         }
         while Duration::from_millis(10) * heard <= time {
-            session.send_sound(&beep(heard), Duration::from_millis(10) * heard)?;
+            sound.send(&beep(heard), Duration::from_millis(10) * heard)?;
             heard += 1;
         }
         while let Some(event) = session.next_event(Duration::ZERO) {
