@@ -3,6 +3,8 @@
 //! - Doc comments: crate roots and public items.
 //! - Plain comments: file headers, and directly above a `const` or `static`.
 
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
+
 use std::collections::HashSet;
 use std::ops::Range;
 

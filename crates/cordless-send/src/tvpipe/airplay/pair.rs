@@ -541,7 +541,7 @@ mod tests {
         let fake = lg();
         let mut c = connect_auth(
             fake.addr,
-            &Identity::generate().unwrap(),
+            &Identity::new(&mut crate::system::random::SystemRandom).unwrap(),
             Auth::Transient,
             true,
             IO_TIMEOUT,
@@ -551,8 +551,12 @@ mod tests {
         assert_eq!(setups(&fake), 2);
         // Apple order against it: HKP 4 is rejected at M1, HKP 3 works.
         let fake = lg();
-        let mut c =
-            connect_with(fake.addr, &Identity::generate().unwrap(), Auth::Transient).unwrap();
+        let mut c = connect_with(
+            fake.addr,
+            &Identity::new(&mut crate::system::random::SystemRandom).unwrap(),
+            Auth::Transient,
+        )
+        .unwrap();
         get_info(&mut c.client).unwrap();
         assert_eq!(setups(&fake), 3);
         // Empty transient password: 3939 fails at M4, the retry works.
@@ -560,8 +564,12 @@ mod tests {
             transient_pin: String::new(),
             ..Config::default()
         });
-        let mut c =
-            connect_with(fake.addr, &Identity::generate().unwrap(), Auth::Transient).unwrap();
+        let mut c = connect_with(
+            fake.addr,
+            &Identity::new(&mut crate::system::random::SystemRandom).unwrap(),
+            Auth::Transient,
+        )
+        .unwrap();
         get_info(&mut c.client).unwrap();
         assert_eq!(setups(&fake), 4);
         // Neither HKP accepted: an error after two M1 tries.
@@ -569,8 +577,12 @@ mod tests {
             transient_hkp: "9".into(),
             ..Config::default()
         });
-        let err =
-            connect_with(fake.addr, &Identity::generate().unwrap(), Auth::Transient).unwrap_err();
+        let err = connect_with(
+            fake.addr,
+            &Identity::new(&mut crate::system::random::SystemRandom).unwrap(),
+            Auth::Transient,
+        )
+        .unwrap_err();
         assert_eq!(err.kind(), ErrorKind::Auth, "{err}");
         assert_eq!(setups(&fake), 2);
     }

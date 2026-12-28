@@ -1,9 +1,11 @@
 pub(crate) mod srp;
 
 use aes::cipher::{KeyIvInit, StreamCipher};
-use ring::rand::{SecureRandom, SystemRandom};
 use ring::signature::KeyPair;
-use ring::{aead, agreement, digest, hkdf, signature};
+use ring::{aead, digest, hkdf, signature};
+use x25519_dalek::{x25519, X25519_BASEPOINT_BYTES};
+
+use super::random::Random;
 
 pub(crate) type Key = [u8; 32];
 pub(crate) type Hash = [u8; 64];
@@ -17,14 +19,6 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.0)
     }
-}
-
-pub(crate) fn random<const N: usize>() -> Result<[u8; N]> {
-    let mut out = [0; N];
-    SystemRandom::new()
-        .fill(&mut out)
-        .map_err(|_| Error("system random number generator failed"))?;
-    Ok(out)
 }
 
 pub(crate) fn sha512(parts: &[&[u8]]) -> Hash {
@@ -102,8 +96,8 @@ pub(crate) struct Ed25519KeyPair {
 }
 
 impl Ed25519KeyPair {
-    pub(crate) fn new() -> Result<Ed25519KeyPair> {
-        Ed25519KeyPair::from_seed(&random::<32>()?)
+    pub(crate) fn new(random: &mut dyn Random) -> Result<Ed25519KeyPair> {
+        Ed25519KeyPair::from_seed(&random.bytes::<32>()?)
     }
 
     pub(crate) fn from_seed(seed: &[u8]) -> Result<Ed25519KeyPair> {
@@ -138,29 +132,25 @@ pub(crate) fn ed25519_verify(public_key: &[u8], data: &[u8], signature: &[u8]) -
 }
 
 pub(crate) struct X25519KeyPair {
-    private: agreement::EphemeralPrivateKey,
+    private: Key,
     pub(crate) public: Key,
 }
 
 impl X25519KeyPair {
-    pub(crate) fn new() -> Result<X25519KeyPair> {
-        let failed = |_| Error("x25519: key generation failed");
-        let private =
-            agreement::EphemeralPrivateKey::generate(&agreement::X25519, &SystemRandom::new())
-                .map_err(failed)?;
-        let mut public = [0; 32];
-        public.copy_from_slice(private.compute_public_key().map_err(failed)?.as_ref());
-        Ok(X25519KeyPair { private, public })
+    pub(crate) fn new(random: &mut dyn Random) -> Result<X25519KeyPair> {
+        let private = random.bytes()?;
+        Ok(X25519KeyPair {
+            private,
+            public: x25519(private, X25519_BASEPOINT_BYTES),
+        })
     }
 
-    pub(crate) fn agree(self, peer_public: &[u8]) -> Result<Key> {
-        let theirs = agreement::UnparsedPublicKey::new(&agreement::X25519, peer_public);
-        agreement::agree_ephemeral(self.private, &theirs, |secret| {
-            let mut out = [0; 32];
-            out.copy_from_slice(secret);
-            out
-        })
-        .map_err(|_| Error("x25519: invalid peer key"))
+    pub(crate) fn agree(self, peer_public: &Key) -> Result<Key> {
+        let secret = x25519(self.private, *peer_public);
+        if constant_time_eq(&secret, &[0; 32]) {
+            return Err(Error("x25519: invalid peer key"));
+        }
+        Ok(secret)
     }
 }
 
@@ -192,6 +182,7 @@ pub(crate) fn aes_cbc_decrypt(key: &[u8; 16], start: &[u8; 16], data: &mut [u8])
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::system::random::Seeded;
     use crate::tvpipe::util::vectors;
 
     #[test]
@@ -273,7 +264,7 @@ mod tests {
             assert!(ed25519_verify(&i.public_key()[..31], &data, &signature).is_err());
             assert!(ed25519_verify(&i.public_key(), &data, &signature[..63]).is_err());
         }
-        let i = Ed25519KeyPair::new().unwrap();
+        let i = Ed25519KeyPair::new(&mut Seeded(0)).unwrap();
         assert_eq!(
             Ed25519KeyPair::from_seed(i.seed()).unwrap().public_key(),
             i.public_key()
@@ -282,11 +273,26 @@ mod tests {
     }
 
     #[test]
-    fn x25519_agreement() {
-        let (a, b) = (X25519KeyPair::new().unwrap(), X25519KeyPair::new().unwrap());
-        let (pa, pb) = (a.public, b.public);
-        assert_eq!(a.agree(&pb).unwrap(), b.agree(&pa).unwrap());
-        assert!(X25519KeyPair::new().unwrap().agree(&[1; 31]).is_err());
+    fn x25519_vectors() {
+        struct Fixed(Vec<u8>);
+        impl Random for Fixed {
+            fn fill(&mut self, out: &mut [u8]) -> Result<()> {
+                out.copy_from_slice(&self.0);
+                Ok(())
+            }
+        }
+        for b in vectors::load("crypto/x25519.txt") {
+            let pair = |who: &str| {
+                let p = X25519KeyPair::new(&mut Fixed(b.hex(&format!("{who}_private")))).unwrap();
+                assert_eq!(p.public[..], b.hex(&format!("{who}_public")));
+                p
+            };
+            let (alice, bob) = (pair("alice"), pair("bob"));
+            let (to_alice, to_bob) = (bob.public, alice.public);
+            assert_eq!(alice.agree(&to_alice).unwrap()[..], b.hex("shared"));
+            assert_eq!(bob.agree(&to_bob).unwrap()[..], b.hex("shared"));
+            assert!(pair("alice").agree(&[0; 32]).is_err());
+        }
     }
 
     #[test]

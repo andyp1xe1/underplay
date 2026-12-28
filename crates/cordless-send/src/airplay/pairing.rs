@@ -2,9 +2,10 @@
 
 use crate::system::crypto::srp::SrpClient;
 use crate::system::crypto::{
-    self, ed25519_verify, hkdf_sha512, random, ChaCha20Poly1305, Ed25519KeyPair, Hash, Key, Nonce,
+    self, ed25519_verify, hkdf_sha512, ChaCha20Poly1305, Ed25519KeyPair, Hash, Key, Nonce,
     X25519KeyPair,
 };
+use crate::system::random::Random;
 use crate::wire::tlv::{tag, Tlv};
 use crate::wire::Malformed;
 
@@ -67,16 +68,16 @@ impl std::fmt::Debug for Identity {
 }
 
 impl Identity {
-    pub(crate) fn generate() -> Result<Identity> {
+    pub(crate) fn new(random: &mut dyn Random) -> Result<Identity> {
         Ok(Identity {
-            id: random_uuid()?.to_uppercase(),
-            key: Ed25519KeyPair::new()?,
+            id: uuid(random)?.to_uppercase(),
+            key: Ed25519KeyPair::new(random)?,
         })
     }
 }
 
-pub(crate) fn random_uuid() -> Result<String> {
-    let mut b: [u8; 16] = random()?;
+pub(crate) fn uuid(random: &mut dyn Random) -> Result<String> {
+    let mut b: [u8; 16] = random.bytes()?;
     b[6] = b[6] & 0x0f | 0x40;
     b[8] = b[8] & 0x3f | 0x80;
     let hex: String = b.iter().map(|b| format!("{b:02x}")).collect();
@@ -166,9 +167,13 @@ impl SetupChallenge {
         Ok(SetupChallenge(response(m2, 2)?))
     }
 
-    pub(crate) fn answer(&self, code: &str) -> Result<(SetupProof, Vec<u8>)> {
+    pub(crate) fn answer(
+        &self,
+        code: &str,
+        random: &mut dyn Random,
+    ) -> Result<(SetupProof, Vec<u8>)> {
         let salt = required(&self.0, tag::SALT)?;
-        let srp = SrpClient::new(code, salt, required(&self.0, tag::PUBLIC_KEY)?)?;
+        let srp = SrpClient::new(code, salt, required(&self.0, tag::PUBLIC_KEY)?, random)?;
         let m3 = message(3)
             .with(tag::PUBLIC_KEY, srp.public)
             .with(tag::PROOF, srp.proof);
@@ -223,8 +228,8 @@ impl SetupKey {
 pub(crate) struct Verify(X25519KeyPair);
 
 impl Verify {
-    pub(crate) fn start() -> Result<(Verify, Vec<u8>)> {
-        let pair = X25519KeyPair::new()?;
+    pub(crate) fn start(random: &mut dyn Random) -> Result<(Verify, Vec<u8>)> {
+        let pair = X25519KeyPair::new(random)?;
         let m1 = message(1).with(tag::PUBLIC_KEY, pair.public);
         Ok((Verify(pair), m1.to_bytes()))
     }
@@ -275,6 +280,7 @@ fn verify_proof(
 mod tests {
     use super::*;
     use crate::airplay::keys::ChannelKeys;
+    use crate::system::random::Seeded;
     use crate::tvpipe::util::vectors::{self, Block};
 
     fn identity(b: &Block, who: &str) -> Identity {
@@ -350,7 +356,7 @@ mod tests {
 
     #[test]
     fn uuids_are_version_4() {
-        let id = Identity::generate().unwrap().id;
+        let id = Identity::new(&mut Seeded(0)).unwrap().id;
         assert_eq!((id.len(), &id[14..15]), (36, "4"));
         assert!("89AB".contains(&id[19..20]), "{id}");
     }

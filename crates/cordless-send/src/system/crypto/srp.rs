@@ -8,7 +8,8 @@
 use crypto_bigint::modular::{FixedMontyForm, FixedMontyParams};
 use crypto_bigint::{Odd, U3072, U512};
 
-use super::{constant_time_eq, random, sha512, Error, Hash, Result};
+use super::{constant_time_eq, sha512, Error, Hash, Result};
+use crate::system::random::Random;
 
 const USERNAME: &[u8] = b"Pair-Setup";
 const LEN: usize = 384;
@@ -43,10 +44,15 @@ pub(crate) struct SrpClient {
 }
 
 impl SrpClient {
-    pub(crate) fn new(password: &str, salt: &[u8], peer_public: &[u8]) -> Result<SrpClient> {
+    pub(crate) fn new(
+        password: &str,
+        salt: &[u8],
+        peer_public: &[u8],
+        random: &mut dyn Random,
+    ) -> Result<SrpClient> {
         for _ in 0..MAX_ATTEMPTS {
             let (p, full_length) =
-                SrpClient::with_private(USERNAME, password, salt, peer_public, &random()?)?;
+                SrpClient::with_private(USERNAME, password, salt, peer_public, &random.bytes()?)?;
             if full_length {
                 return Ok(p);
             }
@@ -164,12 +170,12 @@ pub(crate) struct SrpServer {
 
 #[cfg(test)]
 impl SrpServer {
-    pub(crate) fn new(password: &str) -> SrpServer {
+    pub(crate) fn new(password: &str, random: &mut dyn Random) -> SrpServer {
         SrpServer::with_private(
             USERNAME,
             password,
-            &random::<16>().unwrap(),
-            &random().unwrap(),
+            &random.bytes::<16>().unwrap(),
+            &random.bytes().unwrap(),
         )
     }
 
@@ -210,6 +216,7 @@ impl SrpServer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::system::random::Seeded;
     use crate::tvpipe::util::vectors;
 
     #[test]
@@ -245,13 +252,13 @@ mod tests {
 
     #[test]
     fn round_trip_and_wrong_password() {
-        let server = SrpServer::new("1234");
-        let right = SrpClient::new("1234", &server.salt, &server.public).unwrap();
+        let server = SrpServer::new("1234", &mut Seeded(0));
+        let right = SrpClient::new("1234", &server.salt, &server.public, &mut Seeded(9)).unwrap();
         assert_ne!(right.public[0], 0);
         let (proof, secret) = server.verify(&right.public, &right.proof).unwrap().unwrap();
         assert_eq!(right.verify(&proof), Some(secret));
 
-        let wrong = SrpClient::new("4321", &server.salt, &server.public).unwrap();
+        let wrong = SrpClient::new("4321", &server.salt, &server.public, &mut Seeded(9)).unwrap();
         assert!(server
             .verify(&wrong.public, &wrong.proof)
             .unwrap()
@@ -269,7 +276,7 @@ mod tests {
             &[1; 600],
             &[],
         ] {
-            assert!(SrpClient::new("1234", &[1; 16], bad).is_err());
+            assert!(SrpClient::new("1234", &[1; 16], bad, &mut Seeded(9)).is_err());
         }
     }
 }

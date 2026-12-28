@@ -6,10 +6,9 @@ use std::time::{Duration, Instant};
 use cordless_send::{Request, Session};
 
 use crate::frame::{Frame, Picture};
+use crate::schedule::{RateLimit, Schedule};
 use crate::{platform, Error, Result};
 
-// Receivers expect a continuous stream.
-const REPEAT_AFTER: Duration = Duration::from_millis(200);
 const TICK: Duration = Duration::from_millis(20);
 
 /// Encoder options.
@@ -75,7 +74,6 @@ struct Shared {
 #[derive(Default)]
 struct Slot {
     picture: Option<(Picture, Duration)>,
-    last: Option<Duration>,
     failed: Option<Error>,
 }
 
@@ -84,7 +82,7 @@ pub struct Encoder {
     shared: Arc<Shared>,
     worker: Option<JoinHandle<()>>,
     name: String,
-    min_gap: Duration,
+    rate: Mutex<RateLimit>,
     screen: (u32, u32),
 }
 
@@ -105,8 +103,8 @@ pub fn start(session: &Arc<Session>, options: Options) -> Result<Encoder> {
     start_with(session.clone(), settings, platform::open)
 }
 
+#[allow(clippy::disallowed_methods)]
 fn start_with(target: Arc<dyn Target>, settings: Settings, open: Open) -> Result<Encoder> {
-    let min_gap = Duration::from_secs(1) * 4 / (settings.fps * 5);
     let output: Output = {
         let target = target.clone();
         Arc::new(move |h264, time| target.send(h264, time))
@@ -118,6 +116,7 @@ fn start_with(target: Arc<dyn Target>, settings: Settings, open: Open) -> Result
         settings.width, settings.height
     );
     let screen = (settings.width, settings.height);
+    let rate = Mutex::new(RateLimit::new(settings.fps));
     let shared = Arc::new(Shared::default());
     let worker = Worker {
         shared: shared.clone(),
@@ -126,6 +125,7 @@ fn start_with(target: Arc<dyn Target>, settings: Settings, open: Open) -> Result
         open,
         output,
         backend,
+        schedule: Schedule::new(),
     };
     let worker = std::thread::Builder::new()
         .name("cordless-encode".into())
@@ -135,7 +135,7 @@ fn start_with(target: Arc<dyn Target>, settings: Settings, open: Open) -> Result
         shared,
         worker: Some(worker),
         name,
-        min_gap,
+        rate,
         screen,
     })
 }
@@ -148,15 +148,11 @@ impl Encoder {
     /// - Only the latest frame is kept if the encoder is busy.
     /// - The last frame is repeated every 200 ms if no new one arrives.
     pub fn push(&self, frame: &Frame<'_>, time: Duration) -> Result<()> {
-        {
-            let mut slot = lock(&self.shared.next);
-            if let Some(e) = &slot.failed {
-                return Err(e.clone());
-            }
-            if slot.last.is_some_and(|t| time < t + self.min_gap) {
-                return Ok(());
-            }
-            slot.last = Some(time);
+        if let Some(e) = &lock(&self.shared.next).failed {
+            return Err(e.clone());
+        }
+        if !lock(&self.rate).accept(time) {
+            return Ok(());
         }
         let picture = frame.to_picture(self.screen)?;
         lock(&self.shared.next).picture = Some((picture, time));
@@ -191,75 +187,58 @@ struct Worker {
     open: Open,
     output: Output,
     backend: Box<dyn Backend>,
-}
-
-struct Current {
-    picture: Picture,
-    time: Duration,
-    at: Instant,
+    schedule: Schedule<Picture>,
 }
 
 impl Worker {
+    #[allow(clippy::disallowed_methods)]
     fn run(mut self) {
-        let mut current: Option<Current> = None;
-        let mut keyframe = true;
         while !self.shared.stop.load(Ordering::Acquire) {
-            let new = {
-                let slot = lock(&self.shared.next);
-                self.shared
-                    .arrived
-                    .wait_timeout_while(slot, TICK, |s| {
-                        s.picture.is_none() && !self.shared.stop.load(Ordering::Acquire)
-                    })
-                    .unwrap_or_else(|e| e.into_inner())
-                    .0
-                    .picture
-                    .take()
-            };
-            while let Some(request) = self.target.request() {
-                match request {
-                    Request::Keyframe => keyframe = true,
-                    Request::Bitrate { kbps } => {
-                        self.settings.bitrate_kbps = kbps;
-                        self.backend.set_bitrate(kbps);
-                    }
-                    _ => {}
-                }
+            let new = self.wait();
+            if let Err(e) = self.step(new, Instant::now()) {
+                error!("{e}");
+                lock(&self.shared.next).failed = Some(e);
+                return;
             }
-            let now = Instant::now();
-            let due = match (new, current.take()) {
-                (Some((picture, time)), old) => Current {
-                    picture,
-                    time: old.map_or(time, |o| time.max(o.time + Duration::from_millis(1))),
-                    at: now,
-                },
-                (None, Some(old)) if keyframe || now - old.at >= REPEAT_AFTER => Current {
-                    time: old.time + (now - old.at).max(Duration::from_millis(1)),
-                    at: now,
-                    ..old
-                },
-                (None, old) => {
-                    current = old;
-                    continue;
-                }
-            };
-            match self.backend.encode(&due.picture, due.time, keyframe) {
-                Ok(()) => keyframe = false,
-                Err(e) => {
-                    warn!("{}: {e}; restarting", self.backend.name());
-                    match (self.open)(&self.settings, self.output.clone()) {
-                        Ok(b) => self.backend = b,
-                        Err(again) => {
-                            error!("{again}");
-                            lock(&self.shared.next).failed = Some(Error::Failed(e.to_string()));
-                            return;
-                        }
-                    }
-                    keyframe = true;
-                }
-            }
-            current = Some(due);
         }
+    }
+
+    fn wait(&self) -> Option<(Picture, Duration)> {
+        let slot = lock(&self.shared.next);
+        self.shared
+            .arrived
+            .wait_timeout_while(slot, TICK, |s| {
+                s.picture.is_none() && !self.shared.stop.load(Ordering::Acquire)
+            })
+            .unwrap_or_else(|e| e.into_inner())
+            .0
+            .picture
+            .take()
+    }
+
+    fn step(&mut self, new: Option<(Picture, Duration)>, now: Instant) -> Result<()> {
+        while let Some(request) = self.target.request() {
+            match request {
+                Request::Keyframe => self.schedule.request_keyframe(),
+                Request::Bitrate { kbps } => {
+                    self.settings.bitrate_kbps = kbps;
+                    self.backend.set_bitrate(kbps);
+                }
+                _ => {}
+            }
+        }
+        let Some(due) = self.schedule.next(new, now) else {
+            return Ok(());
+        };
+        match self.backend.encode(due.picture, due.time, due.keyframe) {
+            Ok(()) => self.schedule.keyframe_encoded(),
+            Err(e) => {
+                warn!("{}: {e}; restarting", self.backend.name());
+                self.backend = (self.open)(&self.settings, self.output.clone())?;
+                self.schedule.request_keyframe();
+            }
+        }
+        Ok(())
     }
 }
 
@@ -309,76 +288,92 @@ mod tests {
         )))
     }
 
-    fn started() -> (Arc<FakeTarget>, Encoder) {
-        let target = Arc::new(FakeTarget::default());
-        let settings = Settings {
+    fn settings() -> Settings {
+        Settings {
             width: 64,
             height: 64,
             fps: 30,
             bitrate_kbps: 6000,
             keyframe_every: 15,
+        }
+    }
+
+    fn worker() -> (Arc<FakeTarget>, Worker) {
+        let target = Arc::new(FakeTarget::default());
+        let output: Output = {
+            let target = target.clone();
+            Arc::new(move |h264, time| target.send(h264, time))
         };
-        let encoder = start_with(target.clone(), settings, fake).unwrap();
-        (target, encoder)
+        let worker = Worker {
+            shared: Arc::default(),
+            target: target.clone(),
+            settings: settings(),
+            open: fake,
+            backend: fake(&settings(), output.clone()).unwrap(),
+            output,
+            schedule: Schedule::new(),
+        };
+        (target, worker)
     }
 
-    fn push(e: &Encoder, shade: u8, ms: u64) {
+    fn picture(shade: u8, ms: u64) -> Option<(Picture, Duration)> {
         let data = [shade; 16 * 16 * 4];
-        e.push(
-            &Frame::new(&data, 16, 16, Format::Bgra),
-            Duration::from_millis(ms),
-        )
-        .unwrap();
-        std::thread::sleep(Duration::from_millis(40));
+        let picture = Frame::new(&data, 16, 16, Format::Bgra).to_picture((64, 64));
+        Some((picture.unwrap(), Duration::from_millis(ms)))
+    }
+
+    fn sent(target: &FakeTarget) -> Vec<Vec<u8>> {
+        lock(&target.sent).iter().map(|s| s.0.clone()).collect()
     }
 
     #[test]
-    fn repeats_the_last_frame() {
-        let (target, e) = started();
-        push(&e, 1, 1000);
-        std::thread::sleep(Duration::from_millis(600));
-        let sent = lock(&target.sent).clone();
-        assert!((3..=5).contains(&sent.len()), "{sent:?}");
-        assert_eq!(
-            (&sent[0].0[..], sent[0].1),
-            (&[1, 1, 60][..], Duration::from_millis(1000))
-        );
-        assert!(sent[1..].iter().all(|(d, _)| d == &[0, 1, 60]));
-        let gap = sent[1].1 - sent[0].1;
-        assert!((190..300).contains(&gap.as_millis()), "{gap:?}");
-        drop(e);
-        let times: Vec<_> = lock(&target.sent).iter().map(|s| s.1).collect();
-        assert!(times.windows(2).all(|w| w[0] < w[1]));
-    }
-
-    #[test]
-    fn handles_requests_without_new_frames() {
-        let (target, e) = started();
-        push(&e, 1, 0);
+    fn applies_requests_without_new_frames() {
+        let (target, mut w) = worker();
+        let now = Instant::now();
+        w.step(picture(1, 0), now).unwrap();
+        w.step(None, now).unwrap();
         lock(&target.requests).extend([Request::Bitrate { kbps: 3000 }, Request::Keyframe]);
-        std::thread::sleep(Duration::from_millis(80));
-        assert_eq!(lock(&target.sent)[1].0, [1, 1, 30]);
-        drop(e);
-    }
-
-    #[test]
-    fn limits_the_frame_rate() {
-        let (target, e) = started();
-        push(&e, 1, 0);
-        push(&e, 2, 10);
-        push(&e, 3, 33);
-        let shades: Vec<u8> = lock(&target.sent).iter().map(|s| s.0[1]).collect();
-        assert_eq!(shades, [1, 3]);
+        w.step(None, now).unwrap();
+        assert_eq!(sent(&target), [[1, 1, 60], [1, 1, 30]]);
     }
 
     #[test]
     fn restarts_with_a_keyframe_after_a_failure() {
-        let (target, e) = started();
-        push(&e, 1, 0);
-        push(&e, 66, 50);
-        push(&e, 2, 100);
-        let sent = lock(&target.sent).clone();
-        assert_eq!(sent.last().unwrap().0, [1, 2, 60]);
+        let (target, mut w) = worker();
+        let now = Instant::now();
+        for shade in [1, 66, 2, 3] {
+            w.step(picture(shade, 0), now).unwrap();
+        }
+        assert_eq!(sent(&target), [[1, 1, 60], [1, 2, 60], [0, 3, 60]]);
+    }
+
+    #[test]
+    fn stops_when_the_encoder_cannot_restart() {
+        let (_, mut w) = worker();
+        w.open = |_, _| Err(Error::NoEncoder("gone".into()));
+        let result = w.step(picture(66, 0), Instant::now());
+        assert_eq!(result, Err(Error::NoEncoder("gone".into())));
+    }
+
+    #[test]
+    fn encodes_pushed_frames_on_its_thread() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        struct Channel(Mutex<std::sync::mpsc::Sender<Duration>>);
+        impl Target for Channel {
+            fn send(&self, _: &[u8], time: Duration) {
+                let _ = lock(&self.0).send(time);
+            }
+            fn request(&self) -> Option<Request> {
+                None
+            }
+        }
+        let target = Arc::new(Channel(Mutex::new(tx)));
+        let e = start_with(target, settings(), fake).unwrap();
         assert_eq!(e.name(), "fake");
+        let data = [1; 16 * 16 * 4];
+        let time = Duration::from_millis(7);
+        e.push(&Frame::new(&data, 16, 16, Format::Bgra), time)
+            .unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(time));
     }
 }

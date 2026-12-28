@@ -9,6 +9,7 @@ use crate::airplay::pairing::{
 };
 use crate::system::crypto::srp::SrpServer;
 use crate::system::crypto::{ed25519_verify, Ed25519KeyPair, Hash, X25519KeyPair};
+use crate::system::random::SystemRandom;
 use crate::tvpipe::airplay::secure::SecureStream;
 use crate::tvpipe::codec::bplist::Plist;
 use crate::tvpipe::error::Result;
@@ -280,7 +281,7 @@ fn pair_setup(
             } else {
                 cfg.pin.as_str()
             };
-            let srp = SrpServer::new(pin);
+            let srp = SrpServer::new(pin, &mut SystemRandom);
             let out = message(2)
                 .with(tag::SALT, srp.salt.clone())
                 .with(tag::PUBLIC_KEY, srp.public);
@@ -360,7 +361,7 @@ fn pair_verify(
             let theirs: [u8; 32] = required(&tlv, tag::PUBLIC_KEY)?
                 .try_into()
                 .map_err(|_| crate::tvpipe::error::Error::protocol("ephemeral length"))?;
-            let eph = X25519KeyPair::new()?;
+            let eph = X25519KeyPair::new(&mut SystemRandom)?;
             let ours = eph.public;
             let shared = eph.agree(&theirs)?;
             let vkey = derive(&shared, VERIFY_ENCRYPT);

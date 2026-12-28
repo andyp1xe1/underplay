@@ -157,7 +157,7 @@ impl Store {
         }
         let store = Store {
             storage: storage.clone(),
-            identity: Identity::generate()?,
+            identity: Identity::new(&mut crate::system::random::SystemRandom)?,
             receivers: Vec::new(),
             ptp_failed: Vec::new(),
         };
@@ -539,7 +539,7 @@ pub(crate) mod tests {
     fn find_upsert_remove() {
         let mut store = Store {
             storage: Storage::memory(),
-            identity: Identity::generate().unwrap(),
+            identity: Identity::new(&mut crate::system::random::SystemRandom).unwrap(),
             receivers: vec![receiver(1), receiver(2)],
             ptp_failed: Vec::new(),
         };

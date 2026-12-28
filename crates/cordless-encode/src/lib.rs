@@ -17,6 +17,8 @@
 //! # Ok(()) }
 //! ```
 
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
+
 #[macro_use]
 extern crate log;
 
@@ -29,6 +31,7 @@ mod platform;
 #[cfg(not(target_os = "linux"))]
 #[path = "unsupported.rs"]
 mod platform;
+mod schedule;
 
 pub use encoder::{start, Encoder, Options};
 pub use frame::{Format, Frame};

@@ -5,6 +5,7 @@ use crate::airplay::pairing::{
     self, setup_request, Identity, Peer, SetupChallenge, SetupKey, Verify, TRANSIENT_CODE,
 };
 use crate::system::crypto::Key;
+use crate::system::random::SystemRandom;
 use crate::tvpipe::error::{Error, ErrorKind, Result};
 use crate::tvpipe::net::rtsp::RtspClient;
 
@@ -81,7 +82,7 @@ fn exchange<S: Read + Write>(
     challenge: &SetupChallenge,
     code: &str,
 ) -> Result<SetupKey> {
-    let (proof, m3) = challenge.answer(code)?;
+    let (proof, m3) = challenge.answer(code, &mut SystemRandom)?;
     Ok(proof.check(&post(t, SETUP, hkp, &m3)?)?)
 }
 
@@ -149,7 +150,7 @@ pub fn pair_verify<S: Read + Write>(
     identity: &Identity,
     receiver: &Peer,
 ) -> Result<Key> {
-    let (verify, m1) = Verify::start()?;
+    let (verify, m1) = Verify::start(&mut SystemRandom)?;
     let m2 = post(t, VERIFY, Hkp::Normal, &m1)?;
     let (secret, m3) = verify.answer(&m2, identity, receiver)?;
     Verify::finish(&post(t, VERIFY, Hkp::Normal, &m3)?)?;

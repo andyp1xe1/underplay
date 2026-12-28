@@ -29,6 +29,7 @@ use crate::airplay::features::Features;
 use crate::airplay::legacy::{self, Verify};
 use crate::airplay::pairing::Identity;
 use crate::system::crypto::Key;
+use crate::system::random::SystemRandom;
 use crate::tvpipe::airplay::credentials::{Query, Receiver, Store};
 use crate::tvpipe::airplay::pair::{self, Control, Target};
 use crate::tvpipe::error::{Error, ErrorKind, Result};
@@ -80,7 +81,7 @@ pub fn pair_verify(
     identity: &Identity,
     receiver_key: &Key,
 ) -> Result<Vec<u8>> {
-    let (verify, start) = Verify::start(identity)?;
+    let (verify, start) = Verify::start(identity, &mut SystemRandom)?;
     let answer = post(client, "/pair-verify", true, start)?;
     let (secret, finish) = verify.answer(&answer, identity, receiver_key)?;
     post(client, "/pair-verify", true, finish)?;
@@ -262,7 +263,7 @@ pub(crate) mod fake {
                         return None;
                     }
                     self.controller = Some(ctl);
-                    let eph = X25519KeyPair::new().ok()?;
+                    let eph = X25519KeyPair::new(&mut crate::system::random::SystemRandom).ok()?;
                     let ours = eph.public;
                     let s = eph.agree(&theirs).ok()?;
                     let (k, iv) = legacy_verify(&s);
@@ -465,7 +466,7 @@ mod tests {
             }
             (rx.verified, rx.key.public_key(), headers)
         });
-        let identity = Identity::generate().unwrap();
+        let identity = Identity::new(&mut SystemRandom).unwrap();
         let mut client = pair::open(addr).unwrap();
         let key = pair_setup(&mut client, &identity).unwrap();
         let s = pair_verify(&mut client, &identity, &key).unwrap();

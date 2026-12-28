@@ -6,6 +6,7 @@ use crate::error::{Error, ErrorKind, Result};
 use crate::receiver::Receiver;
 use crate::session::{Connector, Session};
 use crate::sound::SoundFormat;
+use crate::system::config_dir;
 use crate::tvpipe::airplay::credentials::Store;
 use crate::tvpipe::airplay::pair::{self, Target};
 use crate::tvpipe::airplay::pairing::PinKind;
@@ -38,27 +39,11 @@ impl Default for Options {
     fn default() -> Options {
         Options {
             name: "Cordless".into(),
-            pairings: default_pairings(),
+            pairings: config_dir().map(|d| d.join("cordless")),
             sound: Some(SoundFormat::default()),
             bitrate_kbps: 6000,
         }
     }
-}
-
-fn default_pairings() -> Option<PathBuf> {
-    let var = |name| {
-        std::env::var_os(name)
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-    };
-    let base = if cfg!(windows) {
-        var("APPDATA")
-    } else if cfg!(target_os = "macos") {
-        var("HOME").map(|h| h.join("Library/Application Support"))
-    } else {
-        var("XDG_CONFIG_HOME").or_else(|| var("HOME").map(|h| h.join(".config")))
-    };
-    base.map(|b| b.join("cordless"))
 }
 
 /// Credential requested by a receiver.

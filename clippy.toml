@@ -1,1 +1,18 @@
 allow-unwrap-in-tests = true
+
+disallowed-methods = [
+    { path = "std::time::Instant::now", reason = "pass the time in" },
+    { path = "std::time::Instant::elapsed", reason = "pass the time in" },
+    { path = "std::time::SystemTime::now", reason = "pass the time in" },
+    { path = "std::thread::sleep", reason = "wait for an event or a deadline in one place" },
+    { path = "std::thread::spawn", reason = "threads are started by the engine" },
+    { path = "std::thread::Builder::spawn", reason = "threads are started by the engine" },
+    { path = "std::env::var", reason = "read the environment in system/" },
+    { path = "std::env::var_os", reason = "read the environment in system/" },
+    { path = "std::fs::read", reason = "access files in system/" },
+    { path = "std::fs::read_to_string", reason = "access files in system/" },
+    { path = "std::fs::write", reason = "access files in system/" },
+    { path = "std::fs::File::open", reason = "access files in system/" },
+    { path = "std::fs::File::create", reason = "access files in system/" },
+    { path = "ring::rand::SystemRandom::new", reason = "pass a Random in", allow-invalid = true },
+]

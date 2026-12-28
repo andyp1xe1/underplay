@@ -39,18 +39,23 @@
 //! # }
 //! ```
 
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
+
 #[macro_use]
 extern crate log;
 
 mod airplay;
+#[allow(clippy::disallowed_methods)]
 mod connect;
 mod error;
 mod receiver;
+#[allow(clippy::disallowed_methods)]
 mod session;
 mod sound;
 mod system;
 #[allow(
     clippy::all,
+    clippy::disallowed_methods,
     clippy::unwrap_used,
     missing_docs,
     unreachable_pub,

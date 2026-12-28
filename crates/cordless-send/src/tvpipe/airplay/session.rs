@@ -23,14 +23,14 @@ use crate::airplay::events::Event;
 use crate::airplay::features::Feature;
 use crate::airplay::info::{Info, Version};
 use crate::airplay::keys::{self, ChannelKeys};
-use crate::airplay::pairing::random_uuid;
+use crate::airplay::pairing::uuid;
 use crate::airplay::quirks::{self, Latency};
 use crate::airplay::setup::{
     video_port, with_stream, AudioLayout, AudioPorts, AudioRequest, SessionRequest,
     SessionResponse, Timing, VideoRequest,
 };
 use crate::airplay::time::Timestamp;
-use crate::system::crypto::random;
+use crate::system::random::{Random, SystemRandom};
 use crate::tvpipe::airplay::access;
 use crate::tvpipe::airplay::events::EventChannel;
 use crate::tvpipe::airplay::mdc::MediaDataControl;
@@ -299,6 +299,11 @@ fn udp_port(s: &UdpSocket) -> Result<u16> {
         .port())
 }
 
+fn random<const N: usize>() -> Result<[u8; N]> {
+    let source: &mut dyn Random = &mut SystemRandom;
+    Ok(source.bytes()?)
+}
+
 /// A positive random 63-bit `streamConnectionID`.
 fn stream_id() -> Result<u64> {
     loop {
@@ -310,7 +315,7 @@ fn stream_id() -> Result<u64> {
 }
 
 fn uuid_lower() -> Result<String> {
-    Ok(random_uuid()?)
+    Ok(uuid(&mut SystemRandom)?)
 }
 
 /// A random locally administered MAC-style id (`02:..`).
@@ -564,7 +569,7 @@ impl<S: ControlStream> Session<S> {
             )));
         }
         if self.hap {
-            self.audio.key = Some(random().map_err(Error::from)?);
+            self.audio.key = Some(random()?);
         }
         // §8.10: MediaDataControl (receiver audio reports) only with HAP,
         // features 59 + 60, sourceVersion >= 450.1.0 and automatic leads
@@ -574,7 +579,7 @@ impl<S: ControlStream> Session<S> {
             && self.latency == Latency::DEFAULT
             && quirks::supports_media_data_control(&self.info, parsed(&self.version))
         {
-            self.mdc_seed = Some(u64::from_le_bytes(random().map_err(Error::from)?));
+            self.mdc_seed = Some(u64::from_le_bytes(random()?));
         }
         let timing = if ptp {
             Timing::Ptp {
@@ -1018,7 +1023,7 @@ fn fair_play<S: ControlStream>(
     control: &mut Control<S>,
     secret: &[u8],
 ) -> Result<Option<FairPlayKeys>> {
-    let mut fp = tvpipe_fairplay::FpSession::new().map_err(fp_error)?;
+    let mut fp = tvpipe_fairplay::FpSession::with_entropy(&random()?);
     let post = |control: &mut Control<S>, body: Vec<u8>| {
         control.request(
             "POST",
@@ -1044,7 +1049,7 @@ fn fair_play<S: ControlStream>(
     fp.check_m4(&m4.body).map_err(fp_error)?;
     let k_fp: [u8; 16] = random()?;
     let eiv: [u8; 16] = random()?;
-    let ekey = fp.wrap_key(&k_fp).map_err(fp_error)?;
+    let ekey = fp.wrap_key_with_mask(&k_fp, &random()?).map_err(fp_error)?;
     // §2.2: HAP mixes the pair-verify secret in (as does a raw verify
     // with X-Apple-PD: 1, which we would always send).
     let master = keys::stream_key(&k_fp, secret);

@@ -35,9 +35,12 @@ Each layer depends only on the layers below it.
 | `wire/` | RTSP, binary plist, TLV8, H.264 parsing | Done |
 | `system/` | Crypto, discovery, storage | Crypto done |
 
-- `airplay/` performs no I/O and does not read the clock. Its input is bytes and the current
-  time; its output is bytes to send and the next deadline.
-- `engine/` is the only module that blocks or reads the clock.
+- `airplay/` and `wire/` are deterministic: no I/O, threads, clock or random number generator.
+  Received bytes, the current time and a `Random` source are arguments. Results are bytes to
+  send and the next deadline.
+- `engine/` is the only module that reads the clock, starts threads or waits. It waits for the
+  next event or timer deadline in one place and does not sleep or poll.
+- `system/` is the only module that uses the random number generator, files and environment.
 - `system/crypto` is the only module that uses crypto libraries.
 
 `tvpipe/` contains the code not yet migrated. It is removed when the migration is complete.
@@ -109,6 +112,8 @@ Enforced by `cargo clippy` and `cargo test`:
 
 - Clippy `all`, `missing_docs`, `unreachable_pub` and `unused` are errors. `unsafe`, and `unwrap`
   outside tests, are not allowed. Lint levels are in the workspace `Cargo.toml`.
+- Clock, thread, sleep, file, environment and random number functions are disallowed in
+  `clippy.toml`. Exceptions are marked with `allow` at the function or module.
 - Doc comments are allowed on public items and crate roots only. Other comments are allowed only
   as file headers and directly above constants. Checked by `tools/comments`.
 

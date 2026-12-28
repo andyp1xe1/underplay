@@ -15,6 +15,7 @@ log = "0.4"
 ring = "0.17"
 socket2 = { version = "0.6", features = ["all"] }
 tvpipe-fairplay = { path = "../../vendor/tvpipe-fairplay" }
+x25519-dalek = { version = "3", default-features = false }
 
 [lints]
 workspace = true

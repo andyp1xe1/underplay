@@ -9,6 +9,8 @@
 //!
 //! Set `CORDLESS_LOG` to print log messages.
 
+#![allow(clippy::disallowed_methods)]
+
 use std::io::{BufRead, Read, Write};
 use std::time::{Duration, Instant};
 

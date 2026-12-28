@@ -4,6 +4,7 @@
 use super::keys::legacy_verify;
 use super::pairing::{Error, Identity, Result};
 use crate::system::crypto::{ed25519_verify, AesCtr, Key, X25519KeyPair};
+use crate::system::random::Random;
 
 const VERIFY_START: [u8; 4] = [1, 0, 0, 0];
 const VERIFY_FINISH: [u8; 4] = [0; 4];
@@ -21,8 +22,8 @@ pub(crate) fn receiver_key(response: &[u8]) -> Result<Key> {
 pub(crate) struct Verify(X25519KeyPair);
 
 impl Verify {
-    pub(crate) fn start(identity: &Identity) -> Result<(Verify, Vec<u8>)> {
-        let pair = X25519KeyPair::new()?;
+    pub(crate) fn start(identity: &Identity, random: &mut dyn Random) -> Result<(Verify, Vec<u8>)> {
+        let pair = X25519KeyPair::new(random)?;
         let request = [&VERIFY_START[..], &pair.public, &identity.key.public_key()].concat();
         Ok((Verify(pair), request))
     }

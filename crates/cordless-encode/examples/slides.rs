@@ -6,6 +6,8 @@
 //!
 //! The pattern moves for the first two thirds of the duration, then stops.
 
+#![allow(clippy::disallowed_methods)]
+
 use std::io::Write;
 use std::sync::Arc;
 use std::time::{Duration, Instant};

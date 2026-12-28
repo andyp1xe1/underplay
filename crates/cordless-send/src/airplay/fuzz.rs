@@ -6,6 +6,7 @@ use super::legacy;
 use super::pairing::{message, Identity, Peer, SetupChallenge, SetupKey, Verify};
 use super::setup::{AudioPorts, SessionResponse};
 use super::video::AccessUnit;
+use crate::system::random::Seeded;
 use crate::tvpipe::util::vectors;
 use crate::wire::plist::Plist;
 use crate::wire::tlv::tag;
@@ -49,7 +50,8 @@ fn pairing_messages() {
         .with(tag::PUBLIC_KEY, [4; 32])
         .with(tag::ENCRYPTED_DATA, [5; 120]);
     let [m2, m6, v2] = [m2, m6, v2].map(|m| m.to_bytes());
-    let identity = Identity::generate().unwrap();
+    let mut random = Seeded(0);
+    let identity = Identity::new(&mut random).unwrap();
     let peer = Peer {
         id: b"id".to_vec(),
         key: [1; 32],
@@ -58,9 +60,9 @@ fn pairing_messages() {
     for _ in 0..1000 {
         let _ = SetupChallenge::parse(&rng.mutate(&m2));
         let _ = SetupKey([7; 64]).receiver(&rng.mutate(&m6));
-        let (verify, _) = Verify::start().unwrap();
+        let (verify, _) = Verify::start(&mut random).unwrap();
         let _ = verify.answer(&rng.mutate(&v2), &identity, &peer);
-        let (verify, _) = legacy::Verify::start(&identity).unwrap();
+        let (verify, _) = legacy::Verify::start(&identity, &mut random).unwrap();
         let _ = verify.answer(&rng.mutate(&[4; 96]), &identity, &peer.key);
     }
 }
@@ -72,7 +74,7 @@ fn rejects_invalid_srp_keys() {
             .with(tag::SALT, [1; 16])
             .with(tag::PUBLIC_KEY, key);
         let challenge = SetupChallenge::parse(&m2.to_bytes()).unwrap();
-        assert!(challenge.answer("1234").is_err());
+        assert!(challenge.answer("1234", &mut Seeded(0)).is_err());
     }
 }
 
