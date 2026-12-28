@@ -3,14 +3,12 @@
 #![allow(dead_code)]
 
 pub mod airplay;
-pub mod crypto;
 pub mod error;
 pub mod storage;
 pub mod types;
 
 pub mod codec {
     pub mod bplist;
-    pub mod tlv8;
 }
 pub mod media {
     pub mod abr;

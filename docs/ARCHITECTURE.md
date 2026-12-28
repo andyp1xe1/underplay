@@ -31,7 +31,7 @@ Each layer depends only on the layers below it.
 |---|---|---|
 | crate root | Public API: receiver, connect, session, error | Done |
 | `engine/` | Sockets, timers, bitrate control | In `tvpipe/` |
-| `airplay/` | Protocol state: setup, video, audio, timing, pairing | Pairing and session flow in `tvpipe/` |
+| `airplay/` | Protocol state: setup, video, audio, timing, pairing | Session flow in `tvpipe/` |
 | `wire/` | RTSP, binary plist, TLV8, H.264 parsing | Done |
 | `system/` | Crypto, discovery, storage | Crypto done |
 

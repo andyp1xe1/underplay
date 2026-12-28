@@ -9,8 +9,9 @@ clippy and from the comment rules.
 
 | Files | Replacement |
 |---|---|
-| `crypto.rs`, `codec/`, `net/http.rs` | Adapters for `system/crypto` and `wire/` |
+| `codec/`, `net/http.rs` | Adapters for `wire/` |
 | `airplay/secure.rs`, `airplay/timing.rs` | Adapters for `airplay/channel` and `airplay/time` |
+| `airplay/pairing.rs`, `airplay/legacy_pair.rs` | Send the messages built by `airplay/pairing` and `airplay/legacy` |
 | Other files in `airplay/`, `media/` | `airplay/` |
 | `net/`, `storage.rs`, `types.rs`, `error.rs`, `util/` | `engine/`, `system/` |
 

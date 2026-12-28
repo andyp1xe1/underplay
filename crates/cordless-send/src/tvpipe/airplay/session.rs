@@ -23,19 +23,20 @@ use crate::airplay::events::Event;
 use crate::airplay::features::Feature;
 use crate::airplay::info::{Info, Version};
 use crate::airplay::keys::{self, ChannelKeys};
+use crate::airplay::pairing::random_uuid;
 use crate::airplay::quirks::{self, Latency};
 use crate::airplay::setup::{
     video_port, with_stream, AudioLayout, AudioPorts, AudioRequest, SessionRequest,
     SessionResponse, Timing, VideoRequest,
 };
 use crate::airplay::time::Timestamp;
+use crate::system::crypto::random;
 use crate::tvpipe::airplay::access;
 use crate::tvpipe::airplay::events::EventChannel;
 use crate::tvpipe::airplay::mdc::MediaDataControl;
 use crate::tvpipe::airplay::secure::SecureStream;
 use crate::tvpipe::airplay::timing::{NtpResponder, PtpClock, Timeline};
 use crate::tvpipe::codec::bplist::Plist;
-use crate::tvpipe::crypto::ring::random_array;
 use crate::tvpipe::error::{Error, Result};
 use crate::tvpipe::net::http::Response;
 use crate::tvpipe::net::rtsp::RtspClient;
@@ -301,7 +302,7 @@ fn udp_port(s: &UdpSocket) -> Result<u16> {
 /// A positive random 63-bit `streamConnectionID`.
 fn stream_id() -> Result<u64> {
     loop {
-        let v = u64::from_le_bytes(random_array()?) & (i64::MAX as u64);
+        let v = u64::from_le_bytes(random()?) & (i64::MAX as u64);
         if v != 0 {
             return Ok(v);
         }
@@ -309,12 +310,12 @@ fn stream_id() -> Result<u64> {
 }
 
 fn uuid_lower() -> Result<String> {
-    Ok(crate::tvpipe::airplay::credentials::random_uuid()?.to_lowercase())
+    Ok(random_uuid()?)
 }
 
 /// A random locally administered MAC-style id (`02:..`).
 fn device_id() -> Result<String> {
-    let mut b: [u8; 6] = random_array()?;
+    let mut b: [u8; 6] = random()?;
     b[0] = 0x02;
     Ok(b.iter()
         .map(|x| format!("{x:02X}"))
@@ -563,7 +564,7 @@ impl<S: ControlStream> Session<S> {
             )));
         }
         if self.hap {
-            self.audio.key = Some(random_array()?);
+            self.audio.key = Some(random().map_err(Error::from)?);
         }
         // §8.10: MediaDataControl (receiver audio reports) only with HAP,
         // features 59 + 60, sourceVersion >= 450.1.0 and automatic leads
@@ -573,7 +574,7 @@ impl<S: ControlStream> Session<S> {
             && self.latency == Latency::DEFAULT
             && quirks::supports_media_data_control(&self.info, parsed(&self.version))
         {
-            self.mdc_seed = Some(u64::from_le_bytes(random_array()?));
+            self.mdc_seed = Some(u64::from_le_bytes(random().map_err(Error::from)?));
         }
         let timing = if ptp {
             Timing::Ptp {
@@ -847,7 +848,7 @@ impl<S: ControlStream> Session<S> {
             }
             // Legacy without FairPlay: random values that also key the
             // video (§5.2; untested on any receiver).
-            None => (random_array()?, random_array()?),
+            None => (random()?, random()?),
         };
         self.video_shk = Some(shk);
         let req = VideoRequest {
@@ -1041,8 +1042,8 @@ fn fair_play<S: ControlStream>(
     }
     let m4 = check(m4, "fp-setup m3")?;
     fp.check_m4(&m4.body).map_err(fp_error)?;
-    let k_fp: [u8; 16] = random_array()?;
-    let eiv: [u8; 16] = random_array()?;
+    let k_fp: [u8; 16] = random()?;
+    let eiv: [u8; 16] = random()?;
     let ekey = fp.wrap_key(&k_fp).map_err(fp_error)?;
     // §2.2: HAP mixes the pair-verify secret in (as does a raw verify
     // with X-Apple-PD: 1, which we would always send).

@@ -14,7 +14,6 @@ pub(crate) mod tag {
     pub(crate) const ENCRYPTED_DATA: u8 = 5;
     pub(crate) const STATE: u8 = 6;
     pub(crate) const ERROR: u8 = 7;
-    pub(crate) const RETRY_DELAY: u8 = 8;
     pub(crate) const SIGNATURE: u8 = 10;
     pub(crate) const FLAGS: u8 = 19;
 }

@@ -1,31 +1,19 @@
-//! An in-process fake AirPlay receiver for tests: `/pair-pin-start`,
-//! PIN and transient `/pair-setup`, `/pair-verify`, and `GET /info`, on a
-//! local TCP port, switching to the encrypted control channel exactly
-//! where a receiver does (after the response to transient M4 or verify
-//! M4). Built on `crypto::srp::SrpServer`; the receiver side of the HAP
-//! flows mirrors pyatv's test server (MIT,
-//! `pyatv/protocols/airplay/server_auth.py`).
-
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
 use crate::airplay::keys::ChannelKeys;
-use crate::tvpipe::airplay::pairing::{
-    FLAG_TRANSIENT, SETUP_ACCESSORY_SIGN_INFO, SETUP_ACCESSORY_SIGN_SALT,
-    SETUP_CONTROLLER_SIGN_INFO, SETUP_CONTROLLER_SIGN_SALT, SETUP_ENCRYPT_INFO, SETUP_ENCRYPT_SALT,
-    TRANSIENT_PIN, VERIFY_ENCRYPT_INFO, VERIFY_ENCRYPT_SALT,
+use crate::airplay::pairing::{
+    derive, message, open, required, seal, SETUP_ENCRYPT, SETUP_RECEIVER_SIGN, SETUP_SENDER_SIGN,
+    TRANSIENT_CODE, TRANSIENT_FLAG, VERIFY_ENCRYPT,
 };
+use crate::system::crypto::srp::SrpServer;
+use crate::system::crypto::{ed25519_verify, Ed25519KeyPair, Hash, X25519KeyPair};
 use crate::tvpipe::airplay::secure::SecureStream;
 use crate::tvpipe::codec::bplist::Plist;
-use crate::tvpipe::codec::tlv8::{errors, tag, Tlv8, TlvExt};
-use crate::tvpipe::crypto::ring::{
-    ed25519_verify, hkdf_sha512_array, nonce_label, ChaCha20Poly1305, Ed25519KeyPair,
-    X25519Ephemeral,
-};
-use crate::tvpipe::crypto::srp::{SrpServer, HAP_USERNAME, HASH_LEN};
 use crate::tvpipe::error::Result;
 use crate::tvpipe::net::http::{Conn, Request, Response};
+use crate::wire::tlv::{tag, Tlv};
 
 /// How the fake receiver behaves.
 #[derive(Debug, Clone)]
@@ -52,7 +40,7 @@ impl Default for Config {
             seed: [7; 32],
             name: "Fake TV".into(),
             transient_hkp: "4".into(),
-            transient_pin: TRANSIENT_PIN.into(),
+            transient_pin: TRANSIENT_CODE.into(),
             status_flags: 0x644,
         }
     }
@@ -115,7 +103,7 @@ impl FakeReceiver {
 struct ConnState {
     srp: Option<SrpServer>,
     transient: bool,
-    k: Option<[u8; HASH_LEN]>,
+    k: Option<Hash>,
     /// Pair-verify: (shared secret, our ephemeral, controller ephemeral).
     verify: Option<([u8; 32], [u8; 32], [u8; 32])>,
     verified: bool,
@@ -171,20 +159,18 @@ fn reply(req: &Request, status: u16, reason: &str, ct: Option<&str>, body: Vec<u
     r
 }
 
-fn tlv_reply(req: &Request, tlv: Tlv8) -> Response {
+fn tlv_reply(req: &Request, tlv: Tlv) -> Response {
     reply(
         req,
         200,
         "OK",
         Some("application/octet-stream"),
-        tlv.encode(),
+        tlv.to_bytes(),
     )
 }
 
-fn tlv_error(state: u8, code: u8) -> Tlv8 {
-    Tlv8::new()
-        .with_u8(tag::STATE, state)
-        .with_u8(tag::ERROR, code)
+fn tlv_error(state: u8, code: u8) -> Tlv {
+    message(state).with(tag::ERROR, [code])
 }
 
 /// Handles one request; `Some(shared)` turns encryption on after the
@@ -255,8 +241,14 @@ fn info(cfg: &Config, verified: bool) -> Plist {
     p
 }
 
-fn key32(salt: &[u8], ikm: &[u8], info: &[u8]) -> Result<[u8; 32]> {
-    hkdf_sha512_array(salt, ikm, info)
+mod errors {
+    pub(super) const UNKNOWN: u8 = 1;
+    pub(super) const AUTHENTICATION: u8 = 2;
+    pub(super) const UNAVAILABLE: u8 = 6;
+}
+
+fn state_of(tlv: &Tlv) -> Option<u8> {
+    tlv.get(tag::STATE)?.first().copied()
 }
 
 type Handled = (Response, Option<Vec<u8>>);
@@ -267,11 +259,11 @@ fn pair_setup(
     state: &Mutex<State>,
     cfg: &Config,
 ) -> Result<Handled> {
-    let tlv = Tlv8::decode(&req.body)?;
+    let tlv = Tlv::from_bytes(&req.body)?;
     let hkp = req.headers.get("x-apple-hkp").unwrap_or("");
-    match tlv.state() {
+    match state_of(&tlv) {
         Some(1) => {
-            let transient = tlv.get_u8(tag::FLAGS) == Some(FLAG_TRANSIENT);
+            let transient = tlv.get(tag::FLAGS) == Some(&[TRANSIENT_FLAG]);
             let want = if transient {
                 cfg.transient_hkp.as_str()
             } else {
@@ -288,11 +280,10 @@ fn pair_setup(
             } else {
                 cfg.pin.as_str()
             };
-            let srp = SrpServer::new(HAP_USERNAME, pin.as_bytes())?;
-            let out = Tlv8::new()
-                .with_u8(tag::STATE, 2)
-                .with(tag::SALT, srp.salt())
-                .with(tag::PUBLIC_KEY, srp.public_key());
+            let srp = SrpServer::new(pin);
+            let out = message(2)
+                .with(tag::SALT, srp.salt.clone())
+                .with(tag::PUBLIC_KEY, srp.public);
             cs.srp = Some(srp);
             cs.transient = transient;
             Ok((tlv_reply(req, out), None))
@@ -301,43 +292,35 @@ fn pair_setup(
             let Some(srp) = cs.srp.take() else {
                 return Ok((tlv_reply(req, tlv_error(4, errors::UNKNOWN)), None));
             };
-            let a = tlv.require(tag::PUBLIC_KEY)?;
-            let m1 = tlv.require(tag::PROOF)?;
-            match srp.verify(a, m1) {
-                Ok((m2, k)) => {
-                    let out = Tlv8::new()
-                        .with_u8(tag::STATE, 4)
-                        .with(tag::PROOF, m2.to_vec());
+            let a = required(&tlv, tag::PUBLIC_KEY)?;
+            let m1 = required(&tlv, tag::PROOF)?;
+            match srp.verify(a, m1)? {
+                Some((m2, k)) => {
+                    let out = message(4).with(tag::PROOF, m2.to_vec());
                     if cs.transient {
                         return Ok((tlv_reply(req, out), Some(k.to_vec())));
                     }
                     cs.k = Some(k);
                     Ok((tlv_reply(req, out), None))
                 }
-                Err(_) => Ok((tlv_reply(req, tlv_error(4, errors::AUTHENTICATION)), None)),
+                None => Ok((tlv_reply(req, tlv_error(4, errors::AUTHENTICATION)), None)),
             }
         }
         Some(5) => {
             let Some(k) = cs.k.take() else {
                 return Ok((tlv_reply(req, tlv_error(6, errors::UNKNOWN)), None));
             };
-            let enc = ChaCha20Poly1305::new(&key32(SETUP_ENCRYPT_SALT, &k, SETUP_ENCRYPT_INFO)?);
-            let plain = enc.open(
-                &nonce_label(b"PS-Msg05")?,
-                &[],
-                tlv.require(tag::ENCRYPTED_DATA)?,
-            )?;
-            let sub = Tlv8::decode(&plain)?;
-            let id = sub.require(tag::IDENTIFIER)?.to_vec();
-            let ltpk: [u8; 32] = sub
-                .require(tag::PUBLIC_KEY)?
+            let key = derive(&k, SETUP_ENCRYPT);
+            let sub = open(&key, b"PS-Msg05", required(&tlv, tag::ENCRYPTED_DATA)?)?;
+            let id = required(&sub, tag::IDENTIFIER)?.to_vec();
+            let ltpk: [u8; 32] = required(&sub, tag::PUBLIC_KEY)?
                 .try_into()
                 .map_err(|_| crate::tvpipe::error::Error::protocol("ltpk length"))?;
-            let ios_x = key32(SETUP_CONTROLLER_SIGN_SALT, &k, SETUP_CONTROLLER_SIGN_INFO)?;
+            let ios_x = derive(&k, SETUP_SENDER_SIGN);
             if ed25519_verify(
                 &ltpk,
                 &[&ios_x[..], &id, &ltpk].concat(),
-                sub.require(tag::SIGNATURE)?,
+                required(&sub, tag::SIGNATURE)?,
             )
             .is_err()
             {
@@ -348,18 +331,16 @@ fn pair_setup(
                 st.pairings.retain(|(i, _)| *i != id);
                 st.pairings.push((id, ltpk));
             }
-            let key = Ed25519KeyPair::from_seed(&cfg.seed)?;
-            let acc_x = key32(SETUP_ACCESSORY_SIGN_SALT, &k, SETUP_ACCESSORY_SIGN_INFO)?;
-            let pk = key.public_key();
-            let sig = key.sign(&[&acc_x[..], &cfg.id, &pk].concat());
-            let sub = Tlv8::new()
+            let ours = Ed25519KeyPair::from_seed(&cfg.seed)?;
+            let acc_x = derive(&k, SETUP_RECEIVER_SIGN);
+            let pk = ours.public_key();
+            let sig = ours.sign(&[&acc_x[..], &cfg.id, &pk].concat());
+            let sub = Tlv::new()
                 .with(tag::IDENTIFIER, cfg.id.clone())
                 .with(tag::PUBLIC_KEY, pk.to_vec())
                 .with(tag::SIGNATURE, sig.to_vec());
-            let encrypted = enc.seal(&nonce_label(b"PS-Msg06")?, &[], &sub.encode());
-            let out = Tlv8::new()
-                .with_u8(tag::STATE, 6)
-                .with(tag::ENCRYPTED_DATA, encrypted);
+            let encrypted = seal(&key, b"PS-Msg06", &sub);
+            let out = message(6).with(tag::ENCRYPTED_DATA, encrypted);
             Ok((tlv_reply(req, out), None))
         }
         _ => Ok((tlv_reply(req, tlv_error(2, errors::UNKNOWN)), None)),
@@ -372,27 +353,24 @@ fn pair_verify(
     state: &Mutex<State>,
     cfg: &Config,
 ) -> Result<Handled> {
-    let tlv = Tlv8::decode(&req.body)?;
+    let tlv = Tlv::from_bytes(&req.body)?;
     let key = Ed25519KeyPair::from_seed(&cfg.seed)?;
-    match tlv.state() {
+    match state_of(&tlv) {
         Some(1) => {
-            let theirs: [u8; 32] = tlv
-                .require(tag::PUBLIC_KEY)?
+            let theirs: [u8; 32] = required(&tlv, tag::PUBLIC_KEY)?
                 .try_into()
                 .map_err(|_| crate::tvpipe::error::Error::protocol("ephemeral length"))?;
-            let eph = X25519Ephemeral::generate()?;
-            let ours = eph.public_key();
+            let eph = X25519KeyPair::new()?;
+            let ours = eph.public;
             let shared = eph.agree(&theirs)?;
-            let vkey = key32(VERIFY_ENCRYPT_SALT, &shared, VERIFY_ENCRYPT_INFO)?;
+            let vkey = derive(&shared, VERIFY_ENCRYPT);
             let sig = key.sign(&[&ours[..], &cfg.id, &theirs].concat());
-            let sub = Tlv8::new()
+            let sub = Tlv::new()
                 .with(tag::IDENTIFIER, cfg.id.clone())
                 .with(tag::SIGNATURE, sig.to_vec());
-            let encrypted =
-                ChaCha20Poly1305::new(&vkey).seal(&nonce_label(b"PV-Msg02")?, &[], &sub.encode());
+            let encrypted = seal(&vkey, b"PV-Msg02", &sub);
             cs.verify = Some((shared, ours, theirs));
-            let out = Tlv8::new()
-                .with_u8(tag::STATE, 2)
+            let out = message(2)
                 .with(tag::PUBLIC_KEY, ours.to_vec())
                 .with(tag::ENCRYPTED_DATA, encrypted);
             Ok((tlv_reply(req, out), None))
@@ -401,14 +379,9 @@ fn pair_verify(
             let Some((shared, ours, theirs)) = cs.verify.take() else {
                 return Ok((tlv_reply(req, tlv_error(4, errors::UNKNOWN)), None));
             };
-            let vkey = key32(VERIFY_ENCRYPT_SALT, &shared, VERIFY_ENCRYPT_INFO)?;
-            let plain = ChaCha20Poly1305::new(&vkey).open(
-                &nonce_label(b"PV-Msg03")?,
-                &[],
-                tlv.require(tag::ENCRYPTED_DATA)?,
-            )?;
-            let sub = Tlv8::decode(&plain)?;
-            let id = sub.require(tag::IDENTIFIER)?;
+            let vkey = derive(&shared, VERIFY_ENCRYPT);
+            let sub = open(&vkey, b"PV-Msg03", required(&tlv, tag::ENCRYPTED_DATA)?)?;
+            let id = required(&sub, tag::IDENTIFIER)?;
             let ltpk = state
                 .lock()
                 .unwrap()
@@ -427,7 +400,7 @@ fn pair_verify(
             if !ok {
                 return Ok((tlv_reply(req, tlv_error(4, errors::AUTHENTICATION)), None));
             }
-            let out = Tlv8::new().with_u8(tag::STATE, 4);
+            let out = message(4);
             Ok((tlv_reply(req, out), Some(shared.to_vec())))
         }
         _ => Ok((tlv_reply(req, tlv_error(2, errors::UNKNOWN)), None)),

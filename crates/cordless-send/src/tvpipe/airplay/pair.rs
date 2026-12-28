@@ -11,8 +11,10 @@ use std::time::Duration;
 
 use crate::airplay::features::Features;
 use crate::airplay::info::Info;
-use crate::tvpipe::airplay::credentials::{Identity, Query, Receiver, Store};
-use crate::tvpipe::airplay::pairing::{self, PinKind, Shared};
+use crate::airplay::keys::ChannelKeys;
+use crate::airplay::pairing::{Identity, Peer};
+use crate::tvpipe::airplay::credentials::{Query, Receiver, Store};
+use crate::tvpipe::airplay::pairing::{self, PinKind};
 use crate::tvpipe::airplay::secure::SecureStream;
 use crate::tvpipe::error::{Error, ErrorKind, Result};
 use crate::tvpipe::net::device::Device;
@@ -42,7 +44,7 @@ pub enum Auth {
 pub struct Control {
     pub client: SecureClient,
     /// The pairing's shared secret (the stream keys are derived from it).
-    pub shared: Shared,
+    pub shared: Vec<u8>,
     pub addr: SocketAddr,
     pub auth: Auth,
 }
@@ -157,7 +159,7 @@ fn open_within(addr: SocketAddr, io: Duration) -> Result<RtspClient<TcpStream>> 
 }
 
 /// Switches a plain connection to the encrypted channel keyed by `shared`.
-pub fn encrypt(mut client: RtspClient<TcpStream>, shared: &Shared) -> Result<SecureClient> {
+pub fn encrypt(mut client: RtspClient<TcpStream>, shared: &[u8]) -> Result<SecureClient> {
     if !client.conn().buffered().is_empty() {
         return Err(Error::protocol(
             "airplay: receiver sent data before the encrypted channel started",
@@ -168,7 +170,7 @@ pub fn encrypt(mut client: RtspClient<TcpStream>, shared: &Shared) -> Result<Sec
         .get_ref()
         .try_clone()
         .map_err(|e| Error::io("airplay: clone socket", e))?;
-    let secure = SecureStream::new(stream, &shared.control_keys());
+    let secure = SecureStream::new(stream, &ChannelKeys::control(shared));
     Ok(client.replace_conn(Conn::new(secure)))
 }
 
@@ -201,11 +203,15 @@ fn connect_auth(
     let shared = match &auth {
         Auth::Verified(r) => {
             debug!("pair-verify with {} at {addr}", r.name);
-            pairing::pair_verify(&mut client, identity, &r.id, &r.public_key)?
+            let peer = Peer {
+                id: r.id.clone(),
+                key: r.public_key,
+            };
+            pairing::pair_verify(&mut client, identity, &peer)?.to_vec()
         }
         Auth::Transient => {
             debug!("transient pair-setup with {addr}");
-            pairing::pair_setup_transient_for(&mut client, legacy_preferring)?
+            pairing::pair_setup_transient(&mut client, legacy_preferring)?
         }
     };
     let client = encrypt(client, &shared)?;
@@ -344,7 +350,7 @@ pub fn pair_with(
         .or_else(|| plain_info.as_ref().and_then(|i| i.device_id.clone()));
     let record = Receiver {
         id: receiver.id,
-        public_key: receiver.public_key,
+        public_key: receiver.key,
         name,
         device_id,
         addr: Some(target.addr.to_string()),
@@ -420,7 +426,7 @@ mod tests {
         assert_eq!(store.receivers.len(), 1);
         let mut control = connect(&target(&fake), &store).unwrap();
         assert!(matches!(control.auth, Auth::Verified(_)));
-        assert_eq!(control.shared.secret().len(), 32);
+        assert_eq!(control.shared.len(), 32);
         let info = get_info(&mut control.client).unwrap();
         assert_eq!((info.screen.width, info.screen.height), (3840, 2160));
         // A second request on the same encrypted connection.
@@ -501,7 +507,7 @@ mod tests {
         let store = Store::open(&path).unwrap();
         let mut control = connect(&target(&fake), &store).unwrap();
         assert_eq!(control.auth, Auth::Transient);
-        assert_eq!(control.shared.secret().len(), 64);
+        assert_eq!(control.shared.len(), 64);
         let info = get_info(&mut control.client).unwrap();
         assert_eq!(info.screen.width, 3840);
         assert_eq!(
@@ -638,7 +644,7 @@ mod tests {
             let mut c = connect(&target(&fake), &store).unwrap();
             assert!(matches!(c.auth, Auth::Verified(_)));
             get_info(&mut c.client).unwrap();
-            secrets.push(c.shared.secret().to_vec());
+            secrets.push(c.shared.clone());
         }
         // Fresh ephemeral keys every time.
         assert_ne!(secrets[0], secrets[1]);
@@ -656,7 +662,7 @@ mod tests {
         fake.state.lock().unwrap().pairings.clear();
         let err = connect(&target(&fake), &store).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::Auth, "{err}");
-        assert!(err.message().contains("re-pair"), "{err}");
+        assert!(err.message().contains("refused its pairing"), "{err}");
         // Like no pairing: the launcher and the API's `on_pin` pair again.
         assert_eq!(err.code(), Some("pairing-required"));
         assert_eq!(err.device(), Some(fake.addr.to_string().as_str()));

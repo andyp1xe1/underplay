@@ -279,6 +279,12 @@ impl std::error::Error for Error {
     }
 }
 
+impl From<crate::system::crypto::Error> for Error {
+    fn from(e: crate::system::crypto::Error) -> Error {
+        Error::crypto(e.0)
+    }
+}
+
 impl From<std::io::Error> for Error {
     fn from(err: std::io::Error) -> Error {
         Error::io("", err)

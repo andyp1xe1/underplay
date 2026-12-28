@@ -39,49 +39,12 @@
 
 use std::fmt::Write as _;
 
+use crate::airplay::pairing::Identity;
+use crate::system::crypto::{Ed25519KeyPair, Key};
 use crate::tvpipe::airplay::options::ReceiverKey;
-use crate::tvpipe::crypto::ring::{random_array, Ed25519KeyPair, ED25519_PUBLIC_KEY_LEN};
 use crate::tvpipe::error::{Error, Result};
 use crate::tvpipe::storage::{Storage, CREDENTIALS};
 use crate::tvpipe::util::hex;
-
-/// Our long-term controller identity.
-#[derive(Debug)]
-pub struct Identity {
-    /// The pairing identifier we present (an upper-case UUID).
-    pub id: String,
-    pub key: Ed25519KeyPair,
-}
-
-impl Identity {
-    /// A fresh identity: a random Ed25519 key and a random v4 UUID.
-    pub fn generate() -> Result<Identity> {
-        Ok(Identity {
-            id: random_uuid()?,
-            key: Ed25519KeyPair::generate()?,
-        })
-    }
-
-    pub fn public_key(&self) -> [u8; ED25519_PUBLIC_KEY_LEN] {
-        self.key.public_key()
-    }
-}
-
-/// A random version 4 UUID, upper case (the form Apple devices use).
-pub fn random_uuid() -> Result<String> {
-    let mut b: [u8; 16] = random_array()?;
-    b[6] = (b[6] & 0x0f) | 0x40;
-    b[8] = (b[8] & 0x3f) | 0x80;
-    let h = hex::encode(&b).to_uppercase();
-    Ok(format!(
-        "{}-{}-{}-{}-{}",
-        &h[0..8],
-        &h[8..12],
-        &h[12..16],
-        &h[16..20],
-        &h[20..32]
-    ))
-}
 
 /// A receiver we paired with.
 #[derive(Clone, PartialEq, Eq)]
@@ -90,7 +53,7 @@ pub struct Receiver {
     /// pair-verify M2).
     pub id: Vec<u8>,
     /// Its long-term Ed25519 public key.
-    pub public_key: [u8; ED25519_PUBLIC_KEY_LEN],
+    pub public_key: Key,
     /// Display name at pairing time.
     pub name: String,
     /// The TXT `deviceid`, if known.
@@ -294,7 +257,7 @@ impl Store {
                         .get("seed")
                         .ok_or_else(|| err(line, "controller without seed"))?;
                     let seed = hex::decode(seed).map_err(|_| err(line, "bad seed hex"))?;
-                    let key = Ed25519KeyPair::from_seed_slice(&seed)
+                    let key = Ed25519KeyPair::from_seed(&seed)
                         .map_err(|_| err(line, "seed must be 32 bytes"))?;
                     identity = Some(Identity { id, key });
                 }
@@ -308,7 +271,7 @@ impl Store {
                         .get("pk")
                         .ok_or_else(|| err(line, "receiver without pk"))?;
                     let pk = hex::decode(pk).map_err(|_| err(line, "bad pk hex"))?;
-                    let public_key: [u8; ED25519_PUBLIC_KEY_LEN] = pk
+                    let public_key: Key = pk
                         .as_slice()
                         .try_into()
                         .map_err(|_| err(line, "pk must be 32 bytes"))?;
@@ -551,7 +514,10 @@ pub(crate) mod tests {
 
         let again = Store::open(&storage).unwrap();
         assert_eq!(again.identity.id, store.identity.id);
-        assert_eq!(again.identity.public_key(), store.identity.public_key());
+        assert_eq!(
+            again.identity.key.public_key(),
+            store.identity.key.public_key()
+        );
         assert_eq!(again.receivers.len(), 3);
         assert_eq!(again.receivers[0], receiver(1));
         assert_eq!(again.receivers[2].name, "line receiver = 00");
@@ -629,17 +595,5 @@ pub(crate) mod tests {
         assert!(Store::parse(p, &bad_pk).is_err());
         let unknown = format!("# c\n{ok}\nfuture = 1\nx = y\n\ngarbage line\n");
         assert!(Store::parse(p, &unknown).is_ok());
-    }
-
-    #[test]
-    fn uuid_shape() {
-        let u = random_uuid().unwrap();
-        let parts: Vec<&str> = u.split('-').collect();
-        assert_eq!(
-            parts.iter().map(|p| p.len()).collect::<Vec<_>>(),
-            [8, 4, 4, 4, 12]
-        );
-        assert_eq!(&parts[2][..1], "4");
-        assert!("89AB".contains(&parts[3][..1]));
     }
 }

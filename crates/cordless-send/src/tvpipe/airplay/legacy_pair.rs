@@ -26,11 +26,11 @@
 use std::net::{SocketAddr, TcpStream};
 
 use crate::airplay::features::Features;
-use crate::airplay::keys::legacy_verify;
-use crate::tvpipe::airplay::credentials::{Identity, Query, Receiver, Store};
+use crate::airplay::legacy::{self, Verify};
+use crate::airplay::pairing::Identity;
+use crate::system::crypto::Key;
+use crate::tvpipe::airplay::credentials::{Query, Receiver, Store};
 use crate::tvpipe::airplay::pair::{self, Control, Target};
-use crate::tvpipe::crypto::modes::Ctr;
-use crate::tvpipe::crypto::ring::{ed25519_verify, X25519Ephemeral};
 use crate::tvpipe::error::{Error, ErrorKind, Result};
 use crate::tvpipe::net::rtsp::RtspClient;
 
@@ -65,48 +65,25 @@ fn post(
     Ok(resp.body)
 }
 
-/// Raw pair-setup: returns the receiver's Ed25519 public key.
-pub fn pair_setup(client: &mut RtspClient<TcpStream>, identity: &Identity) -> Result<[u8; 32]> {
-    let body = post(client, "/pair-setup", false, identity.public_key().to_vec())?;
-    body.as_slice()
-        .try_into()
-        .map_err(|_| Error::malformed(format!("legacy pair-setup: {}-byte reply", body.len())))
+pub fn pair_setup(client: &mut RtspClient<TcpStream>, identity: &Identity) -> Result<Key> {
+    let body = post(
+        client,
+        "/pair-setup",
+        false,
+        legacy::setup_request(identity),
+    )?;
+    Ok(legacy::receiver_key(&body)?)
 }
 
-/// Raw pair-verify against the stored receiver key; returns `S`.
 pub fn pair_verify(
     client: &mut RtspClient<TcpStream>,
     identity: &Identity,
-    receiver_key: &[u8; 32],
+    receiver_key: &Key,
 ) -> Result<Vec<u8>> {
-    let eph = X25519Ephemeral::generate()?;
-    let ours = eph.public_key();
-    let mut v1 = vec![1, 0, 0, 0];
-    v1.extend_from_slice(&ours);
-    v1.extend_from_slice(&identity.public_key());
-    let v2 = post(client, "/pair-verify", true, v1)?;
-    if v2.len() != 96 {
-        return Err(Error::malformed(format!(
-            "legacy pair-verify: V2 is {} bytes, want 96",
-            v2.len()
-        )));
-    }
-    let theirs: [u8; 32] = v2[..32].try_into().unwrap_or([0; 32]);
-    let secret = eph.agree(&theirs)?;
-    let (key, iv) = legacy_verify(&secret);
-    let mut ctr = Ctr::with_key(&key, &iv)?;
-    let mut sig = v2[32..96].to_vec();
-    ctr.apply(&mut sig);
-    ed25519_verify(receiver_key, &[&theirs[..], &ours[..]].concat(), &sig)
-        .map_err(|_| Error::auth("legacy pair-verify: receiver signature does not verify"))?;
-    let mut mine = identity
-        .key
-        .sign(&[&ours[..], &theirs[..]].concat())
-        .to_vec();
-    ctr.apply(&mut mine);
-    let mut v3 = vec![0, 0, 0, 0];
-    v3.extend_from_slice(&mine);
-    post(client, "/pair-verify", true, v3)?;
+    let (verify, start) = Verify::start(identity)?;
+    let answer = post(client, "/pair-verify", true, start)?;
+    let (secret, finish) = verify.answer(&answer, identity, receiver_key)?;
+    post(client, "/pair-verify", true, finish)?;
     Ok(secret.to_vec())
 }
 
@@ -247,10 +224,10 @@ fn raw_setup_and_verify(target: &Target, store: &mut Store, hap: bool) -> Result
 #[cfg(test)]
 pub(crate) mod fake {
     //! Receiver side of raw pairing, for the fake receivers.
-    use super::*;
-    use crate::tvpipe::crypto::ring::Ed25519KeyPair;
+    use crate::airplay::keys::legacy_verify;
+    use crate::system::crypto::{ed25519_verify, AesCtr, Ed25519KeyPair, X25519KeyPair};
 
-    type Pending = ([u8; 32], [u8; 32], [u8; 32], Ctr);
+    type Pending = ([u8; 32], [u8; 32], [u8; 32], AesCtr);
 
     pub struct RawReceiver {
         pub key: Ed25519KeyPair,
@@ -285,11 +262,11 @@ pub(crate) mod fake {
                         return None;
                     }
                     self.controller = Some(ctl);
-                    let eph = X25519Ephemeral::generate().ok()?;
-                    let ours = eph.public_key();
+                    let eph = X25519KeyPair::new().ok()?;
+                    let ours = eph.public;
                     let s = eph.agree(&theirs).ok()?;
                     let (k, iv) = legacy_verify(&s);
-                    let mut ctr = Ctr::with_key(&k, &iv).ok()?;
+                    let mut ctr = AesCtr::new(&k, &iv);
                     let mut sig = self.key.sign(&[&ours[..], &theirs[..]].concat()).to_vec();
                     ctr.apply(&mut sig);
                     self.verify = Some((s, ours, theirs, ctr));

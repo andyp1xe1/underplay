@@ -21,11 +21,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::airplay::keys::{self, ChannelKeys};
+use crate::system::crypto::{aes_cbc_decrypt, AesCtr, ChaCha20Poly1305, Nonce};
 use crate::tvpipe::airplay::secure::SecureStream;
 use crate::tvpipe::codec::bplist::Plist;
-use crate::tvpipe::crypto::aes::Aes;
-use crate::tvpipe::crypto::modes::{cbc_decrypt, Ctr};
-use crate::tvpipe::crypto::ring::{nonce_counter, ChaCha20Poly1305};
 use crate::tvpipe::net::http::{Conn, Request, Response};
 
 /// The Apple TV's features without FairPlay (the fake cannot do it).
@@ -548,7 +546,7 @@ fn data_server(ctx: &Arc<Ctx>, stream_id: u64, shk: [u8; 16]) -> u16 {
         // Legacy: the receiver derives the CTR key from the `shk` it got.
         let mut ctr = ctx.behaviour.legacy.map(|_| {
             let (key, iv) = keys::legacy_video(&shk, stream_id);
-            Ctr::with_key(&key, &iv).unwrap()
+            AesCtr::new(&key, &iv)
         });
         let mut counter = 0u64;
         let mut n = 0usize;
@@ -589,7 +587,7 @@ fn data_server(ctx: &Arc<Ctx>, stream_id: u64, shk: [u8; 16]) -> u16 {
                     ctr.apply(&mut payload);
                 } else if header[4] == 0 {
                     let pt = cipher
-                        .open_in_place(&nonce_counter(counter), &header, &mut payload)
+                        .open(Nonce::count(counter), &header, &mut payload)
                         .expect("video frame authenticates")
                         .to_vec();
                     counter += 1;
@@ -627,8 +625,7 @@ fn audio_server(ctx: &Arc<Ctx>, sender_control: u16) -> (u16, u16) {
             let cbc = ctx
                 .behaviour
                 .legacy
-                .filter(|_| !ctx.behaviour.legacy_no_fairplay)
-                .map(|(k, iv)| (Aes::new(&k).unwrap(), iv));
+                .filter(|_| !ctx.behaviour.legacy_no_fairplay);
             let mut buf = [0u8; 2048];
             let mut n = 0usize;
             // Where our sender's audio comes from: the source of the first
@@ -649,7 +646,8 @@ fn audio_server(ctx: &Arc<Ctx>, sender_control: u16) -> (u16, u16) {
                     (Some(c), _) => {
                         let opened = body.len().checked_sub(8).ok_or(()).and_then(|tag| {
                             let nonce = u64::from_le_bytes(body[tag..].try_into().unwrap());
-                            c.open(&nonce_counter(nonce), &p[4..12], &body[..tag])
+                            c.open(Nonce::count(nonce), &p[4..12], &mut body[..tag].to_vec())
+                                .map(|p| p.to_vec())
                                 .map_err(|_| ())
                         });
                         match (opened, sender) {
@@ -665,10 +663,10 @@ fn audio_server(ctx: &Arc<Ctx>, sender_control: u16) -> (u16, u16) {
                             }
                         }
                     }
-                    (None, Some((aes, iv))) => {
+                    (None, Some((key, iv))) => {
                         let mut b = body.to_vec();
                         let whole = b.len() / 16 * 16;
-                        cbc_decrypt(aes, &mut iv.clone(), &mut b[..whole]).unwrap();
+                        aes_cbc_decrypt(key, iv, &mut b[..whole]);
                         b
                     }
                     (None, None) => body.to_vec(),

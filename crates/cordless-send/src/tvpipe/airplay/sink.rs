@@ -127,7 +127,7 @@ pub fn connect_mirror(
                         (None, Some(t)) => pair::connect_within(target, &store.borrow(), t)?,
                         (None, None) => pair::connect(target, &store.borrow())?,
                     };
-                    let secret = control.shared.secret().to_vec();
+                    let secret = control.shared.clone();
                     let client: SecureClient = control.client;
                     Ok((client, control.addr, secret, true))
                 },
