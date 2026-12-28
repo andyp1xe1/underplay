@@ -1,6 +1,5 @@
 // Encoder settings follow doubletake `internal/airplay/capture.go` (LGPL-3.0-or-later).
 
-use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
 use gstreamer as gst;
@@ -8,19 +7,19 @@ use gstreamer::prelude::*;
 use gstreamer_app as gst_app;
 use gstreamer_video as gst_video;
 
-use crate::encoder::{Backend, Output, Settings};
+use crate::encoder::{prove, Backend, Output, Settings};
 use crate::frame::{Format, Picture};
 use crate::{Error, Result};
-
-// Drivers can list encoders that fail when used, so each is tested first.
-const PROOF_TIME: Duration = Duration::from_secs(3);
 
 pub(crate) fn open(settings: &Settings, output: Output) -> Result<Box<dyn Backend>> {
     gst::init().map_err(|e| Error::NoEncoder(format!("GStreamer: {e}")))?;
     let mut tried = Vec::new();
     for name in candidates() {
-        match prove(&name, settings).and_then(|()| Pipeline::new(&name, settings, output.clone())) {
-            Ok(p) => return Ok(Box::new(p)),
+        let start = |output| -> Result<Box<dyn Backend>> {
+            Ok(Box::new(Pipeline::new(&name, settings, output)?))
+        };
+        match prove(settings, start).and_then(|()| start(output.clone())) {
+            Ok(encoder) => return Ok(encoder),
             Err(e) => {
                 debug!("{name}: {e}");
                 tried.push(format!("{name}: {e}"));
@@ -76,25 +75,6 @@ fn chain(encoder: &str) -> Option<(String, &'static [(&'static str, &'static str
             NV,
         )
     })
-}
-
-fn prove(name: &str, settings: &Settings) -> Result<()> {
-    let (tx, rx) = mpsc::channel();
-    let output: Output = Arc::new(move |h264, _| {
-        let _ = tx.send(h264.starts_with(&[0, 0, 0, 1]) || h264.starts_with(&[0, 0, 1]));
-    });
-    let mut p = Pipeline::new(name, settings, output)?;
-    let black = Picture::black(settings.width, settings.height);
-    for i in 0..3 {
-        p.encode(&black, Duration::from_millis(33 * i), i == 0)?;
-    }
-    match rx.recv_timeout(PROOF_TIME) {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(Error::Failed("output is not Annex B H.264".into())),
-        Err(_) => Err(p
-            .problem()
-            .unwrap_or_else(|| Error::Failed("no output".into()))),
-    }
 }
 
 struct Pipeline {
@@ -238,7 +218,6 @@ impl Drop for Pipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
 
     #[test]
     fn scaler_matches_the_encoder_device() {
@@ -249,66 +228,6 @@ mod tests {
         assert!(chain("nvh264enc").is_some());
         for other in ["openh264enc", "x264enc", "vah265enc", "vp8enc"] {
             assert!(chain(other).is_none(), "{other}");
-        }
-    }
-
-    #[test]
-    #[ignore]
-    fn encodes_on_real_hardware() {
-        type Encoded = Vec<(Vec<u8>, Duration)>;
-        let got: Arc<Mutex<Encoded>> = Arc::default();
-        let settings = Settings {
-            width: 1280,
-            height: 720,
-            fps: 30,
-            bitrate_kbps: 4000,
-            keyframe_every: 300,
-        };
-        let out = got.clone();
-        let output: Output = Arc::new(move |d, t| out.lock().unwrap().push((d.to_vec(), t)));
-        let mut e = open(&settings, output).unwrap();
-        println!("{}", e.name());
-        for i in 0..60u64 {
-            let (w, h) = if i < 30 { (800, 600) } else { (1920, 1080) };
-            let red_and_blue: Vec<u8> = (0..w * h)
-                .flat_map(|n| {
-                    if n % w < w / 2 {
-                        [0, 0, 200, 0]
-                    } else {
-                        [200, 0, 0, 0]
-                    }
-                })
-                .collect();
-            let p = crate::Frame::new(&red_and_blue, w, h, Format::Bgra)
-                .to_picture((1280, 720))
-                .unwrap();
-            e.encode(&p, Duration::from_millis(33 * i), i == 0 || i == 45)
-                .unwrap();
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        std::thread::sleep(Duration::from_millis(300));
-        drop(e);
-        let got = got.lock().unwrap();
-        if let Some(file) = std::env::var_os("CORDLESS_DUMP") {
-            let video: Vec<u8> = got.iter().flat_map(|g| g.0.clone()).collect();
-            std::fs::write(file, video).unwrap();
-        }
-        let types = |d: &[u8]| -> Vec<u8> {
-            d.windows(4)
-                .filter(|w| w[..3] == [0, 0, 1])
-                .map(|w| w[3] & 0x1f)
-                .collect()
-        };
-        assert_eq!(got.len(), 60);
-        assert!(got
-            .iter()
-            .enumerate()
-            .all(|(i, g)| g.1.as_millis() as u64 == 33 * i as u64));
-        let keys: Vec<usize> = (0..60).filter(|&i| types(&got[i].0).contains(&5)).collect();
-        assert!(keys.contains(&0) && keys.contains(&45), "{keys:?}");
-        for k in keys {
-            let t = types(&got[k].0);
-            assert!(t.contains(&7) && t.contains(&8), "no SPS or PPS: {t:?}");
         }
     }
 }

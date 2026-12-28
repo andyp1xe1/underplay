@@ -6,7 +6,7 @@ from Linux and Windows.
 | Crate | Description | Linux | Windows |
 |---|---|---|---|
 | [`cordless-send`](crates/cordless-send) | Discovery, pairing, H.264 and PCM streaming | yes | yes |
-| [`cordless-encode`](crates/cordless-encode) | Hardware H.264 encoding | yes | planned |
+| [`cordless-encode`](crates/cordless-encode) | Hardware H.264 encoding | yes | yes |
 | [`cordless-sound`](crates/cordless-sound) | PCM conversion to 44.1 kHz stereo | yes | yes |
 | [`cordless-storage`](crates/cordless-storage) | Storage of saved data: directory, memory or custom | yes | yes |
 | `cordless-capture` | Screen, window and audio capture | planned | planned |
@@ -19,6 +19,7 @@ The API is unstable.
 - Rust 1.85
 - `cordless-encode` on Linux: GStreamer with the plugins from `gst-plugins-bad`, and a GPU with
   VA-API or NVENC H.264 encoding
+- `cordless-encode` on Windows: Windows 10 1709 or later, and a GPU driver with an H.264 encoder
 
 `nix develop` provides everything except the GPU driver.
 

@@ -24,3 +24,16 @@ following projects.
 - Source: <https://github.com/omarroth/doubletake>
 - License: LGPL-3.0-or-later, text in `vendor/tvpipe-fairplay/`
 - Encoder settings adapted in `crates/cordless-encode/src/gstreamer.rs`
+
+## RustPlay
+
+- Source: <https://github.com/alvarilloo/rustplay>, commit `fc01f62` (2026-11-21)
+- License: GPL-3.0-or-later
+- Encoder selection and setup adapted in `crates/cordless-encode/src/windows/`
+
+## Luch
+
+- Source: <https://github.com/Luch-stream/luch-win>, commit `938a501` (2026-12-27)
+- License: GPL-3.0
+- Encoder events, driver workarounds and colour conversion adapted in
+  `crates/cordless-encode/src/windows/`

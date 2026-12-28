@@ -3,6 +3,7 @@
 //! | Platform | Backend |
 //! |---|---|
 //! | Linux | GStreamer: VA-API (AMD, Intel), NVENC (NVIDIA) |
+//! | Windows | Media Foundation: AMD, Intel, NVIDIA |
 //!
 //! Other platforms return [`Error::NoEncoder`]. There is no software fallback.
 //!
@@ -24,12 +25,16 @@
 extern crate log;
 
 mod encoder;
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 mod frame;
 #[cfg(target_os = "linux")]
 #[path = "gstreamer.rs"]
 mod platform;
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+#[path = "windows/mod.rs"]
+#[allow(unsafe_code)]
+mod platform;
+#[cfg(not(any(target_os = "linux", windows)))]
 #[path = "unsupported.rs"]
 mod platform;
 mod schedule;

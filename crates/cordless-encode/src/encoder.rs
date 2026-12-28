@@ -1,4 +1,4 @@
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -44,13 +44,39 @@ pub(crate) struct Settings {
 
 pub(crate) type Output = Arc<dyn Fn(&[u8], Duration) + Send + Sync>;
 
-pub(crate) trait Backend: Send {
+pub(crate) trait Backend {
     fn name(&self) -> &str;
     fn encode(&mut self, picture: &Picture, time: Duration, keyframe: bool) -> Result<()>;
     fn set_bitrate(&mut self, kbps: u32);
 }
 
 pub(crate) type Open = fn(&Settings, Output) -> Result<Box<dyn Backend>>;
+
+// Drivers can list encoders that fail when used, so each is tested first.
+const PROOF_TIME: Duration = Duration::from_secs(3);
+
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
+pub(crate) fn prove(
+    settings: &Settings,
+    start: impl FnOnce(Output) -> Result<Box<dyn Backend>>,
+) -> Result<()> {
+    let (tx, rx) = mpsc::channel();
+    let mut encoder = start(Arc::new(move |h264: &[u8], _| {
+        let _ = tx.send(h264.starts_with(&[0, 0, 0, 1]) || h264.starts_with(&[0, 0, 1]));
+    }))?;
+    let black = Picture::black(settings.width, settings.height);
+    for i in 0..3 {
+        encoder.encode(&black, Duration::from_millis(33 * i), i == 0)?;
+    }
+    match rx.recv_timeout(PROOF_TIME) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(Error::Failed("output is not Annex B H.264".into())),
+        Err(_) => {
+            encoder.encode(&black, Duration::from_millis(100), false)?;
+            Err(Error::Failed("no output".into()))
+        }
+    }
+}
 
 #[derive(Default)]
 struct Shared {
@@ -110,24 +136,36 @@ pub fn start(
 
 #[allow(clippy::disallowed_methods)]
 fn start_with(settings: Settings, output: Output, open: Open) -> Result<Encoder> {
-    let backend = open(&settings, output.clone())?;
-    let name = backend.name().to_owned();
     let screen = (settings.width, settings.height);
-    info!("encoding {}x{} with {name}", screen.0, screen.1);
     let rate = Mutex::new(RateLimit::new(settings.fps));
     let shared = Arc::new(Shared::default());
-    let worker = Worker {
-        shared: shared.clone(),
-        settings,
-        open,
-        output,
-        backend,
-        schedule: Schedule::new(),
+    let (opened, result) = mpsc::channel();
+    let for_worker = shared.clone();
+    let run = move || match open(&settings, output.clone()) {
+        Ok(backend) => {
+            let _ = opened.send(Ok(backend.name().to_owned()));
+            let worker = Worker {
+                shared: for_worker,
+                settings,
+                open,
+                output,
+                backend,
+                schedule: Schedule::new(),
+            };
+            worker.run();
+        }
+        Err(e) => {
+            let _ = opened.send(Err(e));
+        }
     };
     let worker = std::thread::Builder::new()
         .name("cordless-encode".into())
-        .spawn(move || worker.run())
+        .spawn(run)
         .map_err(|e| Error::Failed(format!("cannot start a thread: {e}")))?;
+    let name = result
+        .recv()
+        .unwrap_or_else(|_| Err(Error::Failed("the encoder thread ended".into())))?;
+    info!("encoding {}x{} with {name}", screen.0, screen.1);
     Ok(Encoder {
         shared,
         worker: Some(worker),
@@ -191,7 +229,7 @@ impl Drop for Encoder {
     }
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -412,5 +450,112 @@ mod tests {
         let repeated = &sent.wait_for(3)[2];
         assert_eq!(repeated.0, [0, 1, 60]);
         assert!(repeated.1 >= Duration::from_millis(200));
+    }
+
+    #[test]
+    #[ignore]
+    fn encodes_on_real_hardware() {
+        type Encoded = Vec<(Vec<u8>, Duration)>;
+        let got: Arc<Mutex<Encoded>> = Arc::default();
+        let settings = Settings {
+            width: 1280,
+            height: 720,
+            fps: 30,
+            bitrate_kbps: 4000,
+            keyframe_every: 300,
+        };
+        let out = got.clone();
+        let output: Output = Arc::new(move |d, t| out.lock().unwrap().push((d.to_vec(), t)));
+        let mut e = platform::open(&settings, output).unwrap();
+        println!("{}", e.name());
+        for i in 0..60u64 {
+            let (w, h) = if i < 30 { (800, 600) } else { (1920, 1080) };
+            let red_and_blue: Vec<u8> = (0..w * h)
+                .flat_map(|n| {
+                    if n % w < w / 2 {
+                        [0, 0, 200, 0]
+                    } else {
+                        [200, 0, 0, 0]
+                    }
+                })
+                .collect();
+            let p = Frame::new(&red_and_blue, w, h, Format::Bgra)
+                .to_picture((1280, 720))
+                .unwrap();
+            e.encode(&p, Duration::from_millis(33 * i), i == 0 || i == 45)
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        drop(e);
+        let got = got.lock().unwrap();
+        if let Some(file) = std::env::var_os("CORDLESS_DUMP") {
+            let video: Vec<u8> = got.iter().flat_map(|g| g.0.clone()).collect();
+            std::fs::write(file, video).unwrap();
+        }
+        let types = |d: &[u8]| -> Vec<u8> {
+            d.windows(4)
+                .filter(|w| w[..3] == [0, 0, 1])
+                .map(|w| w[3] & 0x1f)
+                .collect()
+        };
+        assert_eq!(got.len(), 60);
+        assert!(got
+            .iter()
+            .enumerate()
+            .all(|(i, g)| g.1.as_millis() as u64 == 33 * i as u64));
+        let keys: Vec<usize> = (0..60).filter(|&i| types(&got[i].0).contains(&5)).collect();
+        assert!(keys.contains(&0) && keys.contains(&45), "{keys:?}");
+        for k in keys {
+            let t = types(&got[k].0);
+            assert!(t.contains(&7) && t.contains(&8), "no SPS or PPS: {t:?}");
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn changes_the_bitrate_on_real_hardware() {
+        let got: Arc<Mutex<Vec<usize>>> = Arc::default();
+        let settings = Settings {
+            width: 1280,
+            height: 720,
+            fps: 30,
+            bitrate_kbps: 6000,
+            keyframe_every: 300,
+        };
+        let out = got.clone();
+        let output: Output = Arc::new(move |d, _| out.lock().unwrap().push(d.len()));
+        let mut e = platform::open(&settings, output).unwrap();
+        let mut seed = 1u32;
+        let noise: Vec<Picture> = (0..4)
+            .map(|_| {
+                let pixels: Vec<u8> = (0..320 * 180)
+                    .flat_map(|_| {
+                        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                        ((seed >> 8) & 0x3f3f3f).to_le_bytes()
+                    })
+                    .collect();
+                let frame = Frame::new(&pixels, 320, 180, Format::Bgra);
+                frame.to_picture((1280, 720)).unwrap()
+            })
+            .collect();
+        for i in 0..120 {
+            if i == 40 {
+                e.set_bitrate(1500);
+            }
+            let time = Duration::from_millis(33 * i as u64);
+            e.encode(&noise[i % 4], time, i == 0).unwrap();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        drop(e);
+        let got = got.lock().unwrap();
+        assert_eq!(got.len(), 120);
+        let average = |frames: std::ops::Range<usize>| {
+            got[frames.clone()].iter().sum::<usize>() / frames.len()
+        };
+        let (before, after) = (average(10..40), average(80..120));
+        println!("{before} bytes per frame, then {after}");
+        assert!(after * 2 < before);
     }
 }

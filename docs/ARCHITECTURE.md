@@ -12,7 +12,7 @@
 | Crate | Input | Depends on | Status |
 |---|---|---|---|
 | `cordless-send` | H.264, 44.1 kHz stereo PCM | `storage` | Linux, Windows |
-| `cordless-encode` | BGRA or RGBA frames | | Linux |
+| `cordless-encode` | BGRA or RGBA frames | | Linux, Windows |
 | `cordless-sound` | PCM | | Linux, Windows |
 | `cordless-storage` | Bytes | | Linux, Windows |
 | `cordless-capture` | Screen, window, virtual display, audio | `encode`, `send` | Planned |
@@ -97,14 +97,19 @@ often drop replies to other ports.
 One backend per platform:
 
 ```rust
-trait Backend: Send {
+trait Backend {
     fn name(&self) -> &str;
     fn encode(&mut self, picture: &Picture, time: Duration, keyframe: bool) -> Result<()>;
     fn set_bitrate(&mut self, kbps: u32);
 }
 ```
 
-- Linux: GStreamer with VA-API or NVENC. Windows (planned): Media Foundation.
+- Linux: GStreamer with VA-API or NVENC.
+- Windows: Media Foundation, driven by encoder events. Scaling and conversion to NV12 run on the
+  GPU. GPUs are tried in order of power use, each with its own encoders.
+- Intel drivers on Windows ignore bitrate changes while encoding, so the encoder is drained and
+  configured again.
+- A backend is opened, used and dropped on the encoder's thread.
 - Encoders are tested with three frames before use, because drivers can list encoders that do
   not work.
 - Letterboxing runs on the CPU. The AMD VA-API scaler leaves borders uninitialized.
