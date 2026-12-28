@@ -39,6 +39,10 @@ pub(crate) struct Pairings {
 }
 
 impl Pairings {
+    pub(crate) fn has_identity(&self) -> bool {
+        self.identity.is_some()
+    }
+
     pub(crate) fn identity(&mut self, random: &mut dyn Random) -> pairing::Result<Identity> {
         if self.identity.is_none() {
             self.identity = Some(Identity::new(random)?);

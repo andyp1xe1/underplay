@@ -4,7 +4,7 @@ use std::rc::Rc;
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
-use cordless_storage::Storage as _;
+use cordless_storage::Storage;
 use tokio::task::{JoinHandle, LocalSet};
 use tokio::time::{sleep, sleep_until, Instant};
 
@@ -67,7 +67,7 @@ struct World {
     network: Memory,
     fake: FakeReceiver,
     target: Target,
-    storage: Arc<cordless_storage::Memory>,
+    storage: Arc<dyn Storage>,
 }
 
 struct Caster {
@@ -95,7 +95,7 @@ impl World {
             },
             network,
             fake,
-            storage: Arc::default(),
+            storage: Arc::new(cordless_storage::Memory::default()),
         }
     }
 
@@ -400,6 +400,38 @@ fn ends_without_reconnecting_if_disabled() {
             matches!(last, Some(Event::Stopped(StopReason::Lost(_)))),
             "{last:?}"
         );
+    });
+}
+
+#[test]
+fn keeps_its_identity_without_a_pairing() {
+    simulate(async {
+        let world = World::new(|_| {});
+        world.connect().await.unwrap();
+        let first = world.storage.load("pairings").unwrap();
+        assert!(first.is_some());
+        world.connect().await.unwrap();
+        assert_eq!(world.storage.load("pairings").unwrap(), first);
+    });
+}
+
+#[test]
+fn connects_if_the_identity_cannot_be_saved() {
+    struct ReadOnly;
+
+    impl Storage for ReadOnly {
+        fn load(&self, _: &str) -> std::io::Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+        fn save(&self, _: &str, _: &[u8]) -> std::io::Result<()> {
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        }
+    }
+
+    simulate(async {
+        let mut world = World::new(|_| {});
+        world.storage = Arc::new(ReadOnly);
+        world.connect().await.unwrap();
     });
 }
 

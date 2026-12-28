@@ -102,7 +102,8 @@ impl Connector {
             Some(saved) => Pairings::from_bytes(&saved).map_err(|e| storage_error(e.0))?,
             None => Pairings::default(),
         };
-        Ok(Connector {
+        let is_new = !pairings.has_identity();
+        let connector = Connector {
             target,
             name,
             sound,
@@ -111,7 +112,13 @@ impl Connector {
             pairings,
             storage,
             random,
-        })
+        };
+        if is_new {
+            if let Err(e) = connector.save() {
+                warn!("{e}");
+            }
+        }
+        Ok(connector)
     }
 
     fn save(&self) -> Result<()> {
