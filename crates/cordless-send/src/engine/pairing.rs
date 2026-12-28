@@ -10,7 +10,6 @@ use crate::system::random::Random;
 
 const CONTENT_TYPE: &str = "application/octet-stream";
 const USER_AGENT: &str = "AirPlay/320.20";
-const LEGACY_USER_AGENT: &str = "AirPlay/935.7.1";
 
 const PIN_START: &str = "/pair-pin-start";
 const SETUP: &str = "/pair-setup";
@@ -124,9 +123,7 @@ pub(crate) async fn verify(
 }
 
 async fn post_legacy(control: &mut Control, path: &str, body: Vec<u8>) -> Result<Vec<u8>> {
-    let mut request = request("POST", path)
-        .header("User-Agent", LEGACY_USER_AGENT)
-        .body(CONTENT_TYPE, body);
+    let mut request = request("POST", path).body(CONTENT_TYPE, body);
     if path == VERIFY {
         request = request
             .header("X-Apple-ProtocolVersion", "1")

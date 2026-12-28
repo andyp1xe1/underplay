@@ -246,6 +246,7 @@ fn serve(stream: TcpStream, ctx: &Arc<Ctx>) -> std::io::Result<()> {
             .unwrap()
             .requests
             .push(format!("{} {}", req.method, req.target));
+
         if ctx.behaviour.hang_feedback && req.target == "/feedback" {
             thread::sleep(Duration::from_secs(40));
             return Ok(());
@@ -279,7 +280,10 @@ fn serve(stream: TcpStream, ctx: &Arc<Ctx>) -> std::io::Result<()> {
             }
             continue;
         }
-        let mut resp = handle(&req, ctx);
+        let mut resp = match req.headers.get("User-Agent") {
+            Some(_) => handle(&req, ctx),
+            None => reply(&req, 403, None),
+        };
         if ctx.behaviour.no_timing_headers
             || (ctx.behaviour.no_setup_timing_headers && req.method == "SETUP")
         {

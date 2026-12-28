@@ -13,6 +13,9 @@ use crate::error::{Error, ErrorKind, Result};
 use crate::wire::rtsp::{Request, Response, Version};
 
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+// macOS answers status 403 to session requests without a user agent.
+const USER_AGENT: &str = "AirPlay/935.7.1";
+
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const APPROVAL_AFTER: Duration = Duration::from_millis(1500);
 
@@ -109,6 +112,9 @@ impl Control {
         self.sequence += 1;
         request.headers.set("CSeq", self.sequence.to_string());
         request.headers.set("Content-Length", "");
+        if request.headers.get("User-Agent").is_none() {
+            request.headers.set("User-Agent", USER_AGENT);
+        }
         let bytes = request.to_bytes()?;
         self.usable = false;
         self.link.write(&bytes).await?;

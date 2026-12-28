@@ -52,6 +52,9 @@ const TRY_STREAM_FIRST: [u16; 6] = [400, 405, 406, 415, 455, 501];
 const TRY_OTHER_LAYOUT: [u16; 5] = [400, 406, 415, 455, 501];
 const RECORD_LATER: u16 = 455;
 
+// Apple senders use consecutive ports for timing, control and audio data.
+const PORT_ATTEMPTS: usize = 16;
+
 const TIMING_REQUESTS: u16 = 3;
 const TIMING_REQUEST_GAP: Duration = Duration::from_millis(100);
 
@@ -98,6 +101,21 @@ impl Sockets {
             IpAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
             IpAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
         };
+        for _ in 0..PORT_ATTEMPTS {
+            let timing = UdpSocket::bind((any, 0)).await?;
+            let Some(last) = timing.local_addr()?.port().checked_add(2) else {
+                continue;
+            };
+            let control = UdpSocket::bind((any, last - 1)).await;
+            let data = UdpSocket::bind((any, last)).await;
+            if let (Ok(control), Ok(data)) = (control, data) {
+                return Ok(Sockets {
+                    timing,
+                    control,
+                    data,
+                });
+            }
+        }
         Ok(Sockets {
             timing: UdpSocket::bind((any, 0)).await?,
             control: UdpSocket::bind((any, 0)).await?,
