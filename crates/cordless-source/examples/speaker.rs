@@ -1,7 +1,8 @@
-//! Adds a speaker and shows how loud the sound played on it is.
+//! Adds a speaker, or uses the existing one, and shows how loud the sound played on it is.
 //!
 //! ```sh
 //! cargo run --release -p cordless-source --example speaker -- "Living Room TV" [recording.raw]
+//! cargo run --release -p cordless-source --example speaker -- existing
 //! ```
 //!
 //! The recording is 16-bit stereo at 44.1 kHz.
@@ -13,7 +14,7 @@ use std::io::Write;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::time::Duration;
 
-use cordless_source::create::{speaker, Sound};
+use cordless_source::{self as source, Sound, Speaker};
 
 const PAUSE: Duration = Duration::from_millis(300);
 
@@ -26,8 +27,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let name = args.next().ok_or("give the speaker a name")?;
     let recording = args.next().map(File::create).transpose()?;
-    let (_speaker, sound) = speaker(&name)?;
-    println!("Select {name:?} in the sound settings and play something. Ctrl-C ends.");
+    let speaker = match name.as_str() {
+        "existing" => Speaker::Existing,
+        name => Speaker::Virtual(name),
+    };
+    let (_speaker, sound) = source::speaker(speaker)?;
+    println!("Play something on {speaker:?}. Ctrl-C ends.");
     let (messages, received) = channel();
     let quit = messages.clone();
     ctrlc::set_handler(move || {

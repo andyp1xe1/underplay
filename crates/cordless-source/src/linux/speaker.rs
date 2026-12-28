@@ -16,24 +16,27 @@ use pipewire::spa::utils::{Direction, SpaTypes};
 use pipewire::stream::{Stream, StreamBox, StreamFlags, StreamState};
 use pipewire::{init, keys};
 
-use crate::create::Pcm;
-use crate::{Error, Result, SAMPLE_RATE};
+use crate::speaker::{Pcm, Speaker, SAMPLE_RATE};
+use crate::{Error, Result};
 
 type Ready = Sender<Result<()>>;
 
-pub(crate) struct Speaker {
+pub(crate) struct OpenSpeaker {
     quit: Quit<()>,
     thread: Option<JoinHandle<()>>,
 }
 
-impl Speaker {
+impl OpenSpeaker {
     #[allow(clippy::disallowed_methods)]
-    pub(crate) fn new(name: &str, output: Sender<Pcm>) -> Result<Speaker> {
+    pub(crate) fn new(speaker: Speaker<'_>, output: Sender<Pcm>) -> Result<OpenSpeaker> {
         let (ready, started) = mpsc::channel();
         let (quit, stopped) = channel();
-        let name = name.to_owned();
+        let name = match speaker {
+            Speaker::Virtual(name) => Some(name.to_owned()),
+            Speaker::Existing => None,
+        };
         let run = move || {
-            if let Err(e) = run(&name, output, stopped, ready.clone()) {
+            if let Err(e) = run(name.as_deref(), output, stopped, ready.clone()) {
                 let _ = ready.send(Err(Error::Unavailable(format!("PipeWire: {e}"))));
             }
         };
@@ -41,17 +44,17 @@ impl Speaker {
             .name("cordless-speaker".into())
             .spawn(run)
             .map_err(|e| Error::Failed(format!("cannot start a thread: {e}")))?;
-        let speaker = Speaker {
+        let open = OpenSpeaker {
             quit,
             thread: Some(thread),
         };
         let ended = |_| Err(Error::Failed("the speaker thread ended".into()));
         started.recv().unwrap_or_else(ended)?;
-        Ok(speaker)
+        Ok(open)
     }
 }
 
-impl Drop for Speaker {
+impl Drop for OpenSpeaker {
     fn drop(&mut self) {
         let _ = self.quit.send(());
         if let Some(thread) = self.thread.take() {
@@ -61,7 +64,7 @@ impl Drop for Speaker {
 }
 
 fn run(
-    name: &str,
+    virtual_name: Option<&str>,
     output: Sender<Pcm>,
     stopped: Receiver<()>,
     ready: Ready,
@@ -84,14 +87,29 @@ fn run(
         })
         .register();
 
-    let properties = properties! {
-        *keys::MEDIA_CLASS => "Audio/Sink",
-        *keys::NODE_NAME => format!("cordless.{name}"),
-        *keys::NODE_DESCRIPTION => name,
-        *keys::NODE_VIRTUAL => "true",
-        "device.icon-name" => "video-display",
-        "priority.session" => "0",
+    let (properties, flags) = match virtual_name {
+        Some(name) => {
+            let properties = properties! {
+                *keys::MEDIA_CLASS => "Audio/Sink",
+                *keys::NODE_NAME => format!("cordless.{name}"),
+                *keys::NODE_DESCRIPTION => name,
+                *keys::NODE_VIRTUAL => "true",
+                "device.icon-name" => "video-display",
+                "priority.session" => "0",
+            };
+            (properties, StreamFlags::empty())
+        }
+        None => {
+            let properties = properties! {
+                *keys::MEDIA_TYPE => "Audio",
+                *keys::MEDIA_CATEGORY => "Capture",
+                *keys::MEDIA_ROLE => "Screen",
+                "stream.capture.sink" => "true",
+            };
+            (properties, StreamFlags::AUTOCONNECT)
+        }
     };
+    let name = virtual_name.unwrap_or("cordless speaker");
     let stream = StreamBox::new(&core, name, properties)?;
     let on_removal = quit(&main);
     let _stream = stream
@@ -109,7 +127,7 @@ fn run(
         .register()?;
     let format = format()?;
     let format = Pod::from_bytes(&format).ok_or(pipewire::Error::CreationFailed)?;
-    let flags = StreamFlags::MAP_BUFFERS;
+    let flags = flags | StreamFlags::MAP_BUFFERS;
     stream.connect(Direction::Input, None, flags, &mut [format])?;
     main.run();
     Ok(())
@@ -127,9 +145,9 @@ fn receive(stream: &Stream, output: &Sender<Pcm>) {
         let Some(bytes) = data.data().and_then(|bytes| bytes.get(start..end)) else {
             continue;
         };
-        let value = |b: &[u8]| i16::from_le_bytes([b[0], b[1]]);
-        let samples = bytes.chunks_exact(4);
-        let samples = samples.map(|b| [value(b), value(&b[2..])]).collect();
+        let (samples, _) = bytes.as_chunks::<4>();
+        let pair = |&[a, b, c, d]: &[u8; 4]| [[a, b], [c, d]].map(i16::from_le_bytes);
+        let samples = samples.iter().map(pair).collect();
         let _ = output.send((samples, now));
     }
 }

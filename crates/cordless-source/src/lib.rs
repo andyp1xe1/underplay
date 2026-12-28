@@ -1,41 +1,64 @@
-//! Sound from virtual speakers.
+//! Pictures and sound of virtual or existing screens and speakers.
 //!
-//! | Platform | Backend |
-//! |---|---|
-//! | Linux | PipeWire |
-//! | Windows | Driver of Synchronous Audio Router 0.14, installed separately |
+//! | | Linux | Windows |
+//! |---|---|---|
+//! | [`Speaker::Virtual`] | PipeWire | Driver of Synchronous Audio Router 0.14, installed separately |
+//! | [`Speaker::Existing`] | PipeWire | Not yet |
+//! | [`Screen`] | Desktop portal and PipeWire. Virtual screens e.g. in GNOME | Not yet |
 //!
 //! ```no_run
-//! let (speaker, sound) = cordless_source::create::speaker("Living Room TV")?;
-//! for (samples, time) in sound {
-//!     println!("{} samples, {:?} ago", samples.len(), time.elapsed());
+//! use cordless_source::{self as source, Screen, Speaker};
+//!
+//! let (_speaker, sound) = source::speaker(Speaker::Virtual("Living Room TV"))?;
+//! std::thread::spawn(|| {
+//!     for (samples, time) in sound {
+//!         println!("{} samples, {:?} ago", samples.len(), time.elapsed());
+//!     }
+//! });
+//!
+//! let tv = Screen::Virtual { width: 1920, height: 1080 };
+//! let (_screen, pictures) = source::screen(tv, Default::default())?;
+//! for picture in pictures {
+//!     println!("{}x{}, {:?} ago", picture.width, picture.height, picture.time.elapsed());
 //! }
-//! # Ok::<(), cordless_source::Error>(())
+//! # Ok::<(), source::Error>(())
 //! ```
+//!
+//! The features `screen` and `speaker` are enabled by default.
 
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
+#![cfg_attr(
+    not(all(feature = "screen", feature = "speaker")),
+    allow(rustdoc::broken_intra_doc_links)
+)]
 
+#[allow(unused_imports)]
 #[macro_use]
 extern crate log;
 
-/// Outputs that exist only for this process. They receive only what is sent to them.
-pub mod create;
-#[cfg(any(windows, test))]
-mod ring;
-
 #[cfg(target_os = "linux")]
-#[path = "linux.rs"]
-mod platform;
-#[cfg(windows)]
-#[path = "windows.rs"]
-#[allow(unsafe_code)]
+#[path = "linux/mod.rs"]
 mod platform;
 #[cfg(not(any(target_os = "linux", windows)))]
-#[path = "unsupported.rs"]
+#[path = "unsupported/mod.rs"]
 mod platform;
+#[cfg(windows)]
+#[path = "windows/mod.rs"]
+mod platform;
+#[cfg(all(test, not(windows), feature = "speaker"))]
+#[path = "windows/ring.rs"]
+mod ring;
+#[cfg(feature = "screen")]
+mod screen;
+#[cfg(feature = "speaker")]
+mod speaker;
 
-/// Sample rate of all sound.
-pub const SAMPLE_RATE: u32 = 44_100;
+#[cfg(feature = "screen")]
+pub use screen::{screen, OpenScreen, Picture, Pictures, Screen, ScreenOptions};
+#[cfg(feature = "speaker")]
+pub use speaker::{speaker, OpenSpeaker, Sound, Speaker, SAMPLE_RATE};
+#[cfg(feature = "screen")]
+pub use tokio_util::sync::CancellationToken;
 
 /// Error returned by this crate.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +66,8 @@ pub const SAMPLE_RATE: u32 = 44_100;
 pub enum Error {
     /// The system cannot do this, e.g. because a driver is not installed.
     Unavailable(String),
+    /// Refused by the user, or cancelled by the application.
+    Cancelled,
     /// The system reported an error.
     Failed(String),
 }
@@ -54,6 +79,7 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::Unavailable(why) => write!(f, "not available: {why}"),
+            Error::Cancelled => f.write_str("cancelled"),
             Error::Failed(why) => f.write_str(why),
         }
     }

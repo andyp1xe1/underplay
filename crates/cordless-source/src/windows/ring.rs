@@ -1,7 +1,7 @@
 // Buffer position arithmetic of the Synchronous Audio Router driver, from its
 // `driver/docs/behavior.md`, sections 6 and 9 (MIT).
 
-pub(crate) const FRAMES: usize = crate::SAMPLE_RATE as usize / 100;
+pub(crate) const FRAMES: usize = crate::speaker::SAMPLE_RATE as usize / 100;
 const SAMPLE_BYTES: usize = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,10 +26,10 @@ impl Registers {
         let running = self.generation & 1 == 1;
         let bytes = FRAMES * SAMPLE_BYTES * self.channels;
         let end = self.offset.checked_add(self.size)?;
-        let aligned = self.size % SAMPLE_BYTES == 0 && self.position % SAMPLE_BYTES == 0;
+        let mut places = [self.size, self.position, self.offset].into_iter();
+        let aligned = places.all(|at| at.is_multiple_of(SAMPLE_BYTES));
         let valid = (1..=2).contains(&self.channels)
             && aligned
-            && self.offset % SAMPLE_BYTES == 0
             && end <= area
             && bytes <= self.size
             && self.position < self.size;

@@ -5,9 +5,9 @@
 ```
  application, or
  ┌──────────┐ frames ┌──────────┐ H.264 ┌──────────┐
- │  source  │ ─────► │  encode  │ ────► │          │
- │ (create, │        └──────────┘ ◄──── │   send   │ ──► receiver
- │ capture) │ sound  ┌──────────┐  PCM  │          │
+ │          │ ─────► │  encode  │ ────► │          │
+ │  source  │        └──────────┘ ◄──── │   send   │ ──► receiver
+ │          │ sound  ┌──────────┐  PCM  │          │
  │          │ ─────► │  sound   │ ────► │          │
  └──────────┘        └──────────┘       └──────────┘
 ```
@@ -21,7 +21,7 @@ The application passes the data on, including the keyframe and bitrate requests 
 | `cordless-encode` | BGRA or RGBA frames | | Linux, Windows |
 | `cordless-sound` | PCM | | Linux, Windows |
 | `cordless-storage` | Bytes | | Linux, Windows |
-| `cordless-source` | New or existing screens, windows and sound | | Speakers: Linux, Windows |
+| `cordless-source` | Virtual or existing screens and speakers | | Linux. Windows: virtual speakers |
 | `cordless-play` | Media file | `send` (discovery, pairing) | Planned |
 
 `send` has no dependency on frames, GPUs or encoders. Applications with their own encoder use
@@ -146,40 +146,44 @@ trait Backend {
 
 ## cordless-source
 
-Only `create::speaker` exists. The rest is planned.
-
 Pictures and sound for applications that do not have their own. An application that draws its own
 pictures passes them to `encode` and does not need this crate.
 
-| | Create: the receiver is an extra output | Capture: a copy of an existing output |
+`source::screen` takes a `Screen`, `source::speaker` takes a `Speaker`:
+
+| | `Virtual`: the receiver is an extra output | `Existing`, `Screen::Window`: a copy |
 |---|---|---|
-| Functions | `create::screen`, `create::speaker` | `capture::screen`, `capture::window`, `capture::sound` |
 | Contents | Only what the user puts there | Everything visible or audible, including notifications |
 | Size | Set by the application | Set by the screen or window |
 | Computer's speakers | Silent | Keep playing |
 
-Creating is preferred. Capturing is for systems where it is not possible.
+Virtual is preferred. A copy is for systems where it is not possible.
 
-| Function | Linux | Windows |
+| | Linux | Windows |
 |---|---|---|
-| `create::screen` | Desktop portal, virtual source. The compositor draws the screen and delivers its frames | SudoVDA. The driver discards the frames, so the new screen is captured |
-| `create::speaker` | PipeWire sink. No driver | Synchronous Audio Router. The driver delivers the sound in shared memory |
-| `capture::screen`, `capture::window` | Desktop portal, PipeWire | Windows.Graphics.Capture |
-| `capture::sound` | PipeWire | WASAPI loopback |
+| `Screen::Virtual` | Desktop portal, virtual source. The compositor draws the screen and delivers its frames | Planned: SudoVDA. The driver discards the frames, so the new screen is captured |
+| `Screen::Existing`, `Screen::Window` | Desktop portal, PipeWire | Planned: Windows.Graphics.Capture |
+| `Speaker::Virtual` | PipeWire sink. No driver | Synchronous Audio Router. The driver delivers the sound in shared memory |
+| `Speaker::Existing` | PipeWire | Planned: WASAPI loopback |
 
-- All functions return the same types, so an application can use whichever works.
-- Pictures and sound work without each other.
-- A created speaker disappears when the process ends or crashes, and the system selects the previous
+- Pictures and sound work without each other. The features `screen` and `speaker` leave out the
+  other one and its dependencies.
+- A virtual speaker disappears when the process ends or crashes, and the system selects the previous
   one. SudoVDA removes a screen 3 s after the last request from any process, so a screen can remain
   after a crash while Apollo runs. It must be removed at the next start.
 - Windows selects a new speaker by itself, Linux does not.
 - Speakers deliver 44.1 kHz stereo. On Windows, this process is the clock of the speaker and reads
   one period of 10 ms at a time. The audio engine refills a period when it is read, so periods are
   never read in quick succession; after a late wake-up the schedule moves instead.
+- The portal shows a dialog for every kind of screen. A `CancellationToken` closes it. The
+  permission can be saved and used once instead of the next dialog.
+- If the user stops a screen in the desktop, the portal reports it and the PipeWire stream only
+  pauses, so both are watched.
+- PipeWire delivers a picture only when the screen changes. `Pictures` returns the newest one and
+  skips those that arrived while the application was busy.
 - Windows mirrors the desktop to a new screen until it is told to extend it.
 - Both Windows drivers need an administrator to install them. The audio driver is signed by
   Microsoft and requires Windows 10 version 2004. SudoVDA has its own certificate.
-- The portal shows a dialog for screens and windows. A `CancellationToken` closes it.
 - Windows reduces the capture rate to 3-4 fps while the display is asleep, so capturing must keep
   it awake.
 
@@ -200,7 +204,7 @@ Enforced by `cargo clippy` and `cargo test`:
 
 - Clippy `all`, `missing_docs`, `unreachable_pub` and `unused` are errors. `unwrap` is not
   allowed outside tests. `unsafe` is allowed only in the
-  Windows backends. Lint levels are in the workspace `Cargo.toml`.
+  Windows backends and where the PipeWire loop is watched on Linux. Lint levels are in the workspace `Cargo.toml`.
 - Clock, thread, sleep, file, environment and random number functions are disallowed in
   `clippy.toml`. Exceptions are marked with `allow` at the function or module.
 - Doc comments are allowed on public items and crate roots only. Other comments are allowed only

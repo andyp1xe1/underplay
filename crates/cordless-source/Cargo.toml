@@ -1,19 +1,30 @@
 [package]
 name = "cordless-source"
-description = "Virtual speakers as a source of sound"
+description = "Pictures and sound of virtual or existing screens and speakers"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+rust-version = "1.89"
 license.workspace = true
+
+[features]
+default = ["screen", "speaker"]
+screen = ["dep:ashpd", "dep:futures-core", "dep:pipewire", "dep:tokio", "dep:tokio-util"]
+speaker = ["dep:pipewire", "dep:windows"]
 
 [dependencies]
 log = "0.4"
+tokio = { version = "1", default-features = false, features = ["sync"], optional = true }
+tokio-util = { version = "0.7", default-features = false, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-pipewire = "0.10"
+ashpd = { version = "0.14", default-features = false, features = ["screencast", "tokio"], optional = true }
+futures-core = { version = "0.3", optional = true }
+pipewire = { version = "0.10", optional = true }
+tokio = { version = "1", default-features = false, features = ["macros", "net", "rt", "time"], optional = true }
 
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.62"
+optional = true
 features = [
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Security",
@@ -23,7 +34,16 @@ features = [
 ]
 
 [dev-dependencies]
+cordless-encode = { path = "../cordless-encode" }
 ctrlc = { version = "3", features = ["termination"] }
+
+[[example]]
+name = "screen"
+required-features = ["screen"]
+
+[[example]]
+name = "speaker"
+required-features = ["speaker"]
 
 [lints]
 workspace = true

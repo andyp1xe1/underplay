@@ -1,0 +1,331 @@
+// The PipeWire loop runs inside tokio, on the thread of the screen: tokio waits for its file
+// descriptor together with the portal and the cancellation. tokio gets its own duplicate, which
+// stays open and unchanged as `AsyncFd::register_with_interest` requires.
+
+use std::cell::{Cell, RefCell};
+use std::os::fd::{BorrowedFd, OwnedFd};
+use std::rc::Rc;
+use std::sync::mpsc::{self, Sender};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType};
+use ashpd::desktop::{PersistMode, ResponseError, Session};
+use pipewire::context::ContextRc;
+use pipewire::loop_::Timeout;
+use pipewire::main_loop::MainLoopRc;
+use pipewire::properties::properties;
+use pipewire::spa::param::format::{FormatProperties, MediaSubtype, MediaType};
+use pipewire::spa::param::video::{VideoFormat, VideoInfoRaw};
+use pipewire::spa::param::ParamType;
+use pipewire::spa::pod::serialize::PodSerializer;
+use pipewire::spa::pod::{object, property, Pod, Value};
+use pipewire::spa::utils::{Direction, Fraction, Rectangle, SpaTypes};
+use pipewire::stream::{Stream, StreamBox, StreamFlags, StreamState};
+use pipewire::{init, keys};
+use tokio::io::unix::AsyncFd;
+use tokio::io::Interest;
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
+use tokio_util::sync::CancellationToken;
+
+use super::latest::Latest;
+use crate::screen::{Picture, Pictures, Screen, ScreenOptions};
+use crate::{Error, Result};
+
+pub(crate) struct OpenScreen {
+    pub(crate) remembered: Option<String>,
+    cancel: CancellationToken,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl OpenScreen {
+    #[allow(clippy::disallowed_methods)]
+    pub(crate) fn new(screen: Screen, options: ScreenOptions) -> Result<(OpenScreen, Pictures)> {
+        let cancel = options.cancel.child_token();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| Error::Failed(format!("cannot start tokio: {e}")))?;
+        let (wants, wanted) = unbounded_channel();
+        let (output, pictures) = mpsc::channel();
+        let (ready, started) = mpsc::channel();
+        let cancelled = cancel.clone();
+        let run = move || {
+            let pictures = run(screen, options, &cancelled, wanted, output, &ready);
+            if let Err(e) = runtime.block_on(pictures) {
+                let _ = ready.send(Err(e));
+            }
+        };
+        let thread = std::thread::Builder::new()
+            .name("cordless-screen".into())
+            .spawn(run)
+            .map_err(|e| Error::Failed(format!("cannot start a thread: {e}")))?;
+        let mut open = OpenScreen {
+            remembered: None,
+            cancel,
+            thread: Some(thread),
+        };
+        let ended = |_| Err(Error::Failed("the screen thread ended".into()));
+        open.remembered = started.recv().unwrap_or_else(ended)?;
+        Ok((open, Pictures { wants, pictures }))
+    }
+}
+
+impl Drop for OpenScreen {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+type Ready = Sender<Result<Option<String>>>;
+
+async fn run(
+    screen: Screen,
+    options: ScreenOptions,
+    cancel: &CancellationToken,
+    mut wanted: UnboundedReceiver<()>,
+    output: Sender<Picture>,
+    ready: &Ready,
+) -> Result<()> {
+    let portal = Screencast::new().await.map_err(portal_error)?;
+    let kinds = portal
+        .available_source_types()
+        .await
+        .map_err(portal_error)?;
+    let kind = match screen {
+        Screen::Virtual { .. } => SourceType::VIRTUAL,
+        Screen::Existing => SourceType::MONITOR,
+        Screen::Window => SourceType::WINDOW,
+    };
+    if !kinds.contains(kind) {
+        let message = format!("the desktop does not support {screen:?}");
+        return Err(Error::Unavailable(message));
+    }
+    let session = portal.create_session(Default::default()).await;
+    let session = session.map_err(portal_error)?;
+    let asked = cancel.run_until_cancelled(ask(&portal, &session, kind, &options));
+    let result = match asked.await {
+        None => Err(Error::Cancelled),
+        Some(Err(e)) => Err(e),
+        Some(Ok(chosen)) => {
+            let mut closed = session.receive_closed().await.map_err(portal_error)?;
+            let closed = std::future::poll_fn(move |cx| {
+                futures_core::Stream::poll_next(std::pin::Pin::new(&mut closed), cx)
+            });
+            tokio::select! {
+                () = cancel.cancelled() => Ok(()),
+                _ = closed => Ok(()),
+                result = receive(chosen, screen, &options, &mut wanted, output, ready) => result,
+            }
+        }
+    };
+    let _ = session.close().await;
+    result
+}
+
+struct Chosen {
+    node: u32,
+    remembered: Option<String>,
+    pipewire: OwnedFd,
+}
+
+async fn ask(
+    portal: &Screencast,
+    session: &Session<Screencast>,
+    kind: SourceType,
+    options: &ScreenOptions,
+) -> Result<Chosen> {
+    let cursor = match options.shows_cursor {
+        true => CursorMode::EMBEDDED,
+        false => CursorMode::HIDDEN,
+    };
+    let sources = SelectSourcesOptions::default()
+        .set_sources(kind)
+        .set_cursor_mode(cursor)
+        .set_persist_mode(PersistMode::ExplicitlyRevoked)
+        .set_restore_token(options.remembered.as_deref());
+    let selected = portal.select_sources(session, sources).await;
+    selected.map_err(portal_error)?;
+    let answer = portal.start(session, None, Default::default()).await;
+    let answer = answer.and_then(|answer| answer.response());
+    let answer = answer.map_err(portal_error)?;
+    let screen = answer.streams().first();
+    let screen = screen.ok_or_else(|| Error::Failed("the desktop returned no screen".into()))?;
+    let pipewire = portal
+        .open_pipe_wire_remote(session, Default::default())
+        .await
+        .map_err(portal_error)?;
+    Ok(Chosen {
+        node: screen.pipe_wire_node_id(),
+        remembered: answer.restore_token().map(str::to_owned),
+        pipewire,
+    })
+}
+
+fn portal_error(e: ashpd::Error) -> Error {
+    match e {
+        ashpd::Error::Response(ResponseError::Cancelled) => Error::Cancelled,
+        ashpd::Error::PortalNotFound(_) => {
+            Error::Unavailable("the desktop has no screen sharing portal".into())
+        }
+        e => Error::Failed(format!("screen sharing portal: {e}")),
+    }
+}
+
+fn pipewire_error(e: impl std::fmt::Display) -> Error {
+    Error::Failed(format!("PipeWire: {e}"))
+}
+
+async fn receive(
+    chosen: Chosen,
+    screen: Screen,
+    options: &ScreenOptions,
+    wanted: &mut UnboundedReceiver<()>,
+    output: Sender<Picture>,
+    ready: &Ready,
+) -> Result<()> {
+    init();
+    let main = MainLoopRc::new(None).map_err(pipewire_error)?;
+    let context = ContextRc::new(&main, None).map_err(pipewire_error)?;
+    let core = context.connect_fd_rc(chosen.pipewire, None);
+    let core = core.map_err(pipewire_error)?;
+    let properties = properties! {
+        *keys::MEDIA_TYPE => "Video",
+        *keys::MEDIA_CATEGORY => "Capture",
+        *keys::MEDIA_ROLE => "Screen",
+    };
+    let stream = StreamBox::new(&core, "cordless screen", properties).map_err(pipewire_error)?;
+    let latest = Rc::new(RefCell::new(Latest::default()));
+    let has_ended = Rc::new(Cell::new(false));
+    let (arrived, ended, to_loop) = (latest.clone(), has_ended.clone(), output.clone());
+    let _listener = stream
+        .add_local_listener_with_user_data(VideoInfoRaw::new())
+        .state_changed(move |_, _, _, state| match state {
+            StreamState::Error(e) => {
+                warn!("PipeWire: {e}");
+                ended.set(true);
+            }
+            StreamState::Unconnected => ended.set(true),
+            _ => {}
+        })
+        .param_changed(|_, format, id, param| {
+            if let Some(param) = param.filter(|_| id == ParamType::Format.as_raw()) {
+                let _ = format.parse(param);
+            }
+        })
+        .process(move |stream, format| {
+            let picture = newest_picture(stream, format);
+            let picture = picture.and_then(|picture| arrived.borrow_mut().put(picture));
+            if let Some(picture) = picture {
+                let _ = to_loop.send(picture);
+            }
+        })
+        .register()
+        .map_err(pipewire_error)?;
+    let format = format(screen, options)?;
+    let format = Pod::from_bytes(&format).ok_or_else(|| pipewire_error("invalid format"))?;
+    let flags = StreamFlags::AUTOCONNECT | StreamFlags::MAP_BUFFERS;
+    let node = Some(chosen.node);
+    let connected = stream.connect(Direction::Input, node, flags, &mut [format]);
+    connected.map_err(pipewire_error)?;
+    let _ = ready.send(Ok(chosen.remembered));
+
+    let events = events(main.loop_().fd()).map_err(pipewire_error)?;
+    let handle_events = || while main.loop_().iterate(Timeout::Finite(Duration::ZERO)) > 0 {};
+    handle_events();
+    while !has_ended.get() {
+        tokio::select! {
+            want = wanted.recv() => match want {
+                None => return Ok(()),
+                Some(()) => {
+                    let picture = latest.borrow_mut().want();
+                    if let Some(picture) = picture {
+                        let _ = output.send(picture);
+                    }
+                }
+            },
+            ready = events.readable() => {
+                ready.map_err(pipewire_error)?.clear_ready();
+                handle_events();
+            }
+        }
+    }
+    Ok(())
+}
+
+#[allow(unsafe_code)]
+fn events(pipewire: BorrowedFd<'_>) -> std::io::Result<AsyncFd<OwnedFd>> {
+    let own = pipewire.try_clone_to_owned()?;
+    Ok(unsafe { AsyncFd::register_with_interest(own, Interest::READABLE) }?)
+}
+
+#[allow(clippy::disallowed_methods)]
+fn newest_picture(stream: &Stream, format: &VideoInfoRaw) -> Option<Picture> {
+    let buffers = std::iter::from_fn(|| stream.dequeue_buffer());
+    let mut buffer = buffers.last()?;
+    let time = Instant::now();
+    let data = buffer.datas_mut().first_mut()?;
+    let (start, size) = (data.chunk().offset() as usize, data.chunk().size() as usize);
+    let stride = usize::try_from(data.chunk().stride()).ok()?;
+    let (width, height) = (format.size().width, format.size().height);
+    let bytes = stride * height as usize;
+    if size == 0 || stride < width as usize * 4 {
+        return None;
+    }
+    let data = data.data()?.get(start..start + bytes)?.to_vec();
+    Some(Picture {
+        data,
+        width,
+        height,
+        stride,
+        time,
+    })
+}
+
+fn format(screen: Screen, options: &ScreenOptions) -> Result<Vec<u8>> {
+    let square = |side| Rectangle {
+        width: side,
+        height: side,
+    };
+    let (least, usual, most_pixels) = match screen {
+        Screen::Virtual { width, height } => {
+            let size = Rectangle { width, height };
+            (size, size, size)
+        }
+        _ => (square(1), square(1080), square(16_384)),
+    };
+    let per_second = |num| Fraction { num, denom: 1 };
+    let (any, most) = (per_second(0), per_second(options.fps.max(1)));
+    let format = object!(
+        SpaTypes::ObjectParamFormat,
+        ParamType::EnumFormat,
+        property!(FormatProperties::MediaType, Id, MediaType::Video),
+        property!(FormatProperties::MediaSubtype, Id, MediaSubtype::Raw),
+        property!(FormatProperties::VideoFormat, Id, VideoFormat::BGRx),
+        property!(
+            FormatProperties::VideoSize,
+            Choice,
+            Range,
+            Rectangle,
+            usual,
+            least,
+            most_pixels
+        ),
+        property!(
+            FormatProperties::VideoFramerate,
+            Choice,
+            Range,
+            Fraction,
+            most,
+            any,
+            most
+        ),
+    );
+    let output = std::io::Cursor::new(Vec::new());
+    let (bytes, _) = PodSerializer::serialize(output, &Value::Object(format))
+        .map_err(|_| pipewire_error("cannot describe the format"))?;
+    Ok(bytes.into_inner())
+}

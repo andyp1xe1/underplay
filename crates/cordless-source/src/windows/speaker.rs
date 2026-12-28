@@ -26,9 +26,9 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::System::IO::{CancelIoEx, DeviceIoControl, GetOverlappedResult, OVERLAPPED};
 
-use crate::create::Pcm;
-use crate::ring::{Registers, FRAMES};
-use crate::{Error, Result, SAMPLE_RATE};
+use super::ring::{Registers, FRAMES};
+use crate::speaker::{Pcm, Speaker, SAMPLE_RATE};
+use crate::{Error, Result};
 
 const DRIVER: GUID = GUID::from_u128(0xc16e8d6c_c4cc_4c76_b11c_79b8414ea968);
 const SET_BUFFER_LAYOUT: u32 = 0x22_C007;
@@ -47,14 +47,18 @@ const AREA: u32 = 1 << 20;
 const SAMPLE_BYTES: u32 = 2;
 const CHANNELS: u32 = 2;
 
-pub(crate) struct Speaker {
+pub(crate) struct OpenSpeaker {
     stop: Arc<Event>,
     thread: Option<JoinHandle<()>>,
 }
 
-impl Speaker {
+impl OpenSpeaker {
     #[allow(clippy::disallowed_methods)]
-    pub(crate) fn new(name: &str, output: Sender<Pcm>) -> Result<Speaker> {
+    pub(crate) fn new(speaker: Speaker<'_>, output: Sender<Pcm>) -> Result<OpenSpeaker> {
+        let Speaker::Virtual(name) = speaker else {
+            let message = "existing speakers are not implemented on Windows";
+            return Err(Error::Unavailable(message.into()));
+        };
         let stop = Arc::new(Event::new().map_err(failed)?);
         let (ready, started) = mpsc::channel();
         let (name, stopped) = (name.to_owned(), stop.clone());
@@ -71,17 +75,17 @@ impl Speaker {
             .name("cordless-speaker".into())
             .spawn(run)
             .map_err(|e| Error::Failed(format!("cannot start a thread: {e}")))?;
-        let speaker = Speaker {
+        let open = OpenSpeaker {
             stop,
             thread: Some(thread),
         };
         let ended = |_| Err(Error::Failed("the speaker thread ended".into()));
         started.recv().unwrap_or_else(ended)?;
-        Ok(speaker)
+        Ok(open)
     }
 }
 
-impl Drop for Speaker {
+impl Drop for OpenSpeaker {
     fn drop(&mut self) {
         self.stop.set();
         if let Some(thread) = self.thread.take() {

@@ -9,19 +9,19 @@ from Linux and Windows.
 | [`cordless-encode`](crates/cordless-encode) | Hardware H.264 encoding | yes | yes |
 | [`cordless-sound`](crates/cordless-sound) | PCM conversion to 44.1 kHz stereo | yes | yes |
 | [`cordless-storage`](crates/cordless-storage) | Storage of saved data: directory, memory or custom | yes | yes |
-| [`cordless-source`](crates/cordless-source) | Virtual speakers. Virtual screens and capture are planned | yes | yes |
+| [`cordless-source`](crates/cordless-source) | Pictures and sound of virtual or existing screens and speakers | yes | virtual speakers |
 | `cordless-play` | URL playback on the receiver | planned | planned |
 
 The API is unstable.
 
 ## Requirements
 
-- Rust 1.85
+- Rust 1.85, or 1.89 for `cordless-source`
 - `cordless-encode` on Linux: GStreamer with the plugins from `gst-plugins-bad`, and a GPU with
   VA-API or NVENC H.264 encoding
 - `cordless-encode` on Windows: Windows 10 1709 or later, and a GPU driver with an H.264 encoder
-
-- `cordless-source` on Linux: PipeWire, and its headers and libclang to build
+- `cordless-source` on Linux: PipeWire, and its headers and libclang to build. Screens also need a
+  desktop portal with ScreenCast, and virtual screens a desktop that supports them, e.g. GNOME
 - `cordless-source` on Windows: the driver of
   [Synchronous Audio Router](https://github.com/eiz/SynchronousAudioRouter) 0.14, Windows 10 2004
   or later
@@ -44,7 +44,10 @@ cargo run --release -p cordless-encode --example play -- video.mkv "Living Room"
 - [`cast.rs`](crates/cordless-send/examples/cast.rs): send H.264 from another encoder
 - [`slides.rs`](crates/cordless-encode/examples/slides.rs): send raw frames
 - [`play.rs`](crates/cordless-encode/examples/play.rs): send the video and sound of a file
-- [`speaker.rs`](crates/cordless-source/examples/speaker.rs): add a speaker to the system
+- [`speaker.rs`](crates/cordless-source/examples/speaker.rs): add a speaker to the system, or listen to
+  the existing one
+- [`screen.rs`](crates/cordless-source/examples/screen.rs): record a virtual screen, an existing
+  screen or a window
 
 ## Development
 
