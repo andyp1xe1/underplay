@@ -25,6 +25,11 @@ pub(crate) struct Latency {
 impl Latency {
     // An Apple TV drops audio about once per second with 85 ms.
     pub(crate) const DEFAULT: Latency = Latency {
+        video_ms: 170,
+        audio_ms: 170,
+    };
+
+    pub(crate) const SILENT: Latency = Latency {
         video_ms: 100,
         audio_ms: 170,
     };
@@ -36,10 +41,10 @@ impl Latency {
     };
 
     pub(crate) fn of(info: &Info, sound: bool) -> Latency {
-        if sound && info.is_lg() {
-            Latency::LG
-        } else {
-            Latency::DEFAULT
+        match sound {
+            true if info.is_lg() => Latency::LG,
+            true => Latency::DEFAULT,
+            false => Latency::SILENT,
         }
     }
 
@@ -138,12 +143,15 @@ mod tests {
     fn latency() {
         let lg = info("OLED65", &[], Some("LG"));
         assert_eq!(Latency::of(&lg, true), Latency::LG);
-        assert_eq!(Latency::of(&lg, false), Latency::DEFAULT);
+        assert_eq!(Latency::of(&lg, false), Latency::SILENT);
         assert_eq!(Latency::LG.audio_samples(), 13230);
         assert_eq!(Latency::LG.min_audio_samples(&lg), 13230);
         let samsung = info("QE55", &[], Some("Samsung"));
         assert_eq!(Latency::of(&samsung, true), Latency::DEFAULT);
         assert_eq!(Latency::DEFAULT.audio_samples(), 7497);
+        for with_sound in [Latency::DEFAULT, Latency::LG] {
+            assert_eq!(with_sound.video_ms, with_sound.audio_ms);
+        }
         assert_eq!(Latency::DEFAULT.min_audio_samples(&samsung), 0);
     }
 

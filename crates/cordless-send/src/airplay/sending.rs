@@ -330,7 +330,7 @@ mod tests {
                 lowered.get_or_insert((at, kbps));
             }
         }
-        assert_eq!(lowered, Some((500, 3600)));
+        assert_eq!(lowered, Some((500, 4800)));
     }
 
     #[test]

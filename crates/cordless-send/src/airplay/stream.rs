@@ -240,7 +240,7 @@ mod tests {
             Some((packets.iter().map(|p| p[4]).collect::<Vec<u8>>(), times[0]))
         };
         assert_eq!(kinds(frame(1), 0), None);
-        let at = |t: u64| (line.at(start + ms(t)) + ms(100)).0;
+        let at = |t: u64| (line.at(start + ms(t)) + ms(170)).0;
         assert_eq!(kinds(keyframe(), 0), Some((vec![1, 0], at(0))));
         assert_eq!(kinds(frame(2), 33), Some((vec![0], at(33))));
         assert_eq!(kinds(frame(3), 33), Some((vec![0], at(33) + 1)));
