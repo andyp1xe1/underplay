@@ -11,10 +11,12 @@ use std::time::{Duration, Instant};
 
 use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType};
 use ashpd::desktop::{PersistMode, ResponseError, Session};
+use pipewire::buffer::Buffer;
 use pipewire::context::ContextRc;
 use pipewire::loop_::Timeout;
 use pipewire::main_loop::MainLoopRc;
 use pipewire::properties::properties;
+use pipewire::spa::buffer::ChunkFlags;
 use pipewire::spa::param::format::{FormatProperties, MediaSubtype, MediaType};
 use pipewire::spa::param::video::{VideoFormat, VideoInfoRaw};
 use pipewire::spa::param::ParamType;
@@ -262,17 +264,23 @@ fn events(pipewire: BorrowedFd<'_>) -> std::io::Result<AsyncFd<OwnedFd>> {
     Ok(unsafe { AsyncFd::register_with_interest(own, Interest::READABLE) }?)
 }
 
+fn with_picture(mut update: Buffer<'_>) -> Option<Buffer<'_>> {
+    let chunk = update.datas_mut().first_mut()?.chunk();
+    let has_picture = chunk.size() > 0 && !chunk.flags().contains(ChunkFlags::CORRUPTED);
+    has_picture.then_some(update)
+}
+
 #[allow(clippy::disallowed_methods)]
 fn newest_picture(stream: &Stream, format: &VideoInfoRaw) -> Option<Picture> {
-    let buffers = std::iter::from_fn(|| stream.dequeue_buffer());
-    let mut buffer = buffers.last()?;
+    let updates = std::iter::from_fn(|| stream.dequeue_buffer());
+    let mut buffer = updates.filter_map(with_picture).last()?;
     let time = Instant::now();
     let data = buffer.datas_mut().first_mut()?;
-    let (start, size) = (data.chunk().offset() as usize, data.chunk().size() as usize);
+    let start = data.chunk().offset() as usize;
     let stride = usize::try_from(data.chunk().stride()).ok()?;
     let (width, height) = (format.size().width, format.size().height);
     let bytes = stride * height as usize;
-    if size == 0 || stride < width as usize * 4 {
+    if stride < width as usize * 4 {
         return None;
     }
     let data = data.data()?.get(start..start + bytes)?.to_vec();
