@@ -14,48 +14,15 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use crate::airplay::events::Event;
 use crate::airplay::keys::ChannelKeys;
 use crate::tvpipe::airplay::secure::SecureStream;
-use crate::tvpipe::airplay::setup::bits64;
-use crate::tvpipe::codec::bplist::Plist;
 use crate::tvpipe::error::{Error, Result};
 use crate::tvpipe::net::http::{Conn, Response, Version};
 
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long `close` waits for the reader thread after the shutdown.
 const CLOSE_WAIT: Duration = Duration::from_secs(1);
-
-/// One receiver command.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Event {
-    /// A fresh `/info` dict (with `displays`).
-    UpdateInfo(Plist),
-    /// A new PTP timeline (`ClockID`), if the dict carried one.
-    UpdateTimingPeerInfo(Option<u64>),
-    ForceKeyFrame,
-    Other(String),
-}
-
-/// Parses a `POST /command` body.
-pub fn parse_command(body: &[u8]) -> Result<Event> {
-    let p = Plist::from_bytes(body)?;
-    let kind = p
-        .get("type")
-        .and_then(Plist::as_str)
-        .ok_or_else(|| Error::malformed("airplay event: command without a type"))?;
-    let value = p.get("value");
-    Ok(match kind {
-        "updateInfo" => match value {
-            Some(v) if v.as_dict().is_some() => Event::UpdateInfo(v.clone()),
-            _ => Event::Other("updateInfo".into()),
-        },
-        "updateTimingPeerInfo" => {
-            Event::UpdateTimingPeerInfo(bits64(value.and_then(|v| v.get("ClockID"))))
-        }
-        "forceKeyFrame" => Event::ForceKeyFrame,
-        other => Event::Other(other.to_owned()),
-    })
-}
 
 /// Serves requests on `conn` until EOF or a malformed message, answering
 /// each with `200 OK` and handing its command to `on_event`.
@@ -78,11 +45,12 @@ pub fn serve<S: Read + Write>(conn: &mut Conn<S>, mut on_event: impl FnMut(Event
             debug!("airplay event: {} {} (no body)", req.method, req.target);
             continue;
         }
-        match parse_command(&req.body) {
+        match Event::from_command(&req.body) {
             Ok(ev) => on_event(ev),
             Err(e) => {
                 return Err(Error::malformed(format!(
-                    "airplay event: bad command body: {e}"
+                    "airplay event: bad command body: {}",
+                    e.0
                 )))
             }
         }
@@ -152,6 +120,7 @@ mod tests {
     use super::*;
     use crate::tvpipe::net::http::tests::Duplex;
     use crate::tvpipe::util::vectors;
+    use crate::wire::plist::Plist;
 
     fn command(body: &[u8], cseq: u32) -> Vec<u8> {
         let mut v = format!(
@@ -183,15 +152,9 @@ mod tests {
         let mut events = Vec::new();
         serve(&mut conn, |e| events.push(e)).unwrap();
         assert_eq!(events.len(), 3);
-        match &events[0] {
-            Event::UpdateInfo(info) => assert!(info.get("displays").is_some()),
-            e => panic!("{e:?}"),
-        }
-        assert_eq!(
-            events[1],
-            Event::UpdateTimingPeerInfo(Some(0xaabb_ccff_fe00_000a))
-        );
-        assert_eq!(events[2], Event::ForceKeyFrame);
+        assert_eq!(events[0], Event::Other("updateInfo".into()));
+        assert_eq!(events[1], Event::Timeline(0xaabb_ccff_fe00_000a));
+        assert_eq!(events[2], Event::Keyframe);
         let out = String::from_utf8(conn.get_ref().output.clone()).unwrap();
         assert_eq!(
             out,

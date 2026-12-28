@@ -9,8 +9,9 @@
 use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::time::Duration;
 
+use crate::airplay::features::Features;
+use crate::airplay::info::Info;
 use crate::tvpipe::airplay::credentials::{Identity, Query, Receiver, Store};
-use crate::tvpipe::airplay::info::{get_info, Info};
 use crate::tvpipe::airplay::pairing::{self, PinKind, Shared};
 use crate::tvpipe::airplay::secure::SecureStream;
 use crate::tvpipe::error::{Error, ErrorKind, Result};
@@ -186,7 +187,7 @@ fn legacy_preferring(target: &Target) -> bool {
         .as_ref()
         .and_then(|d| d.airplay.as_ref().or(d.raop.as_ref()))
         .and_then(|a| a.txt.features)
-        .is_some_and(crate::tvpipe::airplay::legacy_pair::is_candidate)
+        .is_some_and(|f| Features(f).maybe_legacy_pairing())
 }
 
 fn connect_auth(
@@ -280,14 +281,21 @@ pub fn connect_within(target: &Target, store: &Store, io: Duration) -> Result<Co
 
 /// What the PIN of pair-setup is (§2.1): judged from the plain `/info`'s
 /// status flags, else from the advertisement.
+fn get_info<S: std::io::Read + std::io::Write>(client: &mut RtspClient<S>) -> Result<Info> {
+    let resp = client
+        .request("GET", "/info", &[], None)?
+        .error_for_status("info: GET /info")?;
+    Ok(Info::from_bytes(&resp.body)?)
+}
+
 fn pin_kind(target: &Target, plain_info: Option<&Info>) -> PinKind {
     let txt = target
         .device
         .as_ref()
         .and_then(|d| d.airplay.as_ref().or(d.raop.as_ref()))
         .map(|a| &a.txt);
-    match plain_info.and_then(|i| Some((i.status_flags?, i.features))) {
-        Some((flags, features)) => PinKind::from_status(flags as u32, features),
+    match plain_info.and_then(|i| Some((i.status?, i.features))) {
+        Some((flags, features)) => PinKind::from_status(flags, features),
         None if txt.is_some_and(|t| t.password_is_pin()) => PinKind::Password,
         None => PinKind::Shown,
     }
@@ -322,11 +330,6 @@ pub fn pair_with(
         })?,
     };
     drop(client);
-    if let Some(pk) = plain_info.as_ref().and_then(|i| i.pk.as_deref()) {
-        if pk != receiver.public_key {
-            debug!("pair: /info pk differs from the pair-setup key");
-        }
-    }
     let name = target
         .device
         .as_ref()
@@ -419,9 +422,7 @@ mod tests {
         assert!(matches!(control.auth, Auth::Verified(_)));
         assert_eq!(control.shared.secret().len(), 32);
         let info = get_info(&mut control.client).unwrap();
-        let caps = info.capabilities();
-        assert_eq!((caps.max_width, caps.max_height), (3840, 2160));
-        assert_eq!(caps.max_fps.num, 60);
+        assert_eq!((info.screen.width, info.screen.height), (3840, 2160));
         // A second request on the same encrypted connection.
         let resp = control.client.request("OPTIONS", "*", &[], None).unwrap();
         assert_eq!(resp.status, 404);
@@ -502,7 +503,7 @@ mod tests {
         assert_eq!(control.auth, Auth::Transient);
         assert_eq!(control.shared.secret().len(), 64);
         let info = get_info(&mut control.client).unwrap();
-        assert_eq!(info.displays.len(), 1);
+        assert_eq!(info.screen.width, 3840);
         assert_eq!(
             fake.log(),
             [

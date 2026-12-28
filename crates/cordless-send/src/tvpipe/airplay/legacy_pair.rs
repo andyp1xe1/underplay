@@ -25,10 +25,10 @@
 
 use std::net::{SocketAddr, TcpStream};
 
+use crate::airplay::features::Features;
 use crate::airplay::keys::legacy_verify;
 use crate::tvpipe::airplay::credentials::{Identity, Query, Receiver, Store};
 use crate::tvpipe::airplay::pair::{self, Control, Target};
-use crate::tvpipe::airplay::policy::has;
 use crate::tvpipe::crypto::modes::Ctr;
 use crate::tvpipe::crypto::ring::{ed25519_verify, X25519Ephemeral};
 use crate::tvpipe::error::{Error, ErrorKind, Result};
@@ -36,16 +36,6 @@ use crate::tvpipe::net::rtsp::RtspClient;
 
 pub const USER_AGENT: &str = "AirPlay/935.7.1";
 const OCTETS: &str = "application/octet-stream";
-
-/// HAP pairing feature bits (38, 43, 46, 48) and third-party bits (26, 51).
-const HAP_BITS: [u32; 4] = [38, 43, 46, 48];
-const THIRD_PARTY_BITS: [u32; 2] = [26, 51];
-
-/// Whether a receiver may speak raw pairing (Appendix A).
-pub fn is_candidate(features: u64) -> bool {
-    !HAP_BITS.iter().any(|&b| has(features, b))
-        || THIRD_PARTY_BITS.iter().any(|&b| has(features, b))
-}
 
 fn post(
     client: &mut RtspClient<TcpStream>,
@@ -169,9 +159,14 @@ pub fn refused_unpaired(target: &Target) -> Result<()> {
     }
 }
 
-fn txt_features(target: &Target) -> Option<u64> {
+fn txt_features(target: &Target) -> Option<Features> {
     let d = target.device.as_ref()?;
-    d.airplay.as_ref().or(d.raop.as_ref())?.txt.features
+    d.airplay
+        .as_ref()
+        .or(d.raop.as_ref())?
+        .txt
+        .features
+        .map(Features)
 }
 
 /// Connects with the right pairing (see the module docs).
@@ -195,9 +190,9 @@ pub fn connect(target: &Target, store: &mut Store) -> Result<Connected> {
         // advertisement may be older than a change of the setting.
         refused_unpaired(target)?;
     }
-    let candidate = !paired && txt_features(target).is_some_and(is_candidate);
+    let candidate = !paired && txt_features(target).is_some_and(Features::maybe_legacy_pairing);
     if candidate {
-        let hap = txt_features(target).is_some_and(crate::tvpipe::airplay::discovery::hap_capable);
+        let hap = txt_features(target).is_some_and(Features::hap_pairing);
         match raw_setup_and_verify(target, store, hap) {
             Ok(c) => return Ok(c),
             Err(e) if e.kind() == ErrorKind::Auth => return Err(e),
@@ -352,12 +347,6 @@ mod tests {
             assert_eq!(e.kind(), kind, "{e}");
             assert!(store.receivers.is_empty());
         }
-        // The LG 55UA84006LB's features (PR #8): HAP pairing and bit 51.
-        let lg = 0x38b_cf46_007f_8ad0;
-        assert!(is_candidate(lg) && crate::tvpipe::airplay::discovery::hap_capable(lg));
-        assert!(!crate::tvpipe::airplay::discovery::hap_capable(
-            1 << 26 | 1 << 7
-        ));
     }
 
     /// `acl=1` or `act=2` and no pairing: said before connecting; with a
@@ -472,16 +461,6 @@ mod tests {
                 .count();
             assert_eq!(setups, 1, "round {round}: pair-setup only once");
         }
-    }
-
-    #[test]
-    fn candidates() {
-        // The dev Apple TV: HAP bits, no third-party bit.
-        assert!(!is_candidate(0x3c17_7fde_4a7f_dfd5));
-        assert!(is_candidate(0));
-        assert!(is_candidate(1 << 26 | 1 << 48));
-        assert!(is_candidate(1 << 51 | 1 << 38));
-        assert!(!is_candidate(1 << 43));
     }
 
     /// Raw pair-setup + pair-verify against the fake receiver side; both

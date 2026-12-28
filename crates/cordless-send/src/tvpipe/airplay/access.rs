@@ -59,7 +59,7 @@ pub fn password_unsupported(name: &str) -> Error {
     named(
         Error::unsupported(format!(
             "airplay: {name} wants its AirPlay password for streaming (401 Unauthorized), \
-             which tvpipe cannot send: turn Require Password off (in the Home app under \
+             which is not supported: turn Require Password off (in the Home app under \
              Speakers & TV, in the TV's AirPlay settings, or on a Mac under AirPlay Receiver)"
         ))
         .with_code("password-unsupported"),

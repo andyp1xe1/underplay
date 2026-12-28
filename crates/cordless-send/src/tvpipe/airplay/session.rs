@@ -19,18 +19,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use crate::airplay::events::Event;
+use crate::airplay::features::Feature;
+use crate::airplay::info::{Info, Version};
 use crate::airplay::keys::{self, ChannelKeys};
+use crate::airplay::quirks::{self, Latency};
+use crate::airplay::setup::{
+    video_port, with_stream, AudioLayout, AudioPorts, AudioRequest, SessionRequest,
+    SessionResponse, Timing, VideoRequest,
+};
 use crate::airplay::time::Timestamp;
 use crate::tvpipe::airplay::access;
-use crate::tvpipe::airplay::events::{Event, EventChannel};
-use crate::tvpipe::airplay::info::Info;
+use crate::tvpipe::airplay::events::EventChannel;
 use crate::tvpipe::airplay::mdc::MediaDataControl;
-use crate::tvpipe::airplay::policy::{self, bit, Canvas, Leads};
 use crate::tvpipe::airplay::secure::SecureStream;
-use crate::tvpipe::airplay::setup::{
-    parse_audio_response, parse_video_response, streams_body, AudioCodecId, AudioLayout,
-    AudioPorts, AudioRequest, SessionRequest, SessionResponse, TimingRequest, VideoRequest,
-};
 use crate::tvpipe::airplay::timing::{NtpResponder, PtpClock, Timeline};
 use crate::tvpipe::codec::bplist::Plist;
 use crate::tvpipe::crypto::ring::random_array;
@@ -59,7 +61,6 @@ const ASYNC_CLOCK_WAIT: Duration = Duration::from_secs(2);
 /// Statuses that mean "use the other ordering / layout" (§4.1, §4.6).
 const SETUP1_REFUSED: [u16; 6] = [400, 405, 406, 415, 455, 501];
 const LAYOUT_REFUSED: [u16; 5] = [400, 406, 415, 455, 501];
-const MDC_MIN_VERSION: (u64, u64, u64) = (450, 1, 0);
 const MEDIA_FIRST_PTP_REFUSED: [u16; 5] = [400, 406, 415, 455, 501];
 
 /// A control connection's stream: gives access to the socket for timeouts.
@@ -169,9 +170,13 @@ pub use crate::tvpipe::airplay::options::MirrorOptions;
 pub use crate::tvpipe::airplay::options::ReceiverKey;
 
 /// The receiver's [`ReceiverKey`], if its `/info` has a `deviceID`.
+fn parsed(version: &Option<String>) -> Option<Version> {
+    Version::parse(version.as_deref()?)
+}
+
 fn receiver_key(info: &Info, version: Option<&str>) -> Option<ReceiverKey> {
     Some(ReceiverKey {
-        device_id: info.device_id.clone().filter(|d| !d.is_empty())?,
+        device_id: info.device_id.clone()?,
         source_version: version.unwrap_or_default().to_owned(),
     })
 }
@@ -320,7 +325,6 @@ fn device_id() -> Result<String> {
 /// The audio stream as negotiated.
 #[derive(Debug)]
 pub struct AudioStream {
-    pub codec: AudioCodecId,
     /// `None`: the receiver gave no ports; video only.
     pub ports: Option<AudioPorts>,
     /// HAP profile: the ChaCha audio key.
@@ -359,8 +363,7 @@ pub struct Session<S: ControlStream> {
     pub timeline: Timeline,
     pub info: Info,
     pub version: Option<String>,
-    pub leads: Leads,
-    pub canvas: Canvas,
+    pub latency: Latency,
     pub audio: AudioStream,
     pub signals: Arc<Signals>,
     /// The video `shk` sent in SETUP #3 (legacy profile: keys the video).
@@ -455,21 +458,22 @@ impl<S: ControlStream> Session<S> {
             control.request("GET", "/info", &[], None, DEFAULT_TIMEOUT)?,
             "GET /info",
         )?;
-        let info = Info::parse(&resp.body)?;
-        let version = policy::source_version(&info, resp.headers.get("server"));
+        let info = Info::from_bytes(&resp.body).map_err(Error::from)?;
+        let version = info.source_version_or(resp.headers.get("server"));
         let features = info.features;
         debug!(
-            "airplay: receiver {} ({}), features {features:#x}, sourceVersion {:?}",
+            "airplay: receiver {} ({}), features {:#x}, sourceVersion {:?}",
             info.name.as_deref().unwrap_or("?"),
             info.model.as_deref().unwrap_or("?"),
+            features.0,
             version
         );
-        if !policy::has(features, bit::SCREEN_MIRRORING) {
+        if !features.has(Feature::ScreenMirroring) {
             warn!("airplay: receiver does not advertise screen mirroring (feature 7)");
         }
 
         // FairPlay (§2.2), whenever the receiver offers it.
-        let fairplay = if policy::has(features, bit::FAIRPLAY_SAP) {
+        let fairplay = if features.has(Feature::FairPlay) {
             fair_play(&mut control, &secret)?
         } else {
             debug!("airplay: no FairPlay (feature 14 not set)");
@@ -482,7 +486,7 @@ impl<S: ControlStream> Session<S> {
         // some receivers do not answer after the abandoned session (§2.5).
         let anchors = Timestamp::from_headers(&resp.headers).is_some();
         let key = receiver_key(&info, version.as_deref());
-        let mut ptp = opts.ptp && policy::use_ptp(hap, features, version.as_deref());
+        let mut ptp = opts.ptp && hap && quirks::supports_ptp(&info, parsed(&version));
         if ptp && !anchors {
             debug!("airplay: receiver advertises PTP but sends no timing headers; using NTP");
             ptp = false;
@@ -500,7 +504,7 @@ impl<S: ControlStream> Session<S> {
                 .map_err(|e| Error::io("airplay: clone timing socket", e))?;
             Some(NtpResponder::start(sock, peer.ip())?)
         };
-        let leads = Leads::for_receiver(opts.latency_ms, &info, opts.audio);
+        let latency = Latency::of(&info, opts.audio);
         let mut session = Session {
             control_sock: control.socket().try_clone().ok(),
             control: Arc::new(Mutex::new(control)),
@@ -514,17 +518,8 @@ impl<S: ControlStream> Session<S> {
             timeline: Timeline::Ntp,
             info,
             version,
-            leads,
-            canvas: Canvas {
-                width: 0,
-                height: 0,
-                max_fps: None,
-                max_width: 0,
-                max_height: 0,
-                from_display: false,
-            },
+            latency,
             audio: AudioStream {
-                codec: AudioCodecId::Alac,
                 ports: None,
                 key: None,
                 sockets,
@@ -562,11 +557,11 @@ impl<S: ControlStream> Session<S> {
     ) -> std::result::Result<(), SetupError> {
         let features = self.info.features;
         // Audio codec first: an unusable audio format is fatal early.
-        self.audio.codec = if opts.audio {
-            policy::select_audio(policy::audio_mask(&self.info), false)?
-        } else {
-            AudioCodecId::Alac
-        };
+        if opts.audio && !self.info.accepts_alac() {
+            return Err(SetupError::Fatal(Error::unsupported(
+                "the receiver does not accept ALAC audio",
+            )));
+        }
         if self.hap {
             self.audio.key = Some(random_array()?);
         }
@@ -575,27 +570,24 @@ impl<S: ControlStream> Session<S> {
         // (the wireless profile, not an LG TV's, §2.7).
         if self.hap
             && opts.audio
-            && opts.latency_ms.is_none()
-            && self.leads == Leads::WIRELESS
-            && policy::has(features, bit::STREAM_CONNECTIONS)
-            && policy::has(features, bit::MEDIA_DATA_CONTROL)
-            && policy::version_at_least(self.version.as_deref(), MDC_MIN_VERSION)
+            && self.latency == Latency::DEFAULT
+            && quirks::supports_media_data_control(&self.info, parsed(&self.version))
         {
             self.mdc_seed = Some(u64::from_le_bytes(random_array()?));
         }
         let timing = if ptp {
-            TimingRequest::Ptp {
+            Timing::Ptp {
                 peer_id: uuid_lower()?,
                 address: local_ip.to_string(),
             }
         } else {
-            TimingRequest::Ntp {
+            Timing::Ntp {
                 port: udp_port(&self.audio.sockets.timing)?,
             }
         };
         let req = SessionRequest {
             device_id: device_id()?,
-            session_uuid: self.session_uuid.clone(),
+            session_id: self.session_uuid.clone(),
             name: opts.name.clone(),
             timing,
             fairplay: match (&self.fairplay, self.hap) {
@@ -603,15 +595,15 @@ impl<S: ControlStream> Session<S> {
                 _ => None,
             },
         };
-        let layout = if policy::has(features, bit::STREAM_CONNECTIONS) {
-            AudioLayout::S
+        let layout = if features.has(Feature::StreamConnections) {
+            AudioLayout::StreamConnections
         } else {
-            AudioLayout::P
+            AudioLayout::Ports
         };
 
         // SETUP #1 (§4.1); refused → media-first (§4.12).
         let uri = self.audio_uri();
-        let body = req.to_plist(true).to_bytes();
+        let body = req.to_plist_without_streams().to_bytes();
         let asked = Instant::now();
         let resp = self.request("SETUP", &uri, &[], Some((BPLIST, body)), APPROVAL_TIMEOUT);
         let t0 = Instant::now();
@@ -633,7 +625,7 @@ impl<S: ControlStream> Session<S> {
                 resp.status
             );
             media_first = true;
-            let session = Some(req.to_plist(false));
+            let session = Some(req.to_plist());
             let resp = self.audio_setup(layout, session.clone())?;
             if ptp && MEDIA_FIRST_PTP_REFUSED.contains(&resp.status) {
                 return Err(SetupError::PtpFailed(Error::protocol(format!(
@@ -663,7 +655,7 @@ impl<S: ControlStream> Session<S> {
         let sr = SessionResponse::parse(&body);
         self.skip_record = sr.skip_record;
         if media_first {
-            self.audio.ports = parse_audio_response(&body);
+            self.audio.ports = AudioPorts::parse(&body);
         }
 
         // Timing (§7.2, §7.3).
@@ -687,7 +679,7 @@ impl<S: ControlStream> Session<S> {
 
         if let Some(c) = &clock {
             if c.timeline() == 0 {
-                if sr.async_ptp && self.events.is_some() {
+                if sr.clock_id_follows && self.events.is_some() {
                     let until = Instant::now() + ASYNC_CLOCK_WAIT;
                     while c.timeline() == 0 && Instant::now() < until {
                         std::thread::sleep(Duration::from_millis(20));
@@ -712,19 +704,15 @@ impl<S: ControlStream> Session<S> {
         }
 
         // `/info` with displays (§4.3).
-        match sr.info.as_ref().filter(|i| i.get("displays").is_some()) {
+        match &sr.info {
             Some(i) => {
-                if let Ok(info) = Info::from_plist(i.clone()) {
+                if let Ok(info) = Info::from_plist(i) {
                     self.info = info;
                 }
             }
             None => self.refresh_info()?,
         }
-        self.canvas = policy::canvas(&self.info.raw, self.info.features);
-        debug!(
-            "airplay: canvas {}x{} (max fps {:?}, from displays: {})",
-            self.canvas.width, self.canvas.height, self.canvas.max_fps, self.canvas.from_display
-        );
+        debug!("airplay: {:?}", self.info.screen);
 
         if !media_first {
             // Early RECORD (§4.4).
@@ -750,7 +738,7 @@ impl<S: ControlStream> Session<S> {
             };
             let resp = check(resp, "SETUP (audio)")?;
             let body = plist_of(&resp, "audio SETUP response")?;
-            self.audio.ports = parse_audio_response(&body);
+            self.audio.ports = AudioPorts::parse(&body);
             if self.events.is_none() {
                 self.connect_events(SessionResponse::parse(&body).event_port, clock.clone());
             }
@@ -765,15 +753,14 @@ impl<S: ControlStream> Session<S> {
     fn audio_setup(&self, layout: AudioLayout, session: Option<Plist>) -> Result<Response> {
         let req = AudioRequest {
             stream_id: self.audio_id,
-            codec: self.audio.codec,
-            latency_max: self.leads.audio_samples(),
-            latency_min: self.leads.audio_min_samples(&self.info),
-            layout,
-            shk: self.audio.key,
+            min_latency: self.latency.min_audio_samples(&self.info),
+            max_latency: self.latency.audio_samples(),
+            key: self.audio.key,
             control_port: udp_port(&self.audio.sockets.control)?,
-            mdc_seed: self.mdc_seed.filter(|_| layout == AudioLayout::S),
+            media_data_seed: self.mdc_seed,
         };
-        let body = streams_body(req.descriptor(), session).to_bytes();
+        let session = session.unwrap_or_else(Plist::dict);
+        let body = with_stream(session, req.to_plist(layout)).to_bytes();
         self.request(
             "SETUP",
             &self.audio_uri(),
@@ -810,9 +797,9 @@ impl<S: ControlStream> Session<S> {
             debug!("airplay: info refresh failed with {}", resp.status);
             return Ok(());
         }
-        match Info::parse(&resp.body) {
+        match Info::from_bytes(&resp.body) {
             Ok(i) => self.info = i,
-            Err(e) => debug!("airplay: info refresh: {e}"),
+            Err(e) => debug!("airplay: info refresh: {}", e.0),
         }
         Ok(())
     }
@@ -822,15 +809,14 @@ impl<S: ControlStream> Session<S> {
         let keys = self.hap.then(|| ChannelKeys::events(&self.secret.0));
         let signals = self.signals.clone();
         let handler = move |ev: Event| match ev {
-            Event::UpdateInfo(_) => debug!("airplay event: updateInfo"),
-            Event::UpdateTimingPeerInfo(id) => {
-                debug!("airplay event: updateTimingPeerInfo {id:?}");
-                if let (Some(c), Some(id)) = (&clock, id.filter(|&i| i != 0)) {
+            Event::Timeline(id) => {
+                debug!("airplay event: timeline {id:#x}");
+                if let Some(c) = &clock {
                     c.set_timeline(id);
                 }
             }
-            Event::ForceKeyFrame => {
-                debug!("airplay event: forceKeyFrame");
+            Event::Keyframe => {
+                debug!("airplay event: keyframe requested");
                 signals.keyframe_requested.store(true, Ordering::Release);
             }
             Event::Other(t) => debug!("airplay event: {t}"),
@@ -866,11 +852,11 @@ impl<S: ControlStream> Session<S> {
         self.video_shk = Some(shk);
         let req = VideoRequest {
             stream_id: self.video_id,
-            latency_ms: self.leads.video_ms,
-            shk,
-            shiv,
+            latency_ms: self.latency.video_ms,
+            key: shk,
+            iv: shiv,
         };
-        let body = streams_body(req.descriptor(), None).to_bytes();
+        let body = with_stream(Plist::dict(), req.to_plist()).to_bytes();
         let resp = check(
             self.request(
                 "SETUP",
@@ -882,7 +868,7 @@ impl<S: ControlStream> Session<S> {
             "SETUP (video)",
         )?;
         let body = plist_of(&resp, "video SETUP response")?;
-        let port = parse_video_response(&body)
+        let port = video_port(&body)
             .ok_or_else(|| Error::protocol("airplay: video SETUP response without dataPort"))?;
         if self.events.is_none() {
             let clock = match &self.timeline {
@@ -896,10 +882,9 @@ impl<S: ControlStream> Session<S> {
             .map_err(|e| Error::io(format!("airplay: connect video data {addr}"), e))?;
         let _ = data.set_nodelay(true);
         debug!("airplay: video data connection to {addr}");
-        if let (Some(seed), Some(port)) = (
-            self.mdc_seed,
-            self.audio.ports.and_then(|p| p.media_data_control),
-        ) {
+        if let (Some(seed), Some(port)) =
+            (self.mdc_seed, self.audio.ports.and_then(|p| p.media_data))
+        {
             let keys = ChannelKeys::media_data(&self.secret.0, seed);
             match MediaDataControl::connect(SocketAddr::new(self.peer.ip(), port), &keys) {
                 Ok(m) => self.mdc = Some(m),
@@ -908,9 +893,10 @@ impl<S: ControlStream> Session<S> {
         }
 
         // Initial volume (§4.9, §8.9).
-        let mut initial = policy::info_volume(&self.info);
+        let mut initial = self.info.volume;
         if initial.is_none()
-            && policy::should_query_volume(&self.info, self.version.as_deref(), self.has_audio)
+            && self.has_audio
+            && quirks::should_query_volume(&self.info, parsed(&self.version))
         {
             let resp = self.request(
                 "GET_PARAMETER",
@@ -920,7 +906,7 @@ impl<S: ControlStream> Session<S> {
                 VOLUME_TIMEOUT,
             )?;
             if resp.is_success() {
-                initial = policy::parse_volume(&resp.body);
+                initial = quirks::parse_volume(&resp.body);
                 debug!("airplay: receiver volume {initial:?}");
             }
         }
@@ -930,7 +916,7 @@ impl<S: ControlStream> Session<S> {
             self.record_pending = false;
         }
         if self.has_audio {
-            if let Some(v) = policy::initial_volume(&self.info, initial) {
+            if let Some(v) = quirks::initial_volume(&self.info, initial) {
                 self.set_volume(v);
             }
         }
@@ -939,7 +925,7 @@ impl<S: ControlStream> Session<S> {
 
     /// `SET_PARAMETER volume` (failure is not fatal).
     pub fn set_volume(&self, v: f64) {
-        let body = policy::volume_body(policy::outgoing_volume(v));
+        let body = quirks::volume_body(v);
         match self.request(
             "SET_PARAMETER",
             &self.audio_uri(),

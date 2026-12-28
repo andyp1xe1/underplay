@@ -1,9 +1,9 @@
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
+use crate::airplay::features::{Feature, Features};
 use crate::error::{Error, ErrorKind, Result};
 use crate::tvpipe::airplay::pair::{Target, DEFAULT_PORT};
-use crate::tvpipe::airplay::policy::{self, bit};
 use crate::tvpipe::net::discover;
 
 /// An AirPlay receiver that supports screen mirroring.
@@ -73,7 +73,7 @@ pub fn discover(time: Duration) -> Result<Vec<Receiver>> {
             let shows_video = service
                 .txt
                 .features
-                .is_none_or(|f| policy::has(f, bit::SCREEN_MIRRORING));
+                .is_none_or(|f| Features(f).has(Feature::ScreenMirroring));
             let addr = SocketAddr::new(service.endpoint.addr(), service.endpoint.port);
             shows_video.then_some(Receiver {
                 target: Target {

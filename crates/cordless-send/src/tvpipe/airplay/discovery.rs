@@ -9,33 +9,8 @@
 //! Parsing is lenient: a malformed value is logged and left unset rather
 //! than dropping the whole service.
 
+use crate::airplay::features::{Feature, Features};
 use crate::tvpipe::error::{Error, Result};
-
-/// Feature bits from the `features` / `ft` TXT key (pyatv `AirPlayFlags`).
-pub mod features {
-    pub const VIDEO_V1: u64 = 1 << 0;
-    pub const PHOTO: u64 = 1 << 1;
-    pub const SCREEN: u64 = 1 << 7;
-    pub const AUDIO: u64 = 1 << 9;
-    pub const AUDIO_REDUNDANT: u64 = 1 << 11;
-    /// FairPlay authentication ("Authentication_4").
-    pub const FAIRPLAY_AUTH: u64 = 1 << 14;
-    /// RSA authentication ("Authentication_1").
-    pub const RSA_AUTH: u64 = 1 << 23;
-    /// MFi authentication ("Authentication_8").
-    pub const MFI_AUTH: u64 = 1 << 26;
-    pub const LEGACY_PAIRING: u64 = 1 << 27;
-    pub const UNIFIED_ADVERTISER_INFO: u64 = 1 << 30;
-    pub const UNIFIED_MEDIA_CONTROL: u64 = 1 << 38;
-    pub const BUFFERED_AUDIO: u64 = 1 << 40;
-    pub const PTP: u64 = 1 << 41;
-    pub const SCREEN_MULTI_CODEC: u64 = 1 << 42;
-    pub const SYSTEM_PAIRING: u64 = 1 << 43;
-    pub const HK_PAIRING_AND_ACCESS_CONTROL: u64 = 1 << 46;
-    pub const COREUTILS_PAIRING_AND_ENCRYPTION: u64 = 1 << 48;
-    pub const VIDEO_V2: u64 = 1 << 49;
-    pub const UNIFIED_PAIR_SETUP_AND_MFI: u64 = 1 << 51;
-}
 
 /// Status flag bits from the `flags` / `sf` TXT key (pyatv).
 pub mod status {
@@ -124,13 +99,10 @@ impl AirPlayTxt {
         txt
     }
 
-    pub fn has(&self, feature: u64) -> bool {
-        self.features.is_some_and(|f| f & feature == feature)
-    }
-
     /// Advertises screen mirroring (feature bit 7).
     pub fn supports_mirroring(&self) -> bool {
-        self.has(features::SCREEN)
+        self.features
+            .is_some_and(|f| Features(f).has(Feature::ScreenMirroring))
     }
 
     /// A password is required (`pw`, or status bit 0x80).
@@ -149,7 +121,7 @@ impl AirPlayTxt {
         } else {
             0
         };
-        password_is_pin(self.flags.unwrap_or(0) | pw, self.features.unwrap_or(0))
+        Features(self.features.unwrap_or(0)).password_is_pin(self.flags.unwrap_or(0) | pw)
     }
 
     /// PIN pairing is mandatory (status bits 0x8 or 0x200).
@@ -169,35 +141,6 @@ impl AirPlayTxt {
     pub fn owner_only(&self) -> bool {
         self.act.as_deref() == Some("2")
     }
-
-    /// An LG TV (`manufacturer`), whose audio needs a longer lead (§2.7).
-    pub fn lg(&self) -> bool {
-        is_lg(self.manufacturer.as_deref())
-    }
-}
-
-/// A HAP (TLV8) pairing feature: 38, 43, 46 or 48 (spec Appendix A).
-pub fn hap_capable(ft: u64) -> bool {
-    use features::*;
-    let hap = UNIFIED_MEDIA_CONTROL
-        | SYSTEM_PAIRING
-        | HK_PAIRING_AND_ACCESS_CONTROL
-        | COREUTILS_PAIRING_AND_ENCRYPTION;
-    ft & hap != 0
-}
-
-/// The receiver's password is the PIN of pair-setup and no PIN is shown:
-/// the password flag 0x80 without the PIN flag 0x8, and HAP pairing
-/// (spec §2.1). Without HAP pairing a password is HTTP Digest (§3).
-pub fn password_is_pin(flags: u32, ft: u64) -> bool {
-    flags & status::PASSWORD_REQUIRED != 0 && flags & status::PIN_REQUIRED == 0 && hap_capable(ft)
-}
-
-/// Whether a `manufacturer` (TXT or `/info`) is LG: "LG" or "LG …".
-pub fn is_lg(manufacturer: Option<&str>) -> bool {
-    manufacturer
-        .and_then(|m| m.split_whitespace().next())
-        .is_some_and(|w| w.eq_ignore_ascii_case("LG"))
 }
 
 /// Parses `0xLO` or `0xLO,0xHI` (each 1–8 hex digits) into one 64-bit
@@ -218,11 +161,6 @@ pub fn parse_features(s: &str) -> Result<u64> {
         Some((lo, hi)) => Ok(half(lo.trim())? | half(hi.trim())? << 32),
         None => half(s.trim()),
     }
-}
-
-/// Formats features back as `0xLO,0xHI` (upper-case hex, as receivers do).
-pub fn format_features(f: u64) -> String {
-    format!("0x{:X},0x{:X}", f & 0xffff_ffff, f >> 32)
 }
 
 fn parse_hex_u32(s: &str) -> Option<u32> {
@@ -278,7 +216,6 @@ mod tests {
         for bad in ["", "0x", "77", "0x123456789", "0x1,", "0x1,0x2,0x3", "0xZZ"] {
             assert!(parse_features(bad).is_err(), "{bad:?}");
         }
-        assert_eq!(format_features(0x1E_5A7F_FFF7), "0x5A7FFFF7,0x1E");
     }
 
     #[test]
@@ -300,7 +237,6 @@ mod tests {
         );
         assert_eq!(txt.features, Some(0xBC17_7FDE_4A7F_DFD5));
         assert!(txt.supports_mirroring());
-        assert!(txt.has(features::PTP));
         assert_eq!(txt.flags, Some(0x244));
         assert!(!txt.password_required());
         assert!(txt.pin_required()); // 0x200 set
@@ -350,7 +286,7 @@ mod tests {
             ]),
             Source::AirPlay,
         );
-        assert!(txt.lg() && txt.supports_mirroring() && txt.pin_required());
+        assert!(txt.supports_mirroring() && txt.pin_required());
         assert!(!txt.password_is_pin());
         assert_eq!(txt.acl, Some(0));
         assert!(!txt.home_only() && !txt.owner_only());
@@ -372,9 +308,6 @@ mod tests {
             Source::AirPlay,
         );
         assert!(digest.password_required() && !digest.password_is_pin());
-        assert!(is_lg(Some("lg electronics")) && is_lg(Some(" LG")));
-        assert!(!is_lg(Some("LGE")) && !is_lg(Some("Apple Inc.")) && !is_lg(None));
-        assert!(!AirPlayTxt::default().lg());
     }
 
     #[test]

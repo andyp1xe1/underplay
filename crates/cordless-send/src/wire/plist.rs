@@ -47,23 +47,6 @@ impl Dict {
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, &Plist)> {
         self.0.iter().map(|(k, v)| (&k[..], v))
     }
-    pub(crate) fn get_mut(&mut self, key: &str) -> Option<&mut Plist> {
-        self.0.iter_mut().find(|(k, _)| k == key).map(|(_, v)| v)
-    }
-
-    pub(crate) fn remove(&mut self, key: &str) {
-        self.0.retain(|(k, _)| k != key);
-    }
-}
-
-#[cfg(test)]
-impl Plist {
-    pub(crate) fn as_dict_mut(&mut self) -> Option<&mut Dict> {
-        match self {
-            Plist::Dict(d) => Some(d),
-            _ => None,
-        }
-    }
 }
 
 #[cfg(test)]
@@ -132,6 +115,13 @@ impl Plist {
         }
     }
 
+    pub(crate) fn as_u64_bits(&self) -> Option<u64> {
+        let i = self.as_i128()?;
+        u64::try_from(i)
+            .ok()
+            .or_else(|| i64::try_from(i).ok().map(|i| i as u64))
+    }
+
     pub(crate) fn as_f64(&self) -> Option<f64> {
         match self {
             Plist::Real(r) => Some(*r),
@@ -147,6 +137,7 @@ impl Plist {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn as_data(&self) -> Option<&[u8]> {
         match self {
             Plist::Data(d) => Some(d),

@@ -39,18 +39,17 @@ use std::time::{Duration, Instant};
 use crate::airplay::audio::{
     self, alac_frame, sync_ntp, sync_ptp, Packetizer, Redundancy, FRAME_SAMPLES, SAMPLE_RATE,
 };
+use crate::airplay::features::Feature;
 use crate::airplay::keys;
 use crate::airplay::time::Timestamp;
 use crate::airplay::video::{self, parameter_packet, AccessUnit};
 use crate::tvpipe::airplay::legacy_pair::{self, Connected};
 use crate::tvpipe::airplay::pair::{self, SecureClient};
-use crate::tvpipe::airplay::policy::{self, bit};
 use crate::tvpipe::airplay::secure::SecureStream;
 use crate::tvpipe::airplay::session::{
     lock_control, ControlStream, MirrorOptions, NoMemory, PtpMemory, ReceiverKey, Session,
     SetupError, DEFAULT_TIMEOUT, STOP_TEARDOWN_TIMEOUT,
 };
-use crate::tvpipe::airplay::setup::AudioCodecId;
 use crate::tvpipe::airplay::timing::Timeline;
 use crate::tvpipe::error::{Error, Result};
 use crate::tvpipe::media::clock::{SessionClock, SinkClock, Tolerance};
@@ -814,35 +813,20 @@ pub struct MirrorSink<S: ControlStream> {
 
 impl<S: ControlStream> MirrorSink<S> {
     pub fn new(name: String, session: Session<S>, opts: &MirrorOptions) -> MirrorSink<S> {
-        let c = session.canvas;
+        let c = session.info.screen;
         let fps = c.max_fps.unwrap_or(60).clamp(1, 60);
         let audio_formats = if opts.audio && session.audio.ports.is_some() {
-            match session.audio.codec {
-                AudioCodecId::Alac => vec![AudioFormat {
-                    codec: AudioCodec::Alac,
-                    sample_rate: SAMPLE_RATE,
-                    channels: 2,
-                }],
-                AudioCodecId::AacEld => vec![AudioFormat {
-                    codec: AudioCodec::AacEld,
-                    sample_rate: SAMPLE_RATE,
-                    channels: 2,
-                }],
-            }
+            vec![AudioFormat {
+                codec: AudioCodec::Alac,
+                sample_rate: SAMPLE_RATE,
+                channels: 2,
+            }]
         } else {
             Vec::new()
         };
-        // An explicit resolution may go up to the decoder's maximum (a
-        // stream larger than the canvas was accepted, §2.6; whether it is
-        // shown at full resolution is not verified).
-        let (max_width, max_height) = if opts.decoder_max {
-            (c.max_width.max(c.width), c.max_height.max(c.height))
-        } else {
-            (c.width, c.height)
-        };
         let caps = Capabilities {
-            max_width,
-            max_height,
+            max_width: c.width,
+            max_height: c.height,
             max_fps: Ratio::integer(fps),
             video_codecs: vec![VideoCodec::H264],
             audio_formats,
@@ -850,7 +834,7 @@ impl<S: ControlStream> MirrorSink<S> {
             max_bitrate_kbps: Some(MAX_BITRATE_KBPS),
             max_pixels_per_second: None,
             min_latency_ms: None,
-            preferred_latency_ms: Some(session.leads.video_ms),
+            preferred_latency_ms: Some(session.latency.video_ms),
             // An IDR at least every ~0.5 s (docs/airplay-mirroring.md §6.6).
             max_key_interval_ms: Some(500),
             // The canvas from SETUP is the screen's shape.
@@ -858,18 +842,13 @@ impl<S: ControlStream> MirrorSink<S> {
                 .or(Some(crate::tvpipe::types::DEFAULT_DISPLAY_ASPECT)),
         };
         info!(
-            "airplay: {name}: session ready ({}, {}x{}@{fps}{}, audio {:?})",
+            "airplay: {name}: session ready ({}, {}x{}@{fps}, audio {:?})",
             match session.timeline {
                 Timeline::Ptp(_) => "PTP",
                 Timeline::Ntp => "NTP",
             },
             c.width,
             c.height,
-            if (max_width, max_height) != (c.width, c.height) {
-                format!(", up to its decoder's {max_width}x{max_height}")
-            } else {
-                String::new()
-            },
             caps.audio_formats.first().map(|f| f.codec)
         );
         MirrorSink {
@@ -907,11 +886,6 @@ impl<S: ControlStream> MirrorSink<S> {
                 info.codec, info.sample_rate
             )));
         }
-        if self.session.audio.codec != AudioCodecId::Alac {
-            return Err(Error::unsupported(
-                "airplay: AAC-ELD audio is not implemented",
-            ));
-        }
         let ip = self.session.peer.ip();
         let cipher = match (&self.session.audio.key, &self.session.fairplay) {
             (Some(k), _) => audio::Cipher::chacha(k),
@@ -922,7 +896,7 @@ impl<S: ControlStream> MirrorSink<S> {
             (None, None) => audio::Cipher::None,
         };
         let features = self.session.info.features;
-        let redundancy = if policy::has(features, bit::RFC2198) {
+        let redundancy = if features.has(Feature::Rfc2198) {
             Redundancy::Rfc2198
         } else {
             Redundancy::Repeat
@@ -941,8 +915,8 @@ impl<S: ControlStream> MirrorSink<S> {
             data,
             control: clone(&socks.control)?,
             rtcp: SocketAddr::new(ip, ports.rtcp),
-            lead: Duration::from_millis(self.session.leads.audio_ms as u64),
-            lead_samples: self.session.leads.audio_samples(),
+            lead: Duration::from_millis(self.session.latency.audio_ms as u64),
+            lead_samples: self.session.latency.audio_samples(),
             started: false,
             stale: 0,
             offset: 0,
@@ -970,7 +944,7 @@ impl<S: ControlStream> MirrorSink<S> {
     }
 
     fn start_inner(&mut self, video: &VideoInfo, audio: Option<&AudioInfo>) -> Result<()> {
-        let vstate = VideoState::new(video, self.session.leads.video_ms)?;
+        let vstate = VideoState::new(video, self.session.latency.video_ms)?;
         let astate = self.audio_state(audio)?;
         let data = self.session.start_video()?;
         let cipher = if self.session.hap {
@@ -1139,7 +1113,7 @@ impl<S: ControlStream> MirrorSink<S> {
             0,
             ticks_to_duration(frame.pts, VIDEO_CLOCK_RATE),
             now,
-            capture + Duration::from_millis(self.session.leads.video_ms as u64),
+            capture + Duration::from_millis(self.session.latency.video_ms as u64),
         );
         let ts = m
             .video
@@ -1336,7 +1310,8 @@ impl<S: ControlStream> Sink for MirrorSink<S> {
             delay: q
                 .oldest()
                 .map_or(Duration::ZERO, |t| now.saturating_duration_since(t)),
-            limit: Duration::from_millis(self.session.leads.video_ms as u64).max(MIN_BACKLOG_LIMIT),
+            limit: Duration::from_millis(self.session.latency.video_ms as u64)
+                .max(MIN_BACKLOG_LIMIT),
             dropped: q.dropped,
         })
     }
@@ -1403,8 +1378,8 @@ impl<S: ControlStream> Drop for MirrorSink<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::airplay::quirks::Latency;
     use crate::tvpipe::airplay::fake_mirror::{Behaviour, FakeMirror, CLOCK_ID};
-    use crate::tvpipe::airplay::policy::Leads;
     use crate::tvpipe::codec::bplist::Plist;
     use crate::tvpipe::net::rtsp::RtspClient;
     use crate::tvpipe::util::vectors;
@@ -1620,21 +1595,6 @@ mod tests {
     }
 
     #[test]
-    fn an_explicit_resolution_may_use_the_decoder_maximum() {
-        // The fake is the dev Apple TV: 1280x720 nominal, 3840x2160 max.
-        let fake = FakeMirror::start(Behaviour::default());
-        let opts = MirrorOptions {
-            decoder_max: true,
-            ..MirrorOptions::default()
-        };
-        let mut sink = connect(&fake, &opts);
-        let caps = sink.capabilities().clone();
-        assert_eq!((caps.max_width, caps.max_height), (3840, 2160));
-        assert_eq!(caps.display_aspect, Some((16, 9)));
-        sink.stop().unwrap();
-    }
-
-    #[test]
     fn streams_to_fake_receiver() {
         let fake = FakeMirror::start(Behaviour::default());
         let opts = MirrorOptions::default();
@@ -1716,7 +1676,7 @@ mod tests {
         // First sync: X bit, PTP form, rtp_play = rtp_now - 3748.
         assert_eq!(&r.sync[0][..4], &[0x90, 0xd7, 0, 4]);
         let play = u32::from_be_bytes(r.sync[0][4..8].try_into().unwrap());
-        assert_eq!(play, 352u32.wrapping_sub(Leads::new(None).audio_samples()));
+        assert_eq!(play, 352u32.wrapping_sub(Latency::DEFAULT.audio_samples()));
         assert_eq!(&r.sync[0][20..28], &CLOCK_ID.to_be_bytes());
         assert!(r.sync.len() >= 2 && r.sync[1][0] == 0x80);
         // Retransmit answers for seq 1 and 2 carry the stored PT 96 copies.
@@ -2522,29 +2482,23 @@ mod tests {
                 ..Behaviour::default()
             });
             let sink = connect(&fake, opts);
-            let leads = sink.session.leads;
+            let leads = sink.session.latency;
             let caps = sink.capabilities().preferred_latency_ms;
             drop(sink);
             (leads, caps, audio_latency(&fake))
         };
         let auto = MirrorOptions::default();
         let (leads, caps, lat) = session(Some("LG"), &auto);
-        assert_eq!((leads, caps), (Leads::LG, Some(300)));
+        assert_eq!((leads, caps), (Latency::LG, Some(300)));
         assert_eq!(lat, [(13230, 13230)]);
-        let given = MirrorOptions {
-            latency_ms: Some(500),
-            ..MirrorOptions::default()
-        };
-        let (leads, _, lat) = session(Some("LG"), &given);
-        assert_eq!((leads.video_ms, lat), (500, vec![(22050, 22050)]));
         let quiet = MirrorOptions {
             audio: false,
             ..MirrorOptions::default()
         };
-        assert_eq!(session(Some("LG"), &quiet).0, Leads::WIRELESS);
+        assert_eq!(session(Some("LG"), &quiet).0, Latency::DEFAULT);
         // Anyone else: the automatic profile and latencyMin 0, unchanged.
         let (leads, caps, lat) = session(None, &auto);
-        assert_eq!((leads, caps), (Leads::WIRELESS, Some(100)));
+        assert_eq!((leads, caps), (Latency::DEFAULT, Some(100)));
         assert_eq!(lat, [(0, 7497)]);
         assert_eq!(session(Some("Samsung"), &auto).2, [(0, 7497)]);
     }

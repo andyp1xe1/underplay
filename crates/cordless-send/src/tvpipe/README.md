@@ -17,6 +17,8 @@ clippy and from the comment rules.
 ## Changes
 
 - `storage.rs`: rewritten. Stores pairings only, on disk or in memory.
+- Audio is always ALAC and latency is always automatic. AAC-ELD and the latency and
+  resolution options were removed.
 - `airplay/session.rs`: FairPlay is always compiled in and used when the receiver offers it.
 - `airplay/session.rs`: a SETUP refused after more than 1.5 s returns `not-approved`. It is not
   retried and not recorded as a PTP failure.

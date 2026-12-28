@@ -28,6 +28,7 @@
 
 use std::io::{Read, Write};
 
+use crate::airplay::features::Features;
 use crate::airplay::keys::ChannelKeys;
 use crate::tvpipe::airplay::credentials::Identity;
 use crate::tvpipe::codec::tlv8::{errors, method, tag, Tlv8, TlvExt};
@@ -78,8 +79,8 @@ pub enum PinKind {
 impl PinKind {
     /// The password with the password flag 0x80, no PIN flag 0x8 and a
     /// HAP pairing feature (§2.1); else a shown PIN.
-    pub fn from_status(flags: u32, features: u64) -> PinKind {
-        if crate::tvpipe::airplay::discovery::password_is_pin(flags, features) {
+    pub fn from_status(flags: u32, features: Features) -> PinKind {
+        if features.password_is_pin(flags) {
             PinKind::Password
         } else {
             PinKind::Shown
@@ -579,12 +580,21 @@ mod tests {
     #[test]
     fn pin_kinds() {
         let hap = 1u64 << 48;
-        assert_eq!(PinKind::from_status(0x4c4, hap), PinKind::Password);
-        assert_eq!(PinKind::from_status(0x284, 1 << 38), PinKind::Password);
+        assert_eq!(
+            PinKind::from_status(0x4c4, Features(hap)),
+            PinKind::Password
+        );
+        assert_eq!(
+            PinKind::from_status(0x284, Features(1 << 38)),
+            PinKind::Password
+        );
         // The PIN flag, no password, or no HAP pairing (HTTP Digest, §3).
-        assert_eq!(PinKind::from_status(0x4cc, hap), PinKind::Shown);
-        assert_eq!(PinKind::from_status(0x644, hap), PinKind::Shown);
-        assert_eq!(PinKind::from_status(0x84, 1 << 7 | 1 << 26), PinKind::Shown);
+        assert_eq!(PinKind::from_status(0x4cc, Features(hap)), PinKind::Shown);
+        assert_eq!(PinKind::from_status(0x644, Features(hap)), PinKind::Shown);
+        assert_eq!(
+            PinKind::from_status(0x84, Features(1 << 7 | 1 << 26)),
+            PinKind::Shown
+        );
         assert_eq!(PinKind::Shown.normalize(" 1234\n"), "1234");
         assert_eq!(
             PinKind::Password.normalize(" pass word \r\n"),
@@ -691,7 +701,7 @@ mod tests {
 #[cfg(test)]
 mod fuzz {
     use super::*;
-    use crate::tvpipe::airplay::info::Info;
+    use crate::airplay::info::Info;
     use crate::tvpipe::airplay::secure::SecureStream;
     use crate::tvpipe::net::http::tests::Duplex;
 
@@ -765,7 +775,7 @@ mod fuzz {
                 let _ = verify_exchange(&identity, b"id", &[1; 32], &[2; 32], &m2, &[3; 32]);
             }
             let _ = parse(&rng.mutate(&m4), "m4", 4);
-            let _ = Info::parse(&rng.mutate(&info_body));
+            let _ = Info::from_bytes(&rng.mutate(&info_body));
         }
         // M3 setup with hostile B values (zero, N, too long) errors.
         for b in [vec![0u8; 384], vec![0xff; 384], vec![0xff; 400]] {
