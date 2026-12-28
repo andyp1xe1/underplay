@@ -13,7 +13,8 @@ pub struct Speaker {
 /// Sound played on a [`Speaker`]: samples at [`SAMPLE_RATE`](crate::SAMPLE_RATE), each a left and
 /// a right value, with the time of the first one.
 ///
-/// Waits for the next sound. Ends when the speaker is dropped or the system removes it.
+/// Waits for the next sound; nothing arrives while nothing is played. Ends when the speaker is
+/// dropped or the system removes it.
 pub struct Sound(mpsc::Receiver<Pcm>);
 
 impl Iterator for Sound {
