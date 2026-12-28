@@ -13,7 +13,7 @@
 use std::io::{BufRead, Read, Write};
 use std::time::{Duration, Instant};
 
-use cordless_send::{connect, discover, Code, Event, Options, Prompts, Receiver, Sent};
+use cordless_send::{connect, discover, find, Code, Event, Options, Prompts, Receiver, Sent};
 
 struct Terminal;
 
@@ -78,10 +78,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let fps: u32 = args.next().map_or(Ok(30), |a| a.parse())?;
     let receiver = match Receiver::at(&name) {
         Ok(r) => r,
-        Err(_) => discover(Duration::from_secs(3))?
-            .into_iter()
-            .find(|r| r.name().eq_ignore_ascii_case(&name))
-            .ok_or_else(|| format!("no receiver named {name:?}"))?,
+        Err(_) => find(&name, Duration::from_secs(10))?,
     };
 
     let began = Instant::now();

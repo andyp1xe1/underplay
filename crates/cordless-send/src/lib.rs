@@ -6,7 +6,7 @@
 //!
 //! ```no_run
 //! use std::time::Duration;
-//! use cordless_send::{connect, discover, Code, Event, Options, Prompts};
+//! use cordless_send::{connect, discover, Code, Event, Options, Prompts, Request};
 //!
 //! struct Terminal;
 //! impl Prompts for Terminal {
@@ -26,11 +26,13 @@
 //! loop {
 //!     let (h264, time) = next_picture();
 //!     session.send_h264(&h264, time)?;
-//!     match session.next_event(Duration::ZERO) {
-//!         Some(Event::KeyframeNeeded) => { /* tell the encoder */ }
-//!         Some(Event::BitrateChanged { kbps }) => { /* tell the encoder */ }
-//!         Some(Event::Stopped(_)) => return Ok(()),
+//!     match session.next_request(Duration::ZERO) {
+//!         Some(Request::Keyframe) => { /* tell the encoder */ }
+//!         Some(Request::Bitrate { kbps }) => { /* tell the encoder */ }
 //!         _ => {}
+//!     }
+//!     if let Some(Event::Stopped(_)) = session.next_event(Duration::ZERO) {
+//!         return Ok(());
 //!     }
 //! }
 //! # }
@@ -48,6 +50,6 @@ mod tvpipe;
 
 pub use connect::{connect, Code, Options, Prompts};
 pub use error::{Error, ErrorKind, Result};
-pub use receiver::{discover, Receiver};
-pub use session::{Event, Sent, Session, StopReason, VideoFormat};
+pub use receiver::{discover, find, Receiver};
+pub use session::{Event, Request, Sent, Session, StopReason, VideoFormat};
 pub use sound::SoundFormat;

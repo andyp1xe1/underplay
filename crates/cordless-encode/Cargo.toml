@@ -1,0 +1,16 @@
+[package]
+name = "cordless-encode"
+description = "Encodes pictures to H.264 on the graphics chip for cordless-send"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+cordless-send = { path = "../cordless-send" }
+log = "0.4"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gstreamer = "0.25"
+gstreamer-app = "0.25"
+gstreamer-video = "0.25"

@@ -1,6 +1,6 @@
 # Cordless: architecture
 
-Status: `cordless-send` is built; the rest is a plan. The name is a placeholder.
+Status: `cordless-send` and the Linux half of `cordless-encode` are built; the rest is a plan. The name is a placeholder.
 
 Small Rust packages that show video and sound on an AirPlay receiver (Apple TV, AirPlay TV,
 Mac): `cordless-send`, `cordless-encode`, `cordless-capture` and, later, `cordless-play`. They live in one repo, and apps combine the ones they
@@ -44,18 +44,21 @@ an `Options` struct with defaults, left out of the examples below:
 ```
 // send
 send.discover(time)                       -> receivers on the network
+send.find(name, time)                     -> one of them, as soon as it answers
 session = send.connect(receiver, options, prompts)
 session.video_format()                    -> largest size, frame rate, starting bitrate
 session.send_h264(picture, time)          -> queued or dropped, never waits
 session.send_sound(samples, time)
-session.next_event(wait)
+session.next_event(wait)                  -> for the app
+session.next_request(wait)                -> for whoever encodes
 session.stop()
 
-prompts: awaiting_approval(), enter_code(pin | password)
-events:  Live, KeyframeNeeded, BitrateChanged(kbps), Reconnecting, Stopped(reason)
+prompts:  awaiting_approval(), enter_code(pin | password)
+events:   Live, Reconnecting, Stopped(reason)
+requests: Keyframe, Bitrate(kbps)
 
 // encode
-encoder = encode.start(session)      -> reads the format, handles the encoder's events
+encoder = encode.start(session)      -> reads the format and the session's requests
 encoder.push(frame, time)
 
 // capture
@@ -74,8 +77,8 @@ session.send_sound(sound, time)
 
 To show something else, an app starts sending something else. The connection stays.
 
-**Apps with their own encoder** call `send_h264` and handle `KeyframeNeeded` and
-`BitrateChanged` themselves. The H.264 must not contain B-frames. Ignoring the events
+**Apps with their own encoder** call `send_h264` and read the
+session's requests themselves. The H.264 must not contain B-frames. Ignoring the requests
 still works, but recovery is slower and weak Wi-Fi is handled worse.
 
 Receivers need a steady stream. When the picture stands still, whoever feeds the session
@@ -103,14 +106,16 @@ Findings from tests on real computers (December 2026):
 - **Capturing** has to keep the screen awake. With it asleep, Windows delivered 3 to 4
   pictures a second instead of over 20.
 - **Encoding** has to try each graphics chip until one works. A laptop can have two, and
-  the first may have no usable encoder.
+  the first may have no usable encoder. Each is made to encode a few pictures before use.
+- **Black borders** for other shapes (4:3 slides) are added while copying the picture.
+  AMD's scaler leaves them green.
 
 Only `encode` needs an internal interface, because it has one encoder per system:
 
 ```rust
-trait Encoder {
-    fn encode(&mut self, frame: Frame, keyframe: bool) -> Result<Packet>;
-    fn set_bitrate(&mut self, bps: u32);
+trait Backend {
+    fn encode(&mut self, picture: &Picture, time: Duration, keyframe: bool) -> Result<()>;
+    fn set_bitrate(&mut self, kbps: u32);
 }
 ```
 
@@ -194,7 +199,8 @@ For every borrowed part:
 ## Build order
 
 1. `send`: done, apart from longer tests on real receivers.
-2. `encode` on Linux. Frames are copied through memory at first.
+2. `encode` on Linux: done with AMD. NVIDIA is written but untested, Intel should work
+   like AMD. Frames are still copied through memory.
 3. `encode` on Windows. FreeShow then works on both systems.
 4. `capture`: screen, window and sound. Then the Qt app.
 5. `capture`: virtual screen.

@@ -48,7 +48,22 @@ impl Receiver {
     }
 }
 
-/// Looks for receivers for `time` (two or three seconds find most).
+/// Looks for one receiver by name (upper and lower case are the same) and
+/// returns as soon as it answers. A dozing device can take a while, so give
+/// it about ten seconds.
+pub fn find(name: &str, time: Duration) -> Result<Receiver> {
+    let missing = || Error::new(ErrorKind::NotFound, format!("no receiver named {name:?}"));
+    let device = discover::resolve(name, time, &[])?.ok_or_else(missing)?;
+    let service = device.airplay.as_ref().ok_or_else(missing)?;
+    Ok(Receiver {
+        target: Target {
+            addr: SocketAddr::new(service.endpoint.addr(), service.endpoint.port),
+            device: Some(device),
+        },
+    })
+}
+
+/// Looks for receivers for `time` (three seconds find most).
 /// Speakers and other devices without a screen are left out.
 pub fn discover(time: Duration) -> Result<Vec<Receiver>> {
     let mut found: Vec<Receiver> = discover::discover(time, &[])?

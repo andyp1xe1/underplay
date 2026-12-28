@@ -34,8 +34,8 @@ const RECONNECT_FOR: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 6
 const RECONNECT_EVERY: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 2000 });
 /// An ignored request for a keyframe is repeated after this.
 const ASK_AGAIN: Duration = Duration::from_secs(1);
-/// Events kept for an app that does not read them.
-const MAX_EVENTS: usize = 256;
+/// Messages kept for an app that does not read them.
+const MAX_MESSAGES: usize = 256;
 
 /// What the receiver takes. Encode at this size or smaller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,7 +43,7 @@ pub struct VideoFormat {
     pub width: u32,
     pub height: u32,
     pub max_fps: u32,
-    /// The bitrate to start with. [`Event::BitrateChanged`] adjusts it.
+    /// The bitrate to start with. [`Request::Bitrate`] adjusts it.
     pub bitrate_kbps: u32,
     /// Send a keyframe at least this often.
     pub keyframe_every: Duration,
@@ -54,14 +54,20 @@ pub struct VideoFormat {
 pub enum Event {
     /// The receiver has the first picture.
     Live,
-    /// Make the next picture a keyframe. Pictures before it are dropped.
-    KeyframeNeeded,
-    /// Encode at this bitrate from now on: the network got worse or better.
-    BitrateChanged { kbps: u32 },
     /// The receiver was lost and is being looked for. Keep sending.
     Reconnecting,
     /// The session is over.
     Stopped(StopReason),
+}
+
+/// What a session wants from whoever encodes its video.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Request {
+    /// Make the next picture a keyframe. Pictures before it are dropped.
+    Keyframe,
+    /// Encode at this bitrate from now on: the network got worse or better.
+    Bitrate { kbps: u32 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,10 +103,45 @@ struct Picture {
     config: Option<(Vec<u8>, Vec<u8>)>,
 }
 
+/// Messages for someone who may not be reading.
+struct Mailbox<T> {
+    messages: Mutex<VecDeque<T>>,
+    arrived: Condvar,
+}
+
+impl<T> Default for Mailbox<T> {
+    fn default() -> Mailbox<T> {
+        Mailbox {
+            messages: Mutex::default(),
+            arrived: Condvar::new(),
+        }
+    }
+}
+
+impl<T> Mailbox<T> {
+    fn put(&self, message: T) {
+        let mut messages = lock(&self.messages);
+        if messages.len() == MAX_MESSAGES {
+            messages.pop_front();
+        }
+        messages.push_back(message);
+        self.arrived.notify_all();
+    }
+
+    fn take(&self, wait: Duration) -> Option<T> {
+        let messages = lock(&self.messages);
+        self.arrived
+            .wait_timeout_while(messages, wait, |m| m.is_empty())
+            .unwrap_or_else(|e| e.into_inner())
+            .0
+            .pop_front()
+    }
+}
+
 #[derive(Default)]
 struct Shared {
-    events: Mutex<VecDeque<Event>>,
-    arrived: Condvar,
+    events: Mailbox<Event>,
+    requests: Mailbox<Request>,
     stop: AtomicBool,
     ended: AtomicBool,
     gate: Mutex<Gate>,
@@ -128,20 +169,11 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Shared {
-    fn emit(&self, event: Event) {
-        let mut events = lock(&self.events);
-        if events.len() == MAX_EVENTS {
-            events.pop_front();
-        }
-        events.push_back(event);
-        self.arrived.notify_all();
-    }
-
     fn need_keyframe(&self, gate: &mut Gate) {
         gate.needs_keyframe = true;
         if gate.asked.is_none_or(|t| t.elapsed() >= ASK_AGAIN) {
             gate.asked = Some(Instant::now());
-            self.emit(Event::KeyframeNeeded);
+            self.requests.put(Request::Keyframe);
         }
     }
 }
@@ -151,7 +183,7 @@ impl Shared {
 pub struct Session {
     shared: Arc<Shared>,
     queue: SyncSender<Item>,
-    worker: Option<JoinHandle<()>>,
+    worker: Mutex<Option<JoinHandle<()>>>,
     format: VideoFormat,
     sound: Option<SoundFormat>,
 }
@@ -197,7 +229,7 @@ impl Session {
         Ok(Session {
             shared,
             queue,
-            worker: Some(worker),
+            worker: Mutex::new(Some(worker)),
             format,
             sound: options.sound,
         })
@@ -271,17 +303,23 @@ impl Session {
 
     /// The next event, waiting up to `wait` for one.
     pub fn next_event(&self, wait: Duration) -> Option<Event> {
-        let events = lock(&self.shared.events);
-        self.shared
-            .arrived
-            .wait_timeout_while(events, wait, |e| e.is_empty())
-            .unwrap_or_else(|e| e.into_inner())
-            .0
-            .pop_front()
+        self.shared.events.take(wait)
     }
 
-    /// Ends the session and tells the receiver. Also happens on drop.
-    pub fn stop(self) {}
+    /// The next thing the encoder has to do, waiting up to `wait` for it.
+    /// `cordless-encode` reads these; without it, the app does.
+    pub fn next_request(&self, wait: Duration) -> Option<Request> {
+        self.shared.requests.take(wait)
+    }
+
+    /// Ends the session, tells the receiver and waits until that is done.
+    /// Also happens on drop.
+    pub fn stop(&self) {
+        self.shared.stop.store(true, Ordering::Release);
+        if let Some(w) = lock(&self.worker).take() {
+            let _ = w.join();
+        }
+    }
 
     fn check_open(&self) -> Result<()> {
         if self.shared.ended.load(Ordering::Acquire) {
@@ -293,10 +331,7 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        self.shared.stop.store(true, Ordering::Release);
-        if let Some(w) = self.worker.take() {
-            let _ = w.join();
-        }
+        self.stop();
     }
 }
 
@@ -350,7 +385,7 @@ impl Worker {
                 Ok(reason) => break reason,
                 Err(e) => {
                     warn!("lost the receiver: {e}");
-                    self.shared.emit(Event::Reconnecting);
+                    self.shared.events.put(Event::Reconnecting);
                     if let Err(reason) = self.reconnect(&inbox) {
                         break reason;
                     }
@@ -361,7 +396,7 @@ impl Worker {
         if let Err(e) = self.sink.stop() {
             debug!("ending the session: {e}");
         }
-        self.shared.emit(Event::Stopped(reason));
+        self.shared.events.put(Event::Stopped(reason));
     }
 
     fn stopping(&self) -> bool {
@@ -425,7 +460,7 @@ impl Worker {
         })?;
         if !self.started && status == SinkStatus::Accepted {
             self.started = true;
-            self.shared.emit(Event::Live);
+            self.shared.events.put(Event::Live);
         }
         if self.started && self.sink.wants_keyframe() {
             self.shared.need_keyframe(&mut lock(&self.shared.gate));
@@ -458,7 +493,8 @@ impl Worker {
         if let Some(change) = self.abr.update(Instant::now(), &[self.sink.backlog()]) {
             info!("bitrate {} kbit/s ({:?})", change.kbps, change.cause);
             self.shared
-                .emit(Event::BitrateChanged { kbps: change.kbps });
+                .requests
+                .put(Request::Bitrate { kbps: change.kbps });
         }
     }
 
@@ -621,6 +657,10 @@ mod tests {
         panic!("no {want:?}");
     }
 
+    fn wait_for_request(s: &Session, want: Request) {
+        assert_eq!(s.next_request(ms(1500)), Some(want));
+    }
+
     #[test]
     fn starts_at_a_keyframe_and_sends_in_order() {
         let log = Arc::default();
@@ -631,7 +671,7 @@ mod tests {
             (1920, 1080, 60, 6000)
         );
         assert_eq!(s.send_h264(&PICTURE, ms(1)).unwrap(), Sent::Dropped);
-        wait_for(&s, Event::KeyframeNeeded);
+        wait_for_request(&s, Request::Keyframe);
         assert_eq!(s.send_h264(&keyframe(), ms(100)).unwrap(), Sent::Queued);
         assert_eq!(s.send_h264(&PICTURE, ms(200)).unwrap(), Sent::Queued);
         wait_for(&s, Event::Live);
@@ -686,7 +726,7 @@ mod tests {
         wait_for(&s, Event::Live);
         lock(&first).lost = true;
         wait_for(&s, Event::Reconnecting);
-        wait_for(&s, Event::KeyframeNeeded);
+        wait_for_request(&s, Request::Keyframe);
         assert_eq!(s.send_h264(&PICTURE, ms(2)).unwrap(), Sent::Dropped);
         s.send_h264(&keyframe(), ms(3)).unwrap();
         wait_for(&s, Event::Live);
@@ -709,6 +749,6 @@ mod tests {
         s.send_h264(&keyframe(), ms(1)).unwrap();
         wait_for(&s, Event::Live);
         lock(&log).delay = ms(60);
-        wait_for(&s, Event::BitrateChanged { kbps: 4800 });
+        wait_for_request(&s, Request::Bitrate { kbps: 4800 });
     }
 }
