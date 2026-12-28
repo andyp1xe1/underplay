@@ -13,6 +13,9 @@ from Linux and Windows.
 | [`cordless-source`](crates/cordless-source) | Pictures and sound of virtual or existing screens and speakers | yes | virtual ones |
 | `cordless-play` | URL playback on the receiver | planned | planned |
 
+[`app`](app) is a small application built with them: it shows a second screen, this screen or one
+window on a receiver. Linux only so far.
+
 The API is unstable.
 
 ## Requirements
@@ -26,6 +29,8 @@ The API is unstable.
 - `cordless-source` on Windows: the driver of
   [Synchronous Audio Router](https://github.com/eiz/SynchronousAudioRouter) 0.14 for
   speakers and [SudoVDA](https://github.com/SudoMaker/SudoVDA) for screens, Windows 10 2004 or later
+
+- `app`: Qt 6.8 or later
 
 `nix develop` provides everything except the drivers.
 
@@ -62,6 +67,12 @@ cargo clippy --workspace --all-targets
 cargo test --workspace
 cargo test -p cordless-encode -- --ignored    # requires a hardware encoder
 cargo test -p cordless-source -- --ignored    # requires PipeWire or the Windows driver
+```
+
+The application is a separate workspace, so that the libraries do not require Qt:
+
+```sh
+cd app && cargo run --release
 ```
 
 Without a receiver, `cargo fake-tv` starts a simulated one on this computer and prints its address,
