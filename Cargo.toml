@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = ["crates/*", "vendor/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "GPL-3.0-or-later"
+
+# The FairPlay math and encryption are slow without optimizations.
+[profile.dev.package.tvpipe-fairplay]
+opt-level = 3
+[profile.dev.package.ring]
+opt-level = 3
