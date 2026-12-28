@@ -30,12 +30,10 @@ Each layer depends only on the layers below it.
 | Module | Contents |
 |---|---|
 | crate root | Public API: receiver, connect, session, error |
-| `engine/` | Connections, timers, session flow |
-| `airplay/` | Protocol: keys, pairing, setup messages, streams, device quirks, bitrate |
-| `wire/` | RTSP, binary plist, TLV8, H.264 parsing |
-| `system/` | Crypto, random numbers, configuration directory |
-
-Discovery and the pairing store are still in `tvpipe/`, which contains code not yet migrated.
+| `engine/` | Connections, timers, discovery, session flow |
+| `airplay/` | Protocol: discovery, pairing, keys, setup messages, streams, device quirks, bitrate |
+| `wire/` | RTSP, binary plist, TLV8, DNS, H.264 parsing |
+| `system/` | Crypto, random numbers, pairing file, configuration directory |
 
 - `airplay/` and `wire/` are deterministic: no I/O, threads, clock or random number generator.
   Received bytes, the current time and a `Random` source are arguments. Results are bytes to
@@ -84,7 +82,7 @@ macOS answers status 400 if the user does not accept within 15 s.
 
 ### Discovery
 
-mDNS queries are sent from an ephemeral port and from port 5353. Firewalls that allow mDNS
+Receivers advertise `_airplay._tcp` over mDNS. Queries are sent from an ephemeral port and from port 5353. Firewalls that allow mDNS
 often drop replies to other ports.
 
 ## cordless-encode
@@ -133,4 +131,4 @@ Enforced by `cargo clippy` and `cargo test`:
 - Doc comments are allowed on public items and crate roots only. Other comments are allowed only
   as file headers and directly above constants. Checked by `tools/comments`.
 
-`vendor/` and `src/tvpipe/` are exempt.
+`vendor/` is exempt.

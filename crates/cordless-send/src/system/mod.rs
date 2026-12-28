@@ -1,5 +1,6 @@
 pub(crate) mod crypto;
 pub(crate) mod random;
+pub(crate) mod storage;
 
 use std::path::PathBuf;
 

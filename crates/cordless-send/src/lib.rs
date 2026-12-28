@@ -54,15 +54,6 @@ mod sound;
 mod system;
 #[cfg(test)]
 mod testing;
-#[allow(
-    clippy::all,
-    clippy::disallowed_methods,
-    clippy::unwrap_used,
-    missing_docs,
-    unreachable_pub,
-    unsafe_code
-)]
-mod tvpipe;
 mod wire;
 
 pub use connect::{connect, Code, Options, Prompts};

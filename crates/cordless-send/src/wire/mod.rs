@@ -1,6 +1,8 @@
 // Adapted from tvpipe (Apache-2.0), commit 22111c0: `codec/bplist.rs`,
-// `codec/tlv8.rs`, `net/http.rs`, `net/rtsp.rs`, `media/h264.rs`.
+// `codec/tlv8.rs`, `net/http.rs`, `net/rtsp.rs`, `media/h264.rs`,
+// `net/dns.rs`.
 
+pub(crate) mod dns;
 pub(crate) mod h264;
 pub(crate) mod plist;
 pub(crate) mod rtsp;

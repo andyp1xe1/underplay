@@ -1,13 +1,8 @@
 use std::path::{Path, PathBuf};
 
-const EXCLUDED: &[&str] = &["crates/cordless-send/src/tvpipe"];
-
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
-        if EXCLUDED.iter().any(|e| path.ends_with(e)) {
-            continue;
-        }
         if path.is_dir() {
             sources(&path, out);
         } else if path.extension().is_some_and(|e| e == "rs") {

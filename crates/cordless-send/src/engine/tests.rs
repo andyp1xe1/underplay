@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 use super::connect::{Connector, Retry};
 use super::{Engine, Limits};
 use crate::airplay::audio::alac_frame;
+use crate::airplay::discovery::Advertisement;
+use crate::airplay::features::Features;
 use crate::airplay::quirks::Latency;
 use crate::connect::{run, Code, Prompts};
 use crate::error::{ErrorKind, Result};
@@ -12,13 +14,11 @@ use crate::receiver::Target;
 use crate::session::{Event, Request, Sent, Session, StopReason};
 use crate::sound::SoundFormat;
 use crate::system::random::Seeded;
-use crate::testing::h264::{frame, keyframe};
+use crate::system::storage::Storage;
+use crate::testing::h264::{frame, keyframe, with_lengths};
 use crate::testing::pairing::Config;
 use crate::testing::receiver::{Behaviour, FakeReceiver, VideoPacket, CLOCK_ID};
-use crate::tvpipe::airplay::discovery::AirPlayTxt;
-use crate::tvpipe::net::device::{AirPlayEndpoint, Device, Endpoint};
-use crate::tvpipe::storage::Storage;
-use crate::wire::h264::{nal_units, with_lengths};
+use crate::wire::h264::nal_units;
 use crate::wire::plist::Plist;
 
 const FRAME: Duration = Duration::from_millis(33);
@@ -58,8 +58,11 @@ struct Setup {
 impl Setup {
     fn new(addr: SocketAddr) -> Setup {
         Setup {
-            target: Target { addr, device: None },
-            storage: Storage::memory(),
+            target: Target {
+                addr,
+                advertised: None,
+            },
+            storage: Storage::Memory(Arc::default()),
             sound: Some(SOUND),
             retry: Retry {
                 pauses: [ms(50), ms(300), ms(1000)],
@@ -68,19 +71,20 @@ impl Setup {
         }
     }
 
-    fn advertise(&mut self, txt: AirPlayTxt) {
-        let endpoint = Endpoint {
-            instance: "Fake TV".into(),
-            host: String::new(),
-            port: self.target.addr.port(),
-            addrs: vec![self.target.addr.ip()],
-        };
-        self.target.device = Some(Device {
+    fn advertise(&mut self, change: impl FnOnce(&mut Advertisement)) {
+        let mut advertised = Advertisement {
             name: "Fake TV".into(),
-            airplay: Some(AirPlayEndpoint { endpoint, txt }),
-            raop: None,
-            cast: None,
-        });
+            addr: self.target.addr,
+            model: None,
+            device_id: None,
+            public_key: None,
+            features: None,
+            status: 0,
+            home_only: false,
+            owner_only: false,
+        };
+        change(&mut advertised);
+        self.target.advertised = Some(advertised);
     }
 
     fn connect(&self, person: &mut Person) -> Result<Session> {
@@ -505,10 +509,7 @@ fn legacy_receivers() {
         b.raw_pairing = Some([3; 32]);
     });
     let mut setup = Setup::new(fake.addr);
-    setup.advertise(AirPlayTxt {
-        features: Some(1 << 7),
-        ..AirPlayTxt::default()
-    });
+    setup.advertise(|a| a.features = Some(Features(1 << 7)));
     for sessions in 1..=2 {
         let session = setup.connect(&mut Person::default()).unwrap();
         stream(&session, 0..10);
@@ -604,10 +605,9 @@ fn wrong_and_cancelled_codes() {
 fn asks_for_the_pin_first_if_advertised() {
     let fake = needs_pairing(|_| {});
     let mut setup = Setup::new(fake.addr);
-    setup.advertise(AirPlayTxt {
-        features: Some(1 << 7 | 1 << 48),
-        flags: Some(0x8),
-        ..AirPlayTxt::default()
+    setup.advertise(|a| {
+        a.features = Some(Features(1 << 7 | 1 << 48));
+        a.status = 0x8;
     });
     let mut person = Person {
         answer: Some("1234"),
@@ -635,21 +635,13 @@ fn transient_pairing_variants() {
 #[test]
 fn checks_access_before_connecting() {
     let mut setup = Setup::new("127.0.0.1:9".parse().unwrap());
-    for txt in [
-        AirPlayTxt {
-            acl: Some(1),
-            ..AirPlayTxt::default()
-        },
-        AirPlayTxt {
-            act: Some("2".into()),
-            ..AirPlayTxt::default()
-        },
-    ] {
-        setup.advertise(txt);
+    let restrict: [fn(&mut Advertisement); 2] = [|a| a.home_only = true, |a| a.owner_only = true];
+    for change in restrict {
+        setup.advertise(change);
         let error = setup.connect(&mut Person::default()).err().unwrap();
         assert_eq!(error.kind(), ErrorKind::NotAllowed);
     }
-    setup.advertise(AirPlayTxt::default());
+    setup.advertise(|_| {});
     let error = setup.connect(&mut Person::default()).err().unwrap();
     assert_eq!(error.kind(), ErrorKind::Unreachable);
 }

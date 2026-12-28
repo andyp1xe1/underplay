@@ -60,7 +60,6 @@ impl Channel {
 mod tests {
     use super::*;
     use crate::testing::vectors;
-    use crate::tvpipe::util::hex;
 
     fn pair() -> (Channel, Channel) {
         let keys = ChannelKeys::control(b"shared secret");
@@ -76,7 +75,7 @@ mod tests {
             assert_eq!(keys.read[..], b.hex("read_key"), "{name}");
             let writes: Vec<Vec<u8>> = (0..)
                 .map_while(|i| b.get(&format!("pt{i}")).map(str::to_owned))
-                .map(|p| hex::decode(&p).unwrap())
+                .map(|p| vectors::decode(&p).unwrap())
                 .collect();
             let mut sender = Channel::new(&keys);
             let wire: Vec<u8> = writes.iter().flat_map(|w| sender.encrypt(w)).collect();

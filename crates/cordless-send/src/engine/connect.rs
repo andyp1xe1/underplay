@@ -8,15 +8,16 @@ use tokio::time::{sleep, timeout};
 use super::control::{Approval, Control};
 use super::pairing;
 use super::setup::{Live, Offer, SetupError};
+use crate::airplay::discovery::Advertisement;
 use crate::airplay::features::Features;
-use crate::airplay::pairing::Peer;
+use crate::airplay::pairing::{Identity, Peer};
+use crate::airplay::pairings::{Pairing, Pairings};
 use crate::connect::Code;
 use crate::error::{Error, ErrorKind, Result};
 use crate::receiver::Target;
 use crate::session::VideoFormat;
 use crate::system::random::Random;
-use crate::tvpipe::airplay::credentials::{Query, Receiver, Store};
-use crate::tvpipe::storage::Storage;
+use crate::system::storage::Storage;
 
 // Receivers answer kTLVError_Backoff for 1 s after a failed pair-setup.
 const PAIRING_BACK_OFF: Duration = Duration::from_millis(1200);
@@ -89,7 +90,7 @@ pub(crate) struct Connector {
 
 impl Connector {
     pub(crate) async fn connect(&mut self, prompt: Option<&Prompt>) -> Result<Live> {
-        let mut store = Store::open(&self.storage)?;
+        let mut store = self.load()?;
         let mut ptp = true;
         let mut connection = self.authenticate(&mut store, prompt).await?;
         loop {
@@ -97,7 +98,7 @@ impl Connector {
                 name: &self.name,
                 sound: self.sound,
                 ptp,
-                ptp_failed: &|receiver| store.ptp_failed(receiver),
+                ptp_failed: &|receiver| store.lacks_ptp(receiver),
             };
             let Authenticated {
                 control,
@@ -114,8 +115,8 @@ impl Connector {
                 Err(SetupError::Ptp { receiver, name }) => {
                     info!("{name} does not support PTP, using NTP");
                     if let Some(receiver) = receiver {
-                        store.remember_ptp_failed(&receiver, &name);
-                        store.save()?;
+                        store.set_lacks_ptp(receiver);
+                        self.save(&store)?;
                     }
                     ptp = false;
                     connection = self.reconnect(&mut store, &name).await?;
@@ -124,7 +125,7 @@ impl Connector {
         }
     }
 
-    async fn reconnect(&mut self, store: &mut Store, name: &str) -> Result<Authenticated> {
+    async fn reconnect(&mut self, store: &mut Pairings, name: &str) -> Result<Authenticated> {
         for pause in self.retry.pauses {
             sleep(pause).await;
             match timeout(self.retry.timeout, self.authenticate(store, None)).await {
@@ -142,25 +143,33 @@ impl Connector {
         Control::open(self.target.addr, prompt.map(|p| p.approval.clone())).await
     }
 
-    fn stored(&self, store: &Store) -> Option<Receiver> {
-        let ip = self.target.addr.ip().to_string();
-        let by_address = Query {
-            addr: Some(&ip),
-            ..Query::default()
-        };
-        let found = store.find(&self.target.query());
-        found.or_else(|| store.find(&by_address)).cloned()
+    fn load(&mut self) -> Result<Pairings> {
+        let failed =
+            |e: &dyn std::fmt::Display| Error::protocol(format!("cannot read saved pairings: {e}"));
+        match self.storage.load().map_err(|e| failed(&e))? {
+            Some(file) => Pairings::from_bytes(&file).map_err(|e| failed(&e.0)),
+            None => {
+                let store = Pairings::new(Identity::new(&mut *self.random)?);
+                self.save(&store)?;
+                Ok(store)
+            }
+        }
+    }
+
+    fn save(&self, store: &Pairings) -> Result<()> {
+        let failed = |e| Error::protocol(format!("cannot save pairings: {e}"));
+        self.storage.save(&store.to_bytes()).map_err(failed)
     }
 
     async fn authenticate(
         &mut self,
-        store: &mut Store,
+        store: &mut Pairings,
         prompt: Option<&Prompt>,
     ) -> Result<Authenticated> {
-        let stored = self.stored(store);
-        if let Some(receiver) = stored.as_ref().filter(|r| r.raw) {
+        let stored = store.find(self.target.lookup()).cloned();
+        if let Some(receiver) = stored.as_ref().filter(|p| p.legacy) {
             let mut control = self.open(prompt).await?;
-            let key = &receiver.public_key;
+            let key = &receiver.peer.key;
             let random = &mut *self.random;
             let secret = pairing::verify_legacy(&mut control, &store.identity, key, random).await?;
             return Ok(Authenticated {
@@ -172,7 +181,12 @@ impl Connector {
         if stored.is_none() {
             self.target.check_access()?;
         }
-        let needs_code = stored.is_none() && self.target.requires_pin();
+        let needs_code = stored.is_none()
+            && self
+                .target
+                .advertised
+                .as_ref()
+                .is_some_and(Advertisement::requires_pin);
         let refused = if needs_code && prompt.is_some() {
             None
         } else {
@@ -198,8 +212,8 @@ impl Connector {
 
     async fn without_code(
         &mut self,
-        store: &mut Store,
-        stored: Option<&Receiver>,
+        store: &mut Pairings,
+        stored: Option<&Pairing>,
         prompt: Option<&Prompt>,
     ) -> Result<Authenticated> {
         let features = self.target.features();
@@ -218,13 +232,7 @@ impl Connector {
         let mut control = self.open(prompt).await?;
         let random = &mut *self.random;
         let secret = match stored {
-            Some(receiver) => {
-                let peer = Peer {
-                    id: receiver.id.clone(),
-                    key: receiver.public_key,
-                };
-                pairing::verify(&mut control, &store.identity, &peer, random).await?
-            }
+            Some(p) => pairing::verify(&mut control, &store.identity, &p.peer, random).await?,
             None => {
                 let normal = features.is_some_and(Features::maybe_legacy_pairing);
                 pairing::transient(&mut control, normal, random).await?
@@ -240,23 +248,17 @@ impl Connector {
 
     async fn pair_legacy(
         &mut self,
-        store: &mut Store,
+        store: &mut Pairings,
         prompt: Option<&Prompt>,
     ) -> Result<Authenticated> {
         let mut control = self.open(prompt).await?;
         let key = pairing::setup_legacy(&mut control, &store.identity).await?;
-        let device_id = self.target.device_id();
-        let id = device_id.clone();
-        let id = id.unwrap_or_else(|| self.target.addr.ip().to_string());
-        store.upsert(Receiver {
-            id: format!("raw:{id}").into_bytes(),
-            public_key: key,
-            name: self.target.label(),
-            device_id,
-            addr: Some(self.target.addr.to_string()),
-            raw: true,
-        });
-        store.save()?;
+        let peer = Peer {
+            id: format!("legacy:{}", self.target.label()).into_bytes(),
+            key,
+        };
+        store.insert(self.pairing(peer, None, true));
+        self.save(store)?;
         let random = &mut *self.random;
         let secret = pairing::verify_legacy(&mut control, &store.identity, &key, random).await?;
         Ok(Authenticated {
@@ -266,7 +268,7 @@ impl Connector {
         })
     }
 
-    async fn pair(&mut self, store: &mut Store, prompt: &Prompt) -> Result<Receiver> {
+    async fn pair(&mut self, store: &mut Pairings, prompt: &Prompt) -> Result<Pairing> {
         let mut control = self.open(Some(prompt)).await?;
         let info = match pairing::info(&mut control).await {
             Err(e) if e.kind() == ErrorKind::Unreachable => return Err(e),
@@ -275,7 +277,10 @@ impl Connector {
         let status = info.as_ref().and_then(|i| Some((i.features, i.status?)));
         let is_password = match status {
             Some((features, status)) => features.password_is_pin(status),
-            None => self.target.password_is_pin(),
+            None => {
+                let advertised = self.target.advertised.as_ref();
+                advertised.is_some_and(Advertisement::password_is_pin)
+            }
         };
         let code = if is_password {
             Code::Password
@@ -288,19 +293,20 @@ impl Connector {
         let identity = &store.identity;
         let peer =
             pairing::finish_with_code(&mut control, &challenge, &text, identity, random).await?;
-        let receiver = Receiver {
-            id: peer.id,
-            public_key: peer.key,
+        let pairing = self.pairing(peer, info.and_then(|i| i.device_id), false);
+        store.insert(pairing.clone());
+        self.save(store)?;
+        Ok(pairing)
+    }
+
+    fn pairing(&self, peer: Peer, device_id: Option<String>, legacy: bool) -> Pairing {
+        let advertised = self.target.advertised.as_ref();
+        Pairing {
+            peer,
             name: self.target.label(),
-            device_id: self
-                .target
-                .device_id()
-                .or_else(|| info.and_then(|i| i.device_id)),
-            addr: Some(self.target.addr.to_string()),
-            raw: false,
-        };
-        store.upsert(receiver.clone());
-        store.save()?;
-        Ok(receiver)
+            device_id: advertised.and_then(|a| a.device_id.clone()).or(device_id),
+            address: self.target.addr.ip(),
+            legacy,
+        }
     }
 }

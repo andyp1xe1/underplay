@@ -2,11 +2,13 @@
 // `airplay/timing.rs`, `airplay/mirror.rs`, `airplay/audio.rs`,
 // `airplay/events.rs`, `airplay/info.rs`, `airplay/legacy_pair.rs`,
 // `airplay/pairing.rs`, `airplay/policy.rs`, `airplay/setup.rs`,
-// `airplay/sink.rs`, `airplay/mdc.rs`, `media/abr.rs`.
+// `airplay/sink.rs`, `airplay/mdc.rs`, `media/abr.rs`,
+// `airplay/discovery.rs`, `airplay/credentials.rs`, `net/mdns.rs`.
 
 pub(crate) mod audio;
 pub(crate) mod bitrate;
 pub(crate) mod channel;
+pub(crate) mod discovery;
 pub(crate) mod events;
 pub(crate) mod features;
 #[cfg(test)]
@@ -15,6 +17,7 @@ pub(crate) mod info;
 pub(crate) mod keys;
 pub(crate) mod legacy;
 pub(crate) mod pairing;
+pub(crate) mod pairings;
 pub(crate) mod quirks;
 pub(crate) mod reports;
 pub(crate) mod setup;

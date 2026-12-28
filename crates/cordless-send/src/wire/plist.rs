@@ -137,7 +137,6 @@ impl Plist {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn as_data(&self) -> Option<&[u8]> {
         match self {
             Plist::Data(d) => Some(d),

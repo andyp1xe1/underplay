@@ -3,6 +3,7 @@
 
 pub(crate) mod connect;
 mod control;
+pub(crate) mod discovery;
 pub(crate) mod front;
 mod link;
 pub(crate) mod media;
@@ -11,10 +12,12 @@ pub(crate) mod setup;
 #[cfg(test)]
 mod tests;
 
+use std::future::Future;
 use std::sync::{mpsc, Arc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use tokio::runtime::Runtime;
 use tokio::task::LocalSet;
 use tokio::time::sleep;
 
@@ -56,6 +59,22 @@ fn now() -> Instant {
     tokio::time::Instant::now().into_std()
 }
 
+fn runtime() -> std::io::Result<Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+}
+
+pub(crate) fn block_on<F>(future: F) -> Result<F::Output>
+where
+    F: Future + Send,
+    F::Output: Send,
+{
+    let runtime = runtime()?;
+    let result = std::thread::scope(|s| s.spawn(|| runtime.block_on(future)).join());
+    result.map_err(|_| Error::protocol("network thread panicked"))
+}
+
 pub(crate) struct Engine {
     pub(crate) connector: Connector,
     pub(crate) sound: Option<SoundFormat>,
@@ -68,9 +87,7 @@ pub(crate) struct Engine {
 impl Engine {
     #[allow(clippy::disallowed_methods)]
     pub(crate) fn start(self, steps: mpsc::Sender<Step>) -> Result<JoinHandle<()>> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
+        let runtime = runtime()?;
         let thread = std::thread::Builder::new().name("cordless-send".into());
         Ok(thread.spawn(move || {
             LocalSet::new().block_on(&runtime, self.run(steps));

@@ -1,69 +1,51 @@
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
-use crate::airplay::features::{Feature, Features};
+use crate::airplay::discovery::Advertisement;
+use crate::airplay::features::Features;
+use crate::airplay::pairings::Lookup;
+use crate::engine;
 use crate::error::{Error, ErrorKind, Result};
-use crate::tvpipe::airplay::credentials::Query;
-use crate::tvpipe::airplay::discovery::AirPlayTxt;
-use crate::tvpipe::net::device::Device;
-use crate::tvpipe::net::discover;
 
 const DEFAULT_PORT: u16 = 7000;
 
 #[derive(Debug, Clone)]
 pub(crate) struct Target {
     pub(crate) addr: SocketAddr,
-    pub(crate) device: Option<Device>,
+    pub(crate) advertised: Option<Advertisement>,
 }
 
 impl Target {
     pub(crate) fn label(&self) -> String {
-        match &self.device {
-            Some(d) => d.name.clone(),
+        match &self.advertised {
+            Some(a) => a.name.clone(),
             None => self.addr.to_string(),
         }
     }
 
-    fn txt(&self) -> Option<&AirPlayTxt> {
-        let device = self.device.as_ref()?;
-        let service = device.airplay.as_ref().or(device.raop.as_ref())?;
-        Some(&service.txt)
-    }
-
-    pub(crate) fn query(&self) -> Query<'_> {
-        Query {
-            public_key: self.txt().and_then(|t| t.pk.as_deref()),
-            device_id: self.txt().and_then(|t| t.deviceid.as_deref()),
-            names: self.device.as_ref().map(Device::names).unwrap_or_default(),
-            addr: None,
+    pub(crate) fn lookup(&self) -> Lookup<'_> {
+        let a = self.advertised.as_ref();
+        Lookup {
+            public_key: a.and_then(|a| a.public_key.as_deref()),
+            device_id: a.and_then(|a| a.device_id.as_deref()),
+            name: a.map(|a| a.name.as_str()),
+            address: self.addr.ip(),
         }
     }
 
-    pub(crate) fn device_id(&self) -> Option<String> {
-        self.txt()?.deviceid.clone()
-    }
-
     pub(crate) fn features(&self) -> Option<Features> {
-        self.txt()?.features.map(Features)
-    }
-
-    pub(crate) fn requires_pin(&self) -> bool {
-        self.txt().is_some_and(AirPlayTxt::pin_required)
-    }
-
-    pub(crate) fn password_is_pin(&self) -> bool {
-        self.txt().is_some_and(AirPlayTxt::password_is_pin)
+        self.advertised.as_ref()?.features
     }
 
     pub(crate) fn check_access(&self) -> Result<()> {
         let label = self.label();
-        let message = match self.txt() {
-            Some(t) if t.home_only() => format!(
+        let message = match &self.advertised {
+            Some(a) if a.home_only => format!(
                 "{label} accepts only members of its Apple Home; in the Home app, under Home \
                  Settings > Speakers & TV, set Allow Speaker & TV Access to \"Anyone On the \
                  Same Network\""
             ),
-            Some(t) if t.owner_only() => format!(
+            Some(a) if a.owner_only => format!(
                 "{label} accepts only its own user; on that Mac, under System Settings > \
                  General > AirDrop & Handoff, set Allow AirPlay for to \"Anyone on the same \
                  network\""
@@ -94,7 +76,10 @@ impl Receiver {
                 )
             })?;
         Ok(Receiver {
-            target: Target { addr, device: None },
+            target: Target {
+                addr,
+                advertised: None,
+            },
         })
     }
 
@@ -105,7 +90,7 @@ impl Receiver {
 
     /// Model identifier, e.g. `AppleTV11,1`.
     pub fn model(&self) -> Option<&str> {
-        self.target.txt()?.model.as_deref()
+        self.target.advertised.as_ref()?.model.as_deref()
     }
 
     /// Control connection address.
@@ -114,43 +99,32 @@ impl Receiver {
     }
 }
 
+impl From<Advertisement> for Receiver {
+    fn from(advertised: Advertisement) -> Receiver {
+        Receiver {
+            target: Target {
+                addr: advertised.addr,
+                advertised: Some(advertised),
+            },
+        }
+    }
+}
+
 /// Searches for a receiver by name, case-insensitively, for up to `time`.
 ///
 /// Returns on the first match. Allow about 10 s: sleeping devices answer late.
 pub fn find(name: &str, time: Duration) -> Result<Receiver> {
+    let found = engine::block_on(engine::discovery::find(name, time))??;
     let missing = || Error::new(ErrorKind::NotFound, format!("no receiver named {name:?}"));
-    let device = discover::resolve(name, time, &[])?.ok_or_else(missing)?;
-    let service = device.airplay.as_ref().ok_or_else(missing)?;
-    Ok(Receiver {
-        target: Target {
-            addr: SocketAddr::new(service.endpoint.addr(), service.endpoint.port),
-            device: Some(device),
-        },
-    })
+    found.map(Receiver::from).ok_or_else(missing)
 }
 
 /// Lists the receivers that answer within `time`, sorted by name.
 ///
-/// Uses mDNS on every default-route interface, from an ephemeral port and from
+/// Uses mDNS on the interface of the default route, from an ephemeral port and from
 /// port 5353.
 pub fn discover(time: Duration) -> Result<Vec<Receiver>> {
-    let mut found: Vec<Receiver> = discover::discover(time, &[])?
-        .into_iter()
-        .filter_map(|device| {
-            let service = device.airplay.as_ref()?;
-            let shows_video = service
-                .txt
-                .features
-                .is_none_or(|f| Features(f).has(Feature::ScreenMirroring));
-            let addr = SocketAddr::new(service.endpoint.addr(), service.endpoint.port);
-            shows_video.then_some(Receiver {
-                target: Target {
-                    addr,
-                    device: Some(device),
-                },
-            })
-        })
-        .collect();
-    found.sort_by_key(|r| r.name().to_lowercase());
-    Ok(found)
+    let found = engine::block_on(engine::discovery::discover(time))??;
+    let shown = found.into_iter().filter(Advertisement::shows_video);
+    Ok(shown.map(Receiver::from).collect())
 }

@@ -18,7 +18,7 @@ impl Block {
             .unwrap_or_else(|| panic!("vector block at line {}: missing key {key:?}", self.line))
     }
     pub(crate) fn hex(&self, key: &str) -> Vec<u8> {
-        crate::tvpipe::util::hex::decode(self.str(key))
+        decode(self.str(key))
             .unwrap_or_else(|e| panic!("vector block at line {}: key {key:?}: {e}", self.line))
     }
     pub(crate) fn parse<T: std::str::FromStr>(&self, key: &str) -> T {
@@ -80,6 +80,21 @@ pub(crate) fn load(rel: &str) -> Vec<Block> {
 pub(crate) fn fixture(rel: &str) -> Vec<u8> {
     let p = path("tests/fixtures").join(rel);
     std::fs::read(&p).unwrap_or_else(|e| panic!("cannot read fixture {}: {e}", p.display()))
+}
+
+pub(crate) fn decode(text: &str) -> Result<Vec<u8>, std::num::ParseIntError> {
+    let digits: Vec<char> = text.chars().filter(|c| !c.is_whitespace()).collect();
+    let byte = |pair: &[char]| u8::from_str_radix(&pair.iter().collect::<String>(), 16);
+    digits.chunks(2).map(byte).collect()
+}
+
+pub(crate) fn captured_packets() -> Vec<(std::net::IpAddr, Vec<u8>)> {
+    let text = String::from_utf8(fixture("net/lan-airplay.txt")).unwrap();
+    let blocks = parse(&text);
+    blocks
+        .iter()
+        .map(|b| (b.parse("from"), b.hex("msg")))
+        .collect()
 }
 
 #[cfg(test)]

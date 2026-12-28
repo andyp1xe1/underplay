@@ -18,6 +18,7 @@ use crate::airplay::features::Feature;
 use crate::airplay::info::{Info, Version};
 use crate::airplay::keys::{self, AesKey, ChannelKeys};
 use crate::airplay::pairing::uuid;
+use crate::airplay::pairings::ReceiverVersion;
 use crate::airplay::quirks::{self, Latency};
 use crate::airplay::reports::Report;
 use crate::airplay::setup::{
@@ -61,16 +62,10 @@ const TIMING_REQUEST_GAP: Duration = Duration::from_millis(100);
 const HOME_ACCESS: &str = "in the Home app, under Home Settings > Speakers & TV, set Allow \
     Speaker & TV Access to \"Anyone On the Same Network\"";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ReceiverKey {
-    pub(crate) device_id: String,
-    pub(crate) source_version: String,
-}
-
 #[derive(Debug)]
 pub(crate) enum SetupError {
     Ptp {
-        receiver: Option<ReceiverKey>,
+        receiver: Option<ReceiverVersion>,
         name: String,
     },
     Other(Error),
@@ -140,7 +135,7 @@ pub(crate) struct Offer<'a> {
     pub(crate) name: &'a str,
     pub(crate) sound: bool,
     pub(crate) ptp: bool,
-    pub(crate) ptp_failed: &'a dyn Fn(&ReceiverKey) -> bool,
+    pub(crate) ptp_failed: &'a dyn Fn(&ReceiverVersion) -> bool,
 }
 
 pub(crate) struct Live {
@@ -212,7 +207,7 @@ impl Live {
         } else {
             None
         };
-        let receiver = info.device_id.clone().map(|device_id| ReceiverKey {
+        let receiver = info.device_id.clone().map(|device_id| ReceiverVersion {
             device_id,
             source_version: source_version.unwrap_or_default(),
         });

@@ -1,7 +1,7 @@
 use super::keys::AesKey;
 use super::time::Timestamp;
 use crate::system::crypto::{AesCtr, ChaCha20Poly1305, Key, Nonce};
-use crate::wire::h264::{nal_units, picture_size, with_lengths, NalType};
+use crate::wire::h264::{nal_units, picture_size, NalType};
 use crate::wire::{Malformed, Result};
 
 // 0..4    payload length, little-endian
@@ -100,25 +100,38 @@ impl AccessUnit {
         if !(annex_b.starts_with(&[0, 0, 1]) || annex_b.starts_with(&[0, 0, 0, 1])) {
             return Err(Malformed("H.264 data is not in Annex B format"));
         }
-        let has = |kind| nal_units(annex_b).any(|u| NalType::of(u) == kind);
-        let first = |kind| nal_units(annex_b).find(|u| NalType::of(u) == kind);
-        let keyframe = has(NalType::Keyframe);
-        if !keyframe && !has(NalType::Slice) {
+        let (mut sps, mut pps) = (None, None);
+        let (mut keyframe, mut has_slice) = (false, false);
+        let mut payload = Vec::with_capacity(annex_b.len() + 8);
+        for unit in nal_units(annex_b) {
+            match NalType::of(unit) {
+                NalType::Sps => {
+                    sps.get_or_insert(unit);
+                    continue;
+                }
+                NalType::Pps => {
+                    pps.get_or_insert(unit);
+                    continue;
+                }
+                NalType::Delimiter => continue,
+                NalType::Keyframe => (keyframe, has_slice) = (true, true),
+                NalType::Slice => has_slice = true,
+                NalType::Other => {}
+            }
+            payload.extend((unit.len() as u32).to_be_bytes());
+            payload.extend(unit);
+        }
+        if !has_slice {
             return Err(Malformed("H.264 data contains no slice"));
         }
-        let sent = nal_units(annex_b).filter(|u| {
-            !matches!(
-                NalType::of(u),
-                NalType::Sps | NalType::Pps | NalType::Delimiter
-            )
-        });
+        let parameters = match (sps, pps) {
+            (Some(sps), Some(pps)) => Some(Parameters::new(sps, pps)?),
+            _ => None,
+        };
         Ok(AccessUnit {
-            payload: with_lengths(sent),
+            payload,
             keyframe,
-            parameters: match (first(NalType::Sps), first(NalType::Pps)) {
-                (Some(sps), Some(pps)) => Some(Parameters::new(sps, pps)?),
-                _ => None,
-            },
+            parameters,
         })
     }
 }
@@ -170,7 +183,7 @@ impl Cipher {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::h264::{frame, keyframe};
+    use crate::testing::h264::{frame, keyframe, with_lengths};
     use crate::testing::vectors::{self, Block};
 
     fn block(file: &str, name: &str) -> Block {

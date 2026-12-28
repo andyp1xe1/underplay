@@ -1,6 +1,5 @@
 use crate::airplay::pairing;
 use crate::system::crypto;
-use crate::tvpipe::error as inner;
 use crate::wire::Malformed;
 
 /// Error category.
@@ -88,19 +87,6 @@ impl From<pairing::Error> for Error {
         let kind = match e {
             pairing::Error::Invalid(_) => ErrorKind::Other,
             _ => ErrorKind::WrongCode,
-        };
-        Error::new(kind, e.to_string())
-    }
-}
-
-impl From<inner::Error> for Error {
-    fn from(e: inner::Error) -> Error {
-        use inner::ErrorKind as K;
-        let kind = match e.kind() {
-            K::NotFound => ErrorKind::NotFound,
-            K::Io => ErrorKind::Unreachable,
-            K::Usage => ErrorKind::InvalidInput,
-            _ => ErrorKind::Other,
         };
         Error::new(kind, e.to_string())
     }

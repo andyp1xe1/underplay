@@ -34,7 +34,7 @@ const THIRD_PARTY: [Feature; 2] = [Feature::MfiAuthentication, Feature::MfiPairi
 
 // Bits of `flags` and `statusFlags`.
 const PIN_REQUIRED: u32 = 0x8;
-const PASSWORD_REQUIRED: u32 = 0x80;
+pub(crate) const PASSWORD_REQUIRED: u32 = 0x80;
 
 impl Features {
     pub(crate) fn has(self, feature: Feature) -> bool {

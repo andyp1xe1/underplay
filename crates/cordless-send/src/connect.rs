@@ -9,7 +9,7 @@ use crate::session::Session;
 use crate::sound::SoundFormat;
 use crate::system::config_dir;
 use crate::system::random::SystemRandom;
-use crate::tvpipe::storage::Storage;
+use crate::system::storage::Storage;
 
 const QUEUE: usize = 64;
 
@@ -81,7 +81,10 @@ pub fn connect(
         target: receiver.target.clone(),
         name: options.name,
         sound: options.sound.is_some(),
-        storage: options.pairings.map_or_else(Storage::memory, Storage::dir),
+        storage: match options.pairings {
+            Some(directory) => Storage::Directory(directory),
+            None => Storage::Memory(Arc::default()),
+        },
         random: Box::new(SystemRandom),
         retry: RETRY,
     };

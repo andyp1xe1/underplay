@@ -30,7 +30,7 @@ pub(crate) fn nal_units(stream: &[u8]) -> impl Iterator<Item = &[u8]> {
     let mut rest = after_start_code(stream);
     std::iter::from_fn(move || {
         let unit = rest?;
-        let next = unit.windows(3).position(|w| w == [0, 0, 1]);
+        let next = find_start_code(unit);
         rest = next.map(|n| &unit[n + 3..]);
         let unit = &unit[..next.unwrap_or(unit.len())];
         let zeros = unit.iter().rev().take_while(|&&b| b == 0).count();
@@ -39,18 +39,21 @@ pub(crate) fn nal_units(stream: &[u8]) -> impl Iterator<Item = &[u8]> {
     .filter(|u| !u.is_empty())
 }
 
-fn after_start_code(stream: &[u8]) -> Option<&[u8]> {
-    let at = stream.windows(3).position(|w| w == [0, 0, 1])?;
-    Some(&stream[at + 3..])
+fn find_start_code(data: &[u8]) -> Option<usize> {
+    let mut end = 2;
+    while let Some(&byte) = data.get(end) {
+        match byte {
+            0 => end += 1,
+            1 if data[end - 2..end] == [0, 0] => return Some(end - 2),
+            _ => end += 3,
+        }
+    }
+    None
 }
 
-pub(crate) fn with_lengths<'a>(units: impl IntoIterator<Item = &'a [u8]>) -> Vec<u8> {
-    let mut out = Vec::new();
-    for u in units {
-        out.extend((u.len() as u32).to_be_bytes());
-        out.extend(u);
-    }
-    out
+fn after_start_code(stream: &[u8]) -> Option<&[u8]> {
+    let at = find_start_code(stream)?;
+    Some(&stream[at + 3..])
 }
 
 pub(crate) fn picture_size(sps: &[u8]) -> Result<(u32, u32)> {
@@ -216,12 +219,17 @@ mod tests {
                 NalType::Slice
             ]
         );
-        assert_eq!(
-            with_lengths([&[1, 2][..], &[3]]),
-            [0, 0, 0, 2, 1, 2, 0, 0, 0, 1, 3]
-        );
         for none in [&[][..], &[1, 2, 3], &[0, 0, 1], &[0, 0, 0, 1, 0, 0]] {
             assert_eq!(nal_units(none).count(), 0);
+        }
+    }
+
+    #[test]
+    fn start_code_search_matches_a_simple_one() {
+        for n in 0..4u32.pow(8) {
+            let data: Vec<u8> = (0..8).map(|i| (n >> (2 * i) & 3) as u8).collect();
+            let simple = data.windows(3).position(|w| w == [0, 0, 1]);
+            assert_eq!(find_start_code(&data), simple, "{data:?}");
         }
     }
 
