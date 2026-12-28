@@ -1,4 +1,5 @@
 use std::sync::mpsc::{self, Receiver as Queue, Sender};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use cordless_encode::{start, Encoded, Encoder};
@@ -40,6 +41,7 @@ pub struct Problem(pub String);
 pub struct Show {
     cancel: CancellationToken,
     codes: Option<Sender<String>>,
+    thread: Option<JoinHandle<()>>,
 }
 
 impl Show {
@@ -48,7 +50,7 @@ impl Show {
         let cancel = CancellationToken::new();
         let (codes, entered) = mpsc::channel();
         let cancelled = cancel.clone();
-        std::thread::spawn(move || {
+        let thread = std::thread::spawn(move || {
             let result = run(&receiver, what, &cancelled, entered, &step);
             let is_cancelled = cancelled.is_cancelled();
             step(Step::Ended(result.err().filter(|_| !is_cancelled)));
@@ -56,6 +58,7 @@ impl Show {
         Show {
             cancel,
             codes: Some(codes),
+            thread: Some(thread),
         }
     }
 
@@ -74,6 +77,9 @@ impl Show {
 impl Drop for Show {
     fn drop(&mut self) {
         self.stop();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 
@@ -271,5 +277,14 @@ mod tests {
         show.stop();
         let ended = std::iter::from_fn(|| steps.recv_timeout(LIMIT).ok());
         assert_eq!(ended.last(), Some(Step::Ended(None)));
+    }
+
+    #[test]
+    fn dropping_a_show_waits_for_its_end() {
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+        let address = silent.local_addr().expect("an address").to_string();
+        let (show, steps) = steps(&address);
+        drop(show);
+        assert_eq!(steps.try_iter().last(), Some(Step::Ended(None)));
     }
 }
