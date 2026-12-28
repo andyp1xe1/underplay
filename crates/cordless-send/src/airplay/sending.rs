@@ -118,7 +118,7 @@ impl<'a> Sending<'a> {
         timeline: &Timeline,
         now: Instant,
     ) {
-        let captured = self.schedule.captured(time, now);
+        let captured = self.schedule.video(time, now);
         let bytes = self.packet_bytes + unit.payload.len();
         if self.packets.len() >= MAX_QUEUED || bytes > MAX_QUEUED_BYTES {
             self.dropped += 1;
@@ -142,7 +142,7 @@ impl<'a> Sending<'a> {
             return;
         };
         for (pts, block) in self.blocks.push(pcm, time) {
-            let captured = self.schedule.captured(samples_to_duration(pts), now);
+            let captured = self.schedule.sound(samples_to_duration(pts), now);
             if let Some(packets) = audio.packets(pts, &block, captured, now, timeline) {
                 self.datagrams.extend(packets.sync.map(Datagram::Sync));
                 self.datagrams
