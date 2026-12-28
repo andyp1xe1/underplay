@@ -92,7 +92,7 @@ fn run(
         "device.icon-name" => "video-display",
         "priority.session" => "0",
     };
-    let stream = StreamBox::new(&core, "cordless", properties)?;
+    let stream = StreamBox::new(&core, name, properties)?;
     let on_removal = quit(&main);
     let _stream = stream
         .add_local_listener_with_user_data((ready, output))

@@ -17,7 +17,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let name = args.next().ok_or("give the speaker a name")?;
     let mut recording = args.next().map(File::create).transpose()?;
     let (speaker, sound) = cordless_source::create::speaker(&name)?;
-    println!("Select {name:?} in the sound settings. Ctrl-C ends.");
+    println!("Select {name:?} in the sound settings and turn it up. Ctrl-C ends.");
     let (quit, quitted) = mpsc::channel();
     ctrlc::set_handler(move || {
         let _ = quit.send(());

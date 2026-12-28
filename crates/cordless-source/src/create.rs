@@ -26,6 +26,8 @@ impl Iterator for Sound {
 
 /// Adds a speaker to the system. `name` is shown to the user.
 ///
+/// The system applies the volume of the speaker to the sound, and remembers it by `name`.
+///
 /// Windows selects the new speaker by itself. On Linux, the user or the application selects it.
 ///
 /// # Errors
