@@ -9,6 +9,12 @@ const SERVICE: [&str; 3] = ["_airplay", "_tcp", "local"];
 
 const ASK_AGAIN: Duration = Duration::from_secs(1);
 
+const MAX_PAUSE: Duration = Duration::from_secs(30);
+// The validity in the records is not used: it is 10 s in replies to an ephemeral port and up to 75
+// minutes in others. A receiver is removed after three queries without an answer.
+const MAX_AGE: Duration = Duration::from_secs(100);
+const REFRESH_AFTER: Duration = Duration::from_secs(60);
+
 // Status bits that mean the receiver only accepts PIN pairing.
 const PIN_PAIRING: u32 = 0x208;
 
@@ -88,9 +94,20 @@ fn parse_key(text: &str) -> Option<Vec<u8>> {
     digits.chunks_exact(2).map(byte).collect()
 }
 
+struct Known {
+    record: Record,
+    since: Instant,
+}
+
+impl Known {
+    fn expires(&self) -> Instant {
+        self.since + MAX_AGE
+    }
+}
+
 pub(crate) struct Browser {
     service: Name,
-    records: Vec<Record>,
+    records: Vec<Known>,
     asked: Vec<(Name, u16, Instant)>,
     next_query: Instant,
     pause: Duration,
@@ -110,10 +127,11 @@ impl Browser {
     }
 
     pub(crate) fn next_query(&self) -> Instant {
-        self.next_query
+        let expiry = self.records.iter().map(Known::expires);
+        expiry.fold(self.next_query, Instant::min)
     }
 
-    pub(crate) fn receive(&mut self, packet: &[u8]) -> Result<()> {
+    pub(crate) fn receive(&mut self, packet: &[u8], now: Instant) -> Result<()> {
         for new in dns::parse_response(packet)? {
             let replaces = |old: &Record| {
                 let same_kind =
@@ -121,23 +139,27 @@ impl Browser {
                 let single = matches!(new.data, Data::Srv { .. } | Data::Txt(_));
                 old.name == new.name && same_kind && (single || old.data == new.data)
             };
-            self.records.retain(|old| !replaces(old));
+            self.records.retain(|old| !replaces(&old.record));
             if new.ttl > 0 {
-                self.records.push(new);
+                self.records.push(Known {
+                    record: new,
+                    since: now,
+                });
             }
         }
         Ok(())
     }
 
     pub(crate) fn queries(&mut self, now: Instant) -> Vec<Vec<u8>> {
+        self.records.retain(|known| now < known.expires());
         let mut due = Vec::new();
         if now >= self.next_query {
             due.push((self.service.clone(), dns::PTR));
             self.next_query = now + self.pause;
-            self.pause *= 2;
+            self.pause = MAX_PAUSE.min(self.pause * 2);
         }
         self.asked.retain(|(_, _, at)| now - *at < ASK_AGAIN);
-        for (name, kind) in self.missing() {
+        for (name, kind) in self.missing(now) {
             if !self.asked.iter().any(|(n, k, _)| *n == name && *k == kind) {
                 self.asked.push((name.clone(), kind, now));
                 due.push((name, kind));
@@ -151,26 +173,32 @@ impl Browser {
             .collect()
     }
 
-    fn missing(&self) -> Vec<(Name, u16)> {
+    fn missing(&self, now: Instant) -> Vec<(Name, u16)> {
+        let is_fresh = |known: &Known| now < known.since + REFRESH_AFTER;
+        let has = |name: &Name, kind: fn(&Data) -> bool| {
+            let mut fresh = self.records.iter().filter(|known| is_fresh(known));
+            fresh.any(|known| known.record.name == *name && kind(&known.record.data))
+        };
         let mut out = Vec::new();
         for instance in self.instances() {
-            if self.text(instance).is_none() {
+            if !has(instance, |data| matches!(data, Data::Txt(_))) {
                 out.push((instance.clone(), dns::TXT));
             }
-            match self.location(instance) {
-                None => out.push((instance.clone(), dns::SRV)),
-                Some((_, host)) if self.address(host).is_none() => {
-                    out.push((host.clone(), dns::A));
-                }
-                Some(_) => {}
+            if !has(instance, |data| matches!(data, Data::Srv { .. })) {
+                out.push((instance.clone(), dns::SRV));
+            }
+            let host = self.location(instance).map(|(_, host)| host);
+            let is_address = |data: &Data| matches!(data, Data::A(_) | Data::Aaaa(_));
+            if let Some(host) = host.filter(|host| !has(host, is_address)) {
+                out.push((host.clone(), dns::A));
             }
         }
         out
     }
 
     fn named<'a>(&'a self, name: &'a Name) -> impl Iterator<Item = &'a Data> {
-        let records = self.records.iter().filter(move |r| r.name == *name);
-        records.map(|r| &r.data)
+        let records = self.records.iter().map(|known| &known.record);
+        records.filter(move |r| r.name == *name).map(|r| &r.data)
     }
 
     fn instances(&self) -> impl Iterator<Item = &Name> {
@@ -180,16 +208,16 @@ impl Browser {
         })
     }
 
-    fn location(&self, instance: &Name) -> Option<(u16, &Name)> {
-        self.records.iter().find_map(|r| match &r.data {
-            Data::Srv { port, target } if r.name == *instance => Some((*port, target)),
+    fn location<'a>(&'a self, instance: &'a Name) -> Option<(u16, &'a Name)> {
+        self.named(instance).find_map(|data| match data {
+            Data::Srv { port, target } => Some((*port, target)),
             _ => None,
         })
     }
 
-    fn text(&self, instance: &Name) -> Option<&[(String, String)]> {
-        self.records.iter().find_map(|r| match &r.data {
-            Data::Txt(pairs) if r.name == *instance => Some(&pairs[..]),
+    fn text<'a>(&'a self, instance: &'a Name) -> Option<&'a [(String, String)]> {
+        self.named(instance).find_map(|data| match data {
+            Data::Txt(pairs) => Some(&pairs[..]),
             _ => None,
         })
     }
@@ -237,7 +265,7 @@ mod tests {
     fn browsed(start: Instant) -> Browser {
         let mut browser = Browser::new(start);
         for (_, packet) in vectors::captured_packets() {
-            browser.receive(&packet).unwrap();
+            browser.receive(&packet, start).unwrap();
         }
         browser
     }
@@ -290,10 +318,11 @@ mod tests {
             .filter_map(|i| Some(browser.location(i)?.1.clone()))
             .collect();
         let tv = browser.find("Livingroom (2)").unwrap();
-        let without_address = |r: &Record| !matches!(r.data, Data::A(_) | Data::Aaaa(_));
+        let without_address =
+            |known: &Known| !matches!(known.record.data, Data::A(_) | Data::Aaaa(_));
         browser.records.retain(without_address);
         assert!(browser.receivers().is_empty());
-        let missing = browser.missing();
+        let missing = browser.missing(start);
         assert_eq!(missing.len(), hosts.len());
         assert!(missing
             .iter()
@@ -303,20 +332,52 @@ mod tests {
         assert_eq!(browser.queries(later(500)).len(), 0);
         assert!(browser.queries(later(1010)).len() >= hosts.len());
         for (_, packet) in vectors::captured_packets() {
-            browser.receive(&packet).unwrap();
+            browser.receive(&packet, later(1010)).unwrap();
         }
         assert_eq!(browser.find("Livingroom (2)"), Some(tv));
     }
 
     #[test]
+    fn forgets_receivers_that_stop_answering() {
+        let start = Instant::now();
+        let mut browser = browsed(start);
+        let mut asked_again = 0;
+        for second in 0..200 {
+            let now = start + Duration::from_secs(second);
+            asked_again += usize::from(!browser.queries(now).is_empty() && second > 60);
+            let expected = if second < MAX_AGE.as_secs() { 13 } else { 0 };
+            assert!(browser.receivers().len() <= expected, "{second}");
+        }
+        assert!(asked_again >= 3);
+        assert!(browser.records.is_empty());
+    }
+
+    #[test]
+    fn keeps_receivers_that_answer() {
+        let start = Instant::now();
+        let mut browser = browsed(start);
+        let known = browser.receivers();
+        for second in 0..600 {
+            let now = start + Duration::from_secs(second);
+            if !browser.queries(now).is_empty() {
+                for (_, packet) in vectors::captured_packets() {
+                    browser.receive(&packet, now).unwrap();
+                }
+            }
+            assert_eq!(browser.receivers(), known, "{second}");
+        }
+    }
+
+    #[test]
     fn forgets_records_with_a_ttl_of_zero() {
-        let mut browser = Browser::new(Instant::now());
+        let now = Instant::now();
+        let mut browser = Browser::new(now);
         let ptr = b"\0\0\x84\0\0\0\0\x01\0\0\0\0\x08_airplay\x04_tcp\x05local\0\0\x0c\0\x01";
         let packet = |ttl: u8| [&ptr[..], &[0, 0, 0, ttl, 0, 5, 2, b'T', b'V', 0xc0, 12]].concat();
-        browser.receive(&packet(10)).unwrap();
-        browser.receive(&packet(10)).unwrap();
+        browser.receive(&packet(10), now).unwrap();
+        browser.receive(&packet(10), now).unwrap();
         assert_eq!(browser.instances().count(), 1);
-        browser.receive(&packet(0)).unwrap();
+        browser.receive(&packet(0), now).unwrap();
         assert_eq!(browser.instances().count(), 0);
     }
 

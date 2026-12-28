@@ -33,7 +33,7 @@ The API is unstable.
 
 ```sh
 # List receivers
-cargo run --release -p cordless-send --example cast
+cargo run --release -p cordless-send --example list
 
 # Encode and send a test pattern
 cargo run --release -p cordless-encode --example slides -- "Living Room"

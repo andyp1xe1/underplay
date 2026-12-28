@@ -1,4 +1,6 @@
 use std::net::{IpAddr, SocketAddr};
+use std::sync::mpsc;
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
@@ -11,7 +13,7 @@ use crate::error::{Error, ErrorKind, Result};
 const DEFAULT_PORT: u16 = 7000;
 
 /// An AirPlay receiver that supports screen mirroring.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Receiver {
     pub(crate) target: Target,
 }
@@ -81,4 +83,49 @@ pub fn discover(time: Duration, cancel: &CancellationToken) -> Result<Vec<Receiv
     let found = engine::block_on(|| cancellable(cancel, engine::discovery::discover(time)))??;
     let shown = found.into_iter().filter(Advertisement::shows_video);
     Ok(shown.map(Receiver::from).collect())
+}
+
+/// Lists the receivers now and each time one appears, changes or disappears. See [`watch`].
+///
+/// Ends when it is dropped or cancelled.
+pub struct Receivers {
+    lists: mpsc::Receiver<Vec<Receiver>>,
+    cancel: CancellationToken,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Iterator for Receivers {
+    type Item = Vec<Receiver>;
+
+    fn next(&mut self) -> Option<Vec<Receiver>> {
+        self.lists.recv().ok()
+    }
+}
+
+impl Drop for Receivers {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Listens for receivers until the result is dropped or `cancel` is used.
+///
+/// Each list is complete and sorted by name. The first one is empty. Receivers that are switched off
+/// disappear at once if they say so, otherwise after about 100 s. Without a network, the list is
+/// empty until there is one.
+pub fn watch(cancel: &CancellationToken) -> Result<Receivers> {
+    let cancel = cancel.child_token();
+    let (output, lists) = mpsc::channel();
+    let thread = engine::watch(cancel.clone(), move |found| {
+        let shown = found.into_iter().filter(Advertisement::shows_video);
+        let _ = output.send(shown.map(Receiver::from).collect());
+    })?;
+    Ok(Receivers {
+        lists,
+        cancel,
+        thread: Some(thread),
+    })
 }

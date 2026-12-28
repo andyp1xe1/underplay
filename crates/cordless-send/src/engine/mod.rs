@@ -32,6 +32,7 @@ use network::{Network, SystemNetwork};
 use setup::Live;
 
 use crate::airplay::bitrate::Bitrate;
+use crate::airplay::discovery::Advertisement;
 use crate::error::{Error, ErrorKind, Result};
 use crate::types::{Event, StopReason, VideoFormat};
 
@@ -69,6 +70,18 @@ pub(crate) fn block_on<T: Send, F: Future<Output = T>>(
     let runtime = runtime()?;
     let result = std::thread::scope(|s| s.spawn(|| runtime.block_on(start())).join());
     result.map_err(|_| Error::protocol("network thread panicked"))
+}
+
+#[allow(clippy::disallowed_methods)]
+pub(crate) fn watch(
+    cancel: CancellationToken,
+    changed: impl FnMut(Vec<Advertisement>) + Send + 'static,
+) -> Result<JoinHandle<()>> {
+    let runtime = runtime()?;
+    let thread = std::thread::Builder::new().name("cordless-watch".into());
+    Ok(thread.spawn(move || {
+        runtime.block_on(cancel.run_until_cancelled(discovery::watch(changed)));
+    })?)
 }
 
 pub(crate) struct Engine {

@@ -17,6 +17,9 @@ const PORT: u16 = 5353;
 const TTL: u32 = 255;
 const MAX_PACKET: usize = 9000;
 
+const CHECK_NETWORK_EVERY: Duration = Duration::from_secs(3);
+const FOREVER: Duration = Duration::from_secs(1 << 30);
+
 // Any address outside the local network. Nothing is sent to it.
 const REMOTE: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
 
@@ -27,8 +30,7 @@ pub(crate) struct Sockets {
 }
 
 impl Sockets {
-    async fn open() -> Result<Sockets> {
-        let local = local_address().await?;
+    async fn open(local: Ipv4Addr) -> Result<Sockets> {
         let own = UdpSocket::bind((local, 0)).await?;
         own.set_multicast_ttl_v4(TTL)?;
         let shared = match shared_socket(local) {
@@ -108,10 +110,14 @@ async fn browse(
     mut found: impl FnMut(&Browser) -> bool,
 ) -> Browser {
     let mut browser = Browser::new(now());
-    let end = now() + limit;
+    let end = now() + limit.min(FOREVER);
     let (mut a, mut b) = (vec![0; MAX_PACKET], vec![0; MAX_PACKET]);
     loop {
-        for query in browser.queries(now()) {
+        let queries = browser.queries(now());
+        if found(&browser) {
+            return browser;
+        }
+        for query in queries {
             sockets.send(&query).await;
         }
         let wake = browser.next_query().min(end);
@@ -126,24 +132,59 @@ async fn browse(
                 continue;
             }
         };
-        if let Err(e) = browser.receive(packet) {
+        if let Err(e) = browser.receive(packet, now()) {
             trace!("{}", e.0);
-        }
-        if found(&browser) {
-            return browser;
         }
     }
 }
 
 pub(crate) async fn discover(limit: Duration) -> Result<Vec<Advertisement>> {
-    let sockets = Sockets::open().await?;
+    let sockets = Sockets::open(local_address().await?).await?;
     Ok(browse(&sockets, limit, |_| false).await.receivers())
 }
 
 pub(crate) async fn find(name: &str, limit: Duration) -> Result<Option<Advertisement>> {
-    let sockets = Sockets::open().await?;
+    let sockets = Sockets::open(local_address().await?).await?;
     let browser = browse(&sockets, limit, |b| b.find(name).is_some()).await;
     Ok(browser.find(name))
+}
+
+pub(crate) async fn watch(mut changed: impl FnMut(Vec<Advertisement>)) {
+    let mut last = None;
+    let mut report = |receivers: Vec<Advertisement>| {
+        if last.as_ref() != Some(&receivers) {
+            last = Some(receivers.clone());
+            changed(receivers);
+        }
+    };
+    loop {
+        let local = local_address().await.ok();
+        let sockets = match local {
+            Some(local) => Sockets::open(local).await.ok(),
+            None => None,
+        };
+        let moved = async {
+            loop {
+                sleep_until((now() + CHECK_NETWORK_EVERY).into()).await;
+                if sockets.is_none() || local_address().await.ok() != local {
+                    return;
+                }
+            }
+        };
+        let Some(sockets) = &sockets else {
+            report(Vec::new());
+            moved.await;
+            continue;
+        };
+        let watched = browse(sockets, FOREVER, |browser| {
+            report(browser.receivers());
+            false
+        });
+        tokio::select! {
+            _ = watched => {}
+            () = moved => {}
+        }
+    }
 }
 
 #[cfg(test)]

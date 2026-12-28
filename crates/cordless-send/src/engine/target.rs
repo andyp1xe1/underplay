@@ -5,7 +5,7 @@ use crate::airplay::features::Features;
 use crate::airplay::pairings::Lookup;
 use crate::error::{Error, ErrorKind, Result};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Target {
     pub(crate) addr: SocketAddr,
     pub(crate) advertised: Option<Advertisement>,

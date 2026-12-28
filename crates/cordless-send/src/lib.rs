@@ -59,7 +59,7 @@ mod wire;
 
 pub use connect::{connect, Options, Prompts};
 pub use error::{Error, ErrorKind, Result};
-pub use receiver::{discover, find, Receiver};
+pub use receiver::{discover, find, watch, Receiver, Receivers};
 pub use session::{Sent, Session, Sound, Video};
 pub use tokio_util::sync::CancellationToken;
 pub use types::{Code, Event, StopReason, VideoFormat};
