@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 use tokio::task::LocalSet;
 use tokio::time::sleep;
+use tokio_util::sync::CancellationToken;
 
 use connect::{Connector, Prompt, Step};
 use front::Front;
@@ -31,7 +32,7 @@ use network::{Network, SystemNetwork};
 use setup::Live;
 
 use crate::airplay::bitrate::Bitrate;
-use crate::error::{Error, Result};
+use crate::error::{Error, ErrorKind, Result};
 use crate::types::{Event, StopReason, VideoFormat};
 
 const MIN_KBPS: u32 = 500;
@@ -51,6 +52,15 @@ fn runtime() -> std::io::Result<Runtime> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
+}
+
+pub(crate) async fn cancellable<T>(
+    cancel: &CancellationToken,
+    work: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    let cancelled = || Error::new(ErrorKind::Cancelled, "cancelled");
+    let result = cancel.run_until_cancelled(work).await;
+    result.ok_or_else(cancelled)?
 }
 
 pub(crate) fn block_on<T: Send, F: Future<Output = T>>(
@@ -82,12 +92,8 @@ impl Engine {
 
     async fn run(mut self, network: Rc<dyn Network>, steps: mpsc::Sender<Step>) {
         let prompt = Prompt::new(steps);
-        let mut live = match self
-            .front
-            .app
-            .or(self.connector.connect(&network, Some(&prompt)))
-            .await
-        {
+        let connecting = self.connector.connect(&network, Some(&prompt));
+        let mut live = match cancellable(&self.front.cancel, connecting).await {
             Ok(live) => live,
             Err(e) => {
                 let _ = prompt.steps.send(Step::Done(Err(e)));
@@ -102,7 +108,7 @@ impl Engine {
         let reason = loop {
             let result = tokio::select! {
                 biased;
-                () = front.stopped() => Ok(StopReason::Requested),
+                () = front.cancel.cancelled() => Ok(StopReason::Requested),
                 r = live.serve(&mut self.inbox, front, &mut bitrate) => r,
             };
             let ended = match result {
@@ -124,7 +130,7 @@ impl Engine {
             }
             let reconnected = tokio::select! {
                 biased;
-                () = front.stopped() => Err(StopReason::Requested),
+                () = front.cancel.cancelled() => Err(StopReason::Requested),
                 r = reconnect(&mut self.connector, &network, self.reconnect_for) => r,
             };
             match reconnected {

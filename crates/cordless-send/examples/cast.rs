@@ -14,7 +14,9 @@
 use std::io::{BufRead, Read, Write};
 use std::time::{Duration, Instant};
 
-use cordless_send::{connect, discover, find, Code, Event, Options, Prompts, Receiver, Sent, Stop};
+use cordless_send::{
+    connect, discover, find, CancellationToken, Code, Event, Options, Prompts, Receiver, Sent,
+};
 
 struct Terminal;
 struct Log;
@@ -55,16 +57,16 @@ fn say(text: std::fmt::Arguments<'_>) {
     let _ = writeln!(std::io::stdout(), "{text}");
 }
 
-fn stop_on_exit() -> std::result::Result<Stop, ctrlc::Error> {
-    let stop = Stop::new();
-    let on_signal = stop.clone();
+fn cancel_on_exit() -> std::result::Result<CancellationToken, ctrlc::Error> {
+    let cancel = CancellationToken::new();
+    let on_signal = cancel.clone();
     ctrlc::set_handler(move || {
-        if on_signal.is_stopped() {
+        if on_signal.is_cancelled() {
             std::process::exit(1);
         }
-        on_signal.now();
+        on_signal.cancel();
     })?;
-    Ok(stop)
+    Ok(cancel)
 }
 
 fn main() {
@@ -79,10 +81,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         log::set_logger(&Log).expect("no other logger is set");
         log::set_max_level(log::LevelFilter::Debug);
     }
-    let stop = stop_on_exit()?;
+    let cancel = cancel_on_exit()?;
     let mut args = std::env::args().skip(1);
     let Some(name) = args.next() else {
-        for r in discover(Duration::from_secs(3), &stop)? {
+        for r in discover(Duration::from_secs(3), &cancel)? {
             say(format_args!(
                 "{}\t{}\t{}",
                 r.name(),
@@ -95,11 +97,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let fps: u32 = args.next().map_or(Ok(30), |a| a.parse())?;
     let receiver = match Receiver::at(&name) {
         Ok(r) => r,
-        Err(_) => find(&name, Duration::from_secs(10), &stop)?,
+        Err(_) => find(&name, Duration::from_secs(10), &cancel)?,
     };
 
     let options = Options {
-        stop,
+        cancel,
         ..Options::default()
     };
     let began = Instant::now();

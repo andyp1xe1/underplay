@@ -16,6 +16,7 @@ log = "0.4"
 ring = "0.17"
 socket2 = { version = "0.6", features = ["all"] }
 tokio = { version = "1", default-features = false, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tokio-util = { version = "0.7", default-features = false }
 tvpipe-fairplay = { path = "../../vendor/tvpipe-fairplay" }
 x25519-dalek = { version = "3", default-features = false }
 

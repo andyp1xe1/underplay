@@ -12,7 +12,7 @@ use std::io::Write;
 use std::time::{Duration, Instant};
 
 use cordless_encode::{start, Format, Frame, Options};
-use cordless_send::{connect, find, Code, Event, Prompts, Receiver, Stop};
+use cordless_send::{connect, find, CancellationToken, Code, Event, Prompts, Receiver};
 
 struct Terminal;
 
@@ -37,29 +37,29 @@ fn say(text: std::fmt::Arguments<'_>) {
     let _ = writeln!(std::io::stdout(), "{text}");
 }
 
-fn stop_on_exit() -> std::result::Result<Stop, ctrlc::Error> {
-    let stop = Stop::new();
-    let on_signal = stop.clone();
+fn cancel_on_exit() -> std::result::Result<CancellationToken, ctrlc::Error> {
+    let cancel = CancellationToken::new();
+    let on_signal = cancel.clone();
     ctrlc::set_handler(move || {
-        if on_signal.is_stopped() {
+        if on_signal.is_cancelled() {
             std::process::exit(1);
         }
-        on_signal.now();
+        on_signal.cancel();
     })?;
-    Ok(stop)
+    Ok(cancel)
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let name = args.next().ok_or("give the receiver's name or address")?;
     let seconds: u64 = args.next().map_or(Ok(30), |a| a.parse())?;
-    let stop = stop_on_exit()?;
+    let cancel = cancel_on_exit()?;
     let receiver = match Receiver::at(&name) {
         Ok(r) => r,
-        Err(_) => find(&name, Duration::from_secs(10), &stop)?,
+        Err(_) => find(&name, Duration::from_secs(10), &cancel)?,
     };
     let options = cordless_send::Options {
-        stop,
+        cancel,
         ..Default::default()
     };
     let (session, mut video, mut sound) = connect(&receiver, options, &mut Terminal)?;

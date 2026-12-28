@@ -8,6 +8,7 @@ use std::time::Duration;
 use cordless_storage::Storage;
 use tokio::task::{spawn_local, JoinHandle, LocalSet};
 use tokio::time::{sleep, sleep_until, Instant};
+use tokio_util::sync::CancellationToken;
 
 use super::connect::{Connector, Step};
 use super::network::Network;
@@ -20,7 +21,6 @@ use crate::airplay::quirks::Latency;
 use crate::connect::Prompts;
 use crate::error::{ErrorKind, Result};
 use crate::session::{channel, Sent, Session, Sound, Video};
-use crate::stop::Stop;
 use crate::system::random::Seeded;
 use crate::testing::h264::{frame, keyframe, with_lengths};
 use crate::testing::network::Memory;
@@ -63,7 +63,7 @@ impl Prompts for Person {
 }
 
 struct World {
-    stop: Stop,
+    cancel: CancellationToken,
     volume: Option<f64>,
     reconnect_for: Duration,
     network: Memory,
@@ -89,7 +89,7 @@ impl World {
         let network = Memory::default();
         let fake = FakeReceiver::start(Rc::new(network.clone()), behaviour);
         World {
-            stop: Stop::new(),
+            cancel: CancellationToken::new(),
             volume: None,
             reconnect_for: Duration::from_secs(60),
             target: Target {
@@ -123,7 +123,7 @@ impl World {
     }
 
     async fn connect_as(&self, person: &mut Person) -> Result<Caster> {
-        let (parts, front, inbox) = channel(self.stop.clone());
+        let (parts, front, inbox) = channel(&self.cancel);
         let connector = Connector::new(
             self.target.clone(),
             "Test".into(),
@@ -224,7 +224,7 @@ impl Caster {
 
     async fn stop(&self) -> Duration {
         let start = Instant::now();
-        self.session.stop.now();
+        self.session.cancel.cancel();
         self.engine.replace(spawn_local(async {})).await.unwrap();
         start.elapsed()
     }
@@ -419,7 +419,7 @@ fn stopping_cancels_a_connection_attempt() {
         let start = Instant::now();
         let stop = async {
             sleep(ms(3000)).await;
-            world.stop.now();
+            world.cancel.cancel();
         };
         let (result, ()) = tokio::join!(world.connect(), stop);
         assert_eq!(result.err().unwrap().kind(), ErrorKind::Cancelled);
@@ -432,7 +432,7 @@ fn stopping_cancels_a_connection_attempt() {
 fn a_stopped_connection_attempt_sends_nothing() {
     simulate(async {
         let world = World::new(|_| {});
-        world.stop.now();
+        world.cancel.cancel();
         let error = world.connect().await.err().unwrap();
         assert_eq!(error.kind(), ErrorKind::Cancelled);
         assert!(world.fake.rec().requests.is_empty());
@@ -446,12 +446,22 @@ fn the_application_can_stop_a_session() {
         let caster = world.connect().await.unwrap();
         caster.stream(0..3).await;
         assert_eq!(caster.event().await, Some(Event::Live));
-        world.stop.clone().now();
+        world.cancel.clone().cancel();
         let ended = Event::Stopped(StopReason::Requested);
         assert_eq!(caster.event().await, Some(ended));
         assert_eq!(world.count("TEARDOWN"), 1);
         let error = caster.send(&keyframe(), ms(5000)).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Ended);
+    });
+}
+
+#[test]
+fn ending_a_session_does_not_cancel_the_next_one() {
+    simulate(async {
+        let world = World::new(|_| {});
+        world.connect().await.unwrap().stop().await;
+        assert!(!world.cancel.is_cancelled());
+        world.connect().await.unwrap();
     });
 }
 
@@ -464,7 +474,7 @@ fn stopping_ends_a_reconnect() {
         assert_eq!(caster.event().await, Some(Event::Live));
         world.fake.vanish();
         assert_eq!(caster.event().await, Some(Event::Reconnecting));
-        world.stop.now();
+        world.cancel.cancel();
         let ended = Event::Stopped(StopReason::Requested);
         assert_eq!(caster.event().await, Some(ended));
     });
@@ -472,10 +482,10 @@ fn stopping_ends_a_reconnect() {
 
 #[test]
 fn stopping_ends_a_search() {
-    let stop = Stop::new();
+    let cancel = CancellationToken::new();
     std::thread::scope(|threads| {
-        let search = threads.spawn(|| crate::discover(Duration::from_secs(60), &stop));
-        stop.now();
+        let search = threads.spawn(|| crate::discover(Duration::from_secs(60), &cancel));
+        cancel.cancel();
         let error = search.join().unwrap().unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Cancelled);
     });

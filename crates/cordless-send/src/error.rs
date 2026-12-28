@@ -14,7 +14,7 @@ pub enum ErrorKind {
     NotAccepted,
     /// PIN or password rejected.
     WrongCode,
-    /// Stopped with [`Stop`](crate::Stop), or
+    /// Cancelled with a [`CancellationToken`](crate::CancellationToken), or
     /// [`Prompts::enter_code`](crate::Prompts::enter_code) returned `None`.
     Cancelled,
     /// Refused by the receiver's access settings.

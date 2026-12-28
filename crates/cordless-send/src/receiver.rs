@@ -1,11 +1,12 @@
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
+use tokio_util::sync::CancellationToken;
+
 use crate::airplay::discovery::Advertisement;
-use crate::engine;
 use crate::engine::target::Target;
+use crate::engine::{self, cancellable};
 use crate::error::{Error, ErrorKind, Result};
-use crate::stop::Stop;
 
 const DEFAULT_PORT: u16 = 7000;
 
@@ -66,8 +67,8 @@ impl From<Advertisement> for Receiver {
 /// Searches for a receiver by name, case-insensitively, for up to `time`.
 ///
 /// Returns on the first match. Allow about 10 s: sleeping devices answer late.
-pub fn find(name: &str, time: Duration, stop: &Stop) -> Result<Receiver> {
-    let found = engine::block_on(|| stop.or(engine::discovery::find(name, time)))??;
+pub fn find(name: &str, time: Duration, cancel: &CancellationToken) -> Result<Receiver> {
+    let found = engine::block_on(|| cancellable(cancel, engine::discovery::find(name, time)))??;
     let missing = || Error::new(ErrorKind::NotFound, format!("no receiver named {name:?}"));
     found.map(Receiver::from).ok_or_else(missing)
 }
@@ -76,8 +77,8 @@ pub fn find(name: &str, time: Duration, stop: &Stop) -> Result<Receiver> {
 ///
 /// Uses mDNS on the interface of the default route, from an ephemeral port and from
 /// port 5353.
-pub fn discover(time: Duration, stop: &Stop) -> Result<Vec<Receiver>> {
-    let found = engine::block_on(|| stop.or(engine::discovery::discover(time)))??;
+pub fn discover(time: Duration, cancel: &CancellationToken) -> Result<Vec<Receiver>> {
+    let found = engine::block_on(|| cancellable(cancel, engine::discovery::discover(time)))??;
     let shown = found.into_iter().filter(Advertisement::shows_video);
     Ok(shown.map(Receiver::from).collect())
 }

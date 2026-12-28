@@ -2,13 +2,13 @@ use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
 use cordless_storage::{Directory, Memory, Storage};
+use tokio_util::sync::CancellationToken;
 
 use crate::engine::connect::{Connector, Step};
 use crate::engine::Engine;
 use crate::error::{Error, ErrorKind, Result};
 use crate::receiver::Receiver;
 use crate::session::{channel, Session, Sound, Video};
-use crate::stop::Stop;
 use crate::system::random::SystemRandom;
 use crate::types::Code;
 
@@ -31,7 +31,7 @@ pub struct Options {
     /// Time to keep reconnecting after a lost connection. Zero ends the session.
     pub reconnect_for: Duration,
     /// Cancels [`connect`], or ends the session like dropping [`Session`].
-    pub stop: Stop,
+    pub cancel: CancellationToken,
 }
 
 impl Default for Options {
@@ -46,7 +46,7 @@ impl Default for Options {
             volume_db: None,
             bitrate_kbps: 6000,
             reconnect_for: Duration::from_secs(60),
-            stop: Stop::new(),
+            cancel: CancellationToken::new(),
         }
     }
 }
@@ -84,7 +84,7 @@ pub fn connect(
         options.storage,
         Box::new(SystemRandom),
     )?;
-    let (parts, front, inbox) = channel(options.stop);
+    let (parts, front, inbox) = channel(&options.cancel);
     let engine = Engine {
         connector,
         bitrate_kbps: options.bitrate_kbps,
