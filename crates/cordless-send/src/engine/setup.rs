@@ -516,7 +516,7 @@ impl Live {
         };
         let stream = VideoRequest {
             stream_id: self.video_id,
-            latency_ms: self.latency.video_ms,
+            latency_ms: self.latency.ms,
             key,
             iv,
         };

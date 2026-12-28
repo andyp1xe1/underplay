@@ -20,6 +20,7 @@ use super::gpu::{some, Device, Gpu};
 use super::{pointer, video_type};
 use crate::encoder::{Output, Settings};
 use crate::progress::{Limits, Progress, Signal};
+use crate::Error;
 
 const LIMITS: Limits = Limits {
     input: Duration::from_millis(500),
@@ -140,34 +141,42 @@ impl Transform {
         self.progress.take_input()
     }
 
-    pub(super) fn encode(&self, sample: &IMFSample, time: Duration, keyframe: bool) -> Result<()> {
+    pub(super) fn request_keyframe(&mut self) -> crate::Result<()> {
+        let key = &CODECAPI_AVEncVideoForceKeyFrame;
+        match set(&self.codec, key, Value::Number(1)) {
+            Ok(()) => Ok(()),
+            Err(_) => self.restart(),
+        }
+    }
+
+    pub(super) fn encode(&self, sample: &IMFSample, time: Duration) -> Result<()> {
         unsafe {
-            if keyframe {
-                set(&self.codec, &CODECAPI_AVEncVideoForceKeyFrame, 1u32);
-            }
             sample.SetSampleTime((time.as_nanos() / 100) as i64)?;
             sample.SetSampleDuration(10_000_000 / i64::from(self.settings.fps))?;
             self.transform.ProcessInput(0, sample, 0)
         }
     }
 
-    pub(super) fn set_bitrate(&mut self, kbps: u32) {
+    pub(super) fn set_bitrate(&mut self, kbps: u32) -> crate::Result<()> {
         self.settings.bitrate_kbps = kbps;
-        let bitrate = &CODECAPI_AVEncCommonMeanBitRate;
+        let key = &CODECAPI_AVEncCommonMeanBitRate;
+        let is_modifiable = unsafe { self.codec.IsModifiable(key) } == S_OK;
+        if is_modifiable && set(&self.codec, key, Value::Number(kbps * 1000)).is_ok() {
+            return Ok(());
+        }
+        self.restart()
+    }
+
+    fn restart(&mut self) -> crate::Result<()> {
+        self.drain()?;
         let result = unsafe {
-            if self.codec.IsModifiable(bitrate) == S_OK {
-                set(&self.codec, bitrate, kbps * 1000);
-                return;
-            }
-            if self.drain().is_err() {
-                return;
-            }
             set_formats(&self.transform, &self.codec, &self.settings)
                 .and_then(|()| self.start_stream())
         };
-        if let Err(e) = result {
+        result.map_err(|e| {
             self.progress.fail(e.to_string());
-        }
+            Error::Failed(e.to_string())
+        })
     }
 
     fn drain(&mut self) -> crate::Result<()> {
@@ -188,20 +197,49 @@ impl Drop for Transform {
     }
 }
 
-fn set(codec: &ICodecAPI, key: &GUID, value: impl Into<VARIANT>) {
-    if let Err(e) = unsafe { codec.SetValue(key, &value.into()) } {
-        debug!("encoder option {key:?} refused: {e}");
-    }
+enum Value {
+    Number(u32),
+    Flag(bool),
 }
 
-fn configure(codec: &ICodecAPI, settings: &Settings) {
+fn set(codec: &ICodecAPI, key: &GUID, value: Value) -> Result<()> {
+    let value = match value {
+        Value::Number(n) => VARIANT::from(n),
+        Value::Flag(b) => VARIANT::from(b),
+    };
+    unsafe { codec.SetValue(key, &value) }
+}
+
+fn refused(codec: &ICodecAPI, settings: &Settings) -> Vec<&'static str> {
     let cbr = eAVEncCommonRateControlMode_CBR.0 as u32;
-    set(codec, &CODECAPI_AVLowLatencyMode, true);
-    set(codec, &CODECAPI_AVEncCommonRateControlMode, cbr);
     let bitrate = settings.bitrate_kbps * 1000;
-    set(codec, &CODECAPI_AVEncCommonMeanBitRate, bitrate);
-    set(codec, &CODECAPI_AVEncMPVGOPSize, settings.keyframe_every);
-    set(codec, &CODECAPI_AVEncMPVDefaultBPictureCount, 0u32);
+    let options = [
+        ("low latency", CODECAPI_AVLowLatencyMode, Value::Flag(true)),
+        (
+            "constant bitrate",
+            CODECAPI_AVEncCommonRateControlMode,
+            Value::Number(cbr),
+        ),
+        (
+            "the bitrate",
+            CODECAPI_AVEncCommonMeanBitRate,
+            Value::Number(bitrate),
+        ),
+        (
+            "the keyframe interval",
+            CODECAPI_AVEncMPVGOPSize,
+            Value::Number(settings.keyframe_every),
+        ),
+        (
+            "no B-frames",
+            CODECAPI_AVEncMPVDefaultBPictureCount,
+            Value::Number(0),
+        ),
+    ];
+    let options = options.into_iter();
+    options
+        .filter_map(|(name, key, value)| set(codec, &key, value).is_err().then_some(name))
+        .collect()
 }
 
 unsafe fn set_formats(
@@ -209,10 +247,14 @@ unsafe fn set_formats(
     codec: &ICodecAPI,
     settings: &Settings,
 ) -> Result<()> {
-    configure(codec, settings);
+    let before = refused(codec, settings);
     set_output_type(transform, settings)?;
     transform.SetInputType(0, &video_type(&MFVideoFormat_NV12, settings)?, 0)?;
-    configure(codec, settings);
+    for name in refused(codec, settings) {
+        if before.contains(&name) {
+            warn!("the encoder refused {name}");
+        }
+    }
     Ok(())
 }
 

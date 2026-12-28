@@ -52,8 +52,8 @@ impl std::error::Error for UnsupportedFormat {}
 /// Output of [`Converter::convert`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sound {
-    /// Interleaved 44.1 kHz stereo.
-    pub samples: Vec<i16>,
+    /// Left and right values at 44.1 kHz.
+    pub samples: Vec<[i16; 2]>,
     /// Capture time of the first sample.
     pub time: Instant,
 }
@@ -129,14 +129,14 @@ impl Converter {
         self.input.extend(stereo);
         let time = self.start.unwrap_or(time) + length(self.converted, SAMPLE_RATE);
         let samples = self.resample();
-        self.converted += samples.len() as u64 / 2;
+        self.converted += samples.len() as u64;
         Sound { samples, time }
     }
 
-    fn resample(&mut self) -> Vec<i16> {
+    fn resample(&mut self) -> Vec<[i16; 2]> {
         let to_i16 = |v: f32| v.round() as i16;
         if self.filters.is_empty() {
-            return self.input.drain(..).flatten().map(to_i16).collect();
+            return self.input.drain(..).map(|s| s.map(to_i16)).collect();
         }
         let mut out = Vec::new();
         loop {
@@ -152,7 +152,7 @@ impl Converter {
                 sample[0] += input[0] * factor;
                 sample[1] += input[1] * factor;
             }
-            out.extend(sample.map(to_i16));
+            out.push(sample.map(to_i16));
             self.at += self.step;
         }
     }
@@ -220,7 +220,7 @@ mod tests {
         let mut c = Converter::new(format(SAMPLE_RATE, 2)).unwrap();
         let time = Instant::now();
         let expected = Sound {
-            samples: pcm.clone(),
+            samples: pcm.chunks_exact(2).map(|s| [s[0], s[1]]).collect(),
             time,
         };
         assert_eq!(c.convert(&pcm, time), expected);
@@ -234,13 +234,13 @@ mod tests {
             let (mut out, mut done) = (Vec::new(), 0);
             for pcm in sine(rate, 1.0).chunks(piece * 2) {
                 let sound = c.convert(pcm, start + length(done, rate));
-                let expected = out.len() as f64 / 2.0 / SAMPLE_RATE as f64;
+                let expected = out.len() as f64 / SAMPLE_RATE as f64;
                 assert!(((sound.time - start).as_secs_f64() - expected).abs() < 1e-6);
                 out.extend(sound.samples);
                 done += pcm.len() as u64 / 2;
             }
-            assert!(out.len() > 2 * 44_000, "{}", out.len());
-            for (i, s) in out.chunks_exact(2).enumerate().skip(100) {
+            assert!(out.len() > 44_000, "{}", out.len());
+            for (i, s) in out.iter().enumerate().skip(100) {
                 let t = i as f64 / SAMPLE_RATE as f64;
                 let expected = (t * 1000.0 * std::f64::consts::TAU).sin() * 20_000.0;
                 assert!(
@@ -257,7 +257,7 @@ mod tests {
         let mut c = Converter::new(format(SAMPLE_RATE, 1)).unwrap();
         let start = Instant::now();
         let sound = c.convert(&[7, 8], start);
-        assert_eq!(sound.samples, [7, 7, 8, 8]);
+        assert_eq!(sound.samples, [[7, 7], [8, 8]]);
         let sound = c.convert(&[9], start + Duration::from_millis(40));
         assert!(sound.time < start + Duration::from_millis(1));
         for time in [start + Duration::from_secs(2), start] {

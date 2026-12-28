@@ -71,7 +71,8 @@ Each session has a child token, so ending one does not cancel others. A cancelle
 TEARDOWN. The operating system closes the connections of a killed process, and the
 receiver then ends the session.
 
-The parts reach the session thread through channels. There are no locks. The only shared state is a flag
+The parts reach the session thread through channels, one per part, so a full one does not affect
+the others. There are no locks. The only shared state is a flag
 that drops frames until the next keyframe.
 
 ### Session
@@ -124,7 +125,7 @@ One backend per platform:
 trait Backend {
     fn name(&self) -> &str;
     fn encode(&mut self, picture: &Picture, time: Duration, keyframe: bool) -> Result<()>;
-    fn set_bitrate(&mut self, kbps: u32);
+    fn set_bitrate(&mut self, kbps: u32) -> Result<()>;
 }
 ```
 
@@ -182,6 +183,12 @@ Serves a media file over HTTP and instructs the receiver to play it. The file is
 re-encoded. Codec support depends on the receiver.
 
 ## Code rules
+
+Mistakes are made impossible where types, ownership and scopes can do it:
+
+- Each value is stored once, and each resource has one owner that releases it.
+- Parameters accept only valid values, e.g. samples as left and right pairs and times as `Instant`.
+- Functions return what happened, e.g. `Sent::Dropped`. Refused settings are errors or warnings.
 
 Enforced by `cargo clippy` and `cargo test`:
 

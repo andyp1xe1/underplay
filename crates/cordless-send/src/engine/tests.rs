@@ -232,14 +232,14 @@ impl Caster {
     }
 }
 
-fn pcm(n: u64) -> Vec<i16> {
-    (0..704)
-        .map(|s: i16| s.wrapping_mul(n as i16 + 1))
-        .collect()
+fn pcm(n: u64) -> Vec<[i16; 2]> {
+    let value = |s: i16| s.wrapping_mul(n as i16 + 1);
+    (0..352).map(|s| [value(2 * s), value(2 * s + 1)]).collect()
 }
 
 fn alac(n: u64) -> Vec<u8> {
-    let bytes: Vec<u8> = pcm(n).iter().flat_map(|s| s.to_le_bytes()).collect();
+    let pcm = pcm(n);
+    let bytes: Vec<u8> = pcm.iter().flatten().flat_map(|s| s.to_le_bytes()).collect();
     alac_frame(&bytes)
 }
 
@@ -614,11 +614,6 @@ fn rejects_invalid_input() {
         assert_eq!(video(&frame(1), 5), Ok(Sent::Dropped));
         assert_eq!(video(&keyframe(), 10), Ok(Sent::Queued));
         assert_eq!(video(&frame(1), 10), invalid);
-        assert!(caster
-            .sound
-            .borrow_mut()
-            .send(&[0; 3], caster.begin)
-            .is_err());
     });
 }
 
@@ -947,7 +942,7 @@ fn works_over_real_sockets() {
         std::thread::sleep(time.saturating_sub(start.elapsed()));
         let picture = if n == 0 { keyframe() } else { frame(1) };
         let _ = video.send(&picture, start + time).unwrap();
-        sound.send(&[1; 2910], start + time).unwrap();
+        let _ = sound.send(&[[1; 2]; 1455], start + time).unwrap();
     }
     assert_eq!(
         session.next_event(Duration::from_secs(5)),

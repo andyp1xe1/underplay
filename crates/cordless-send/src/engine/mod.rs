@@ -27,7 +27,7 @@ use tokio_util::sync::CancellationToken;
 
 use connect::{Connector, Prompt, Step};
 use front::Front;
-use media::Item;
+use media::Inbox;
 use network::{Network, SystemNetwork};
 use setup::Live;
 
@@ -75,7 +75,7 @@ pub(crate) struct Engine {
     pub(crate) connector: Connector,
     pub(crate) bitrate_kbps: u32,
     pub(crate) reconnect_for: Duration,
-    pub(crate) inbox: tokio::sync::mpsc::Receiver<Item>,
+    pub(crate) inbox: Inbox,
     pub(crate) front: Front,
 }
 
@@ -137,7 +137,8 @@ impl Engine {
                 Ok(new) => live = new,
                 Err(reason) => break reason,
             }
-            media::drain(&mut self.inbox, front);
+            self.inbox.drain();
+            front.restart();
         };
         self.inbox.close();
         front.put(Event::Stopped(reason));

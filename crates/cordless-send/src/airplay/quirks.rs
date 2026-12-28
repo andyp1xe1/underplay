@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use super::audio::SAMPLE_RATE;
 use super::features::Feature;
 use super::info::{Info, Version};
@@ -18,27 +20,17 @@ pub(crate) fn supports_media_data_control(info: &Info, version: Option<Version>)
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Latency {
-    pub(crate) video_ms: u32,
-    pub(crate) audio_ms: u32,
+    pub(crate) ms: u32,
 }
 
 impl Latency {
     // An Apple TV drops audio about once per second with 85 ms.
-    pub(crate) const DEFAULT: Latency = Latency {
-        video_ms: 170,
-        audio_ms: 170,
-    };
+    pub(crate) const DEFAULT: Latency = Latency { ms: 170 };
 
-    pub(crate) const SILENT: Latency = Latency {
-        video_ms: 100,
-        audio_ms: 170,
-    };
+    pub(crate) const SILENT: Latency = Latency { ms: 100 };
 
     // LG TVs also need `latencyMin` to equal `latencyMax`.
-    pub(crate) const LG: Latency = Latency {
-        video_ms: 300,
-        audio_ms: 300,
-    };
+    pub(crate) const LG: Latency = Latency { ms: 300 };
 
     pub(crate) fn of(info: &Info, sound: bool) -> Latency {
         match sound {
@@ -48,8 +40,12 @@ impl Latency {
         }
     }
 
+    pub(crate) fn duration(&self) -> Duration {
+        Duration::from_millis(self.ms.into())
+    }
+
     pub(crate) fn audio_samples(&self) -> u32 {
-        self.audio_ms * SAMPLE_RATE / 1000
+        self.ms * SAMPLE_RATE / 1000
     }
 
     pub(crate) fn min_audio_samples(&self, info: &Info) -> u32 {
@@ -149,9 +145,6 @@ mod tests {
         let samsung = info("QE55", &[], Some("Samsung"));
         assert_eq!(Latency::of(&samsung, true), Latency::DEFAULT);
         assert_eq!(Latency::DEFAULT.audio_samples(), 7497);
-        for with_sound in [Latency::DEFAULT, Latency::LG] {
-            assert_eq!(with_sound.video_ms, with_sound.audio_ms);
-        }
         assert_eq!(Latency::DEFAULT.min_audio_samples(&samsung), 0);
     }
 

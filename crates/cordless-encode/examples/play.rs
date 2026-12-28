@@ -154,8 +154,9 @@ fn send(encoded: Encoded, mut video: Video) -> u32 {
 fn play_sound(mut decoder: Decoder, mut sound: Sound, begin: Instant) {
     let mut time = Duration::ZERO;
     while let Some(chunk) = decoder.read(SOUND_CHUNK_BYTES) {
-        let samples = chunk.chunks_exact(2);
-        let samples: Vec<i16> = samples.map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+        let value = |b: &[u8]| i16::from_le_bytes([b[0], b[1]]);
+        let samples = chunk.chunks_exact(4);
+        let samples: Vec<_> = samples.map(|b| [value(b), value(&b[2..])]).collect();
         sleep_until(begin + time);
         if sound.send(&samples, begin + time).is_err() {
             return;

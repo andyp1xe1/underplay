@@ -113,12 +113,8 @@ impl Pipeline {
                 encoder.set_property_from_str(key, value);
             }
         }
-        for key in ["key-int-max", "gop-size"] {
-            if encoder.find_property(key).is_some() {
-                encoder.set_property_from_str(key, &s.keyframe_every.to_string());
-            }
-        }
-        set_bitrate(&encoder, s.bitrate_kbps);
+        set_first(&encoder, &["key-int-max", "gop-size"], s.keyframe_every)?;
+        set_bitrate(&encoder, s.bitrate_kbps)?;
         let input = part("in")?
             .downcast::<gst_app::AppSrc>()
             .map_err(|_| failed("no input".into()))?;
@@ -164,10 +160,16 @@ impl Pipeline {
     }
 }
 
-fn set_bitrate(encoder: &gst::Element, kbps: u32) {
-    if encoder.find_property("bitrate").is_some() {
-        encoder.set_property_from_str("bitrate", &kbps.to_string());
-    }
+fn set_first(encoder: &gst::Element, names: &[&str], value: u32) -> Result<()> {
+    let mut names = names.iter();
+    let name = names.find(|name| encoder.find_property(name).is_some());
+    let name = name.ok_or_else(|| Error::Failed("missing encoder option".into()))?;
+    encoder.set_property_from_str(name, &value.to_string());
+    Ok(())
+}
+
+fn set_bitrate(encoder: &gst::Element, kbps: u32) -> Result<()> {
+    set_first(encoder, &["bitrate"], kbps)
 }
 
 impl Backend for Pipeline {
@@ -213,8 +215,8 @@ impl Backend for Pipeline {
         })
     }
 
-    fn set_bitrate(&mut self, kbps: u32) {
-        set_bitrate(&self.encoder, kbps);
+    fn set_bitrate(&mut self, kbps: u32) -> Result<()> {
+        set_bitrate(&self.encoder, kbps)
     }
 }
 

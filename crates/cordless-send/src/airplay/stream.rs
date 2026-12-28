@@ -62,7 +62,7 @@ impl VideoStream {
     pub(crate) fn new(cipher: video::Cipher, latency: Latency) -> VideoStream {
         VideoStream {
             cipher,
-            latency: Duration::from_millis(latency.video_ms.into()),
+            latency: latency.duration(),
             parameters: None,
             needs_keyframe: true,
             last: None,
@@ -139,7 +139,7 @@ impl AudioStream {
     ) -> AudioStream {
         AudioStream {
             packetizer: Packetizer::new(cipher, redundancy),
-            latency: Duration::from_millis(latency.audio_ms.into()),
+            latency: latency.duration(),
             latency_samples: latency.audio_samples(),
             playing: None,
             first_sync: true,

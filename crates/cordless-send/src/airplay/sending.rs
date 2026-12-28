@@ -41,7 +41,7 @@ struct Blocks {
 }
 
 impl Blocks {
-    fn push(&mut self, pcm: &[i16], time: Instant) -> Vec<(u64, Instant, Vec<u8>)> {
+    fn push(&mut self, pcm: &[[i16; 2]], time: Instant) -> Vec<(u64, Instant, Vec<u8>)> {
         let mut start = *self.start.get_or_insert(time);
         let pending = (self.pending.len() / 4) as u64;
         let expected = start + samples_to_duration(self.pts + pending);
@@ -54,7 +54,7 @@ impl Blocks {
             self.pts = ((time - start).as_secs_f64() * SAMPLE_RATE as f64).round() as u64;
         }
         self.pending
-            .extend(pcm.iter().flat_map(|s| s.to_le_bytes()));
+            .extend(pcm.iter().flatten().flat_map(|s| s.to_le_bytes()));
         let whole = self.pending.len() / FRAME_BYTES * FRAME_BYTES;
         let rest = self.pending.split_off(whole);
         let blocks = std::mem::replace(&mut self.pending, rest);
@@ -111,7 +111,7 @@ impl<'a> Sending<'a> {
             datagrams: VecDeque::new(),
             burst: None,
             bitrate,
-            backlog_limit: Duration::from_millis(latency.video_ms.into()).max(MIN_BACKLOG_LIMIT),
+            backlog_limit: latency.duration().max(MIN_BACKLOG_LIMIT),
             next_measure: now + MEASURE_EVERY,
             notices: VecDeque::new(),
         }
@@ -143,7 +143,13 @@ impl<'a> Sending<'a> {
         }
     }
 
-    pub(crate) fn sound(&mut self, pcm: &[i16], time: Instant, timeline: &Timeline, now: Instant) {
+    pub(crate) fn sound(
+        &mut self,
+        pcm: &[[i16; 2]],
+        time: Instant,
+        timeline: &Timeline,
+        now: Instant,
+    ) {
         let Some(audio) = self.audio.as_mut().filter(|_| self.live) else {
             return;
         };
@@ -343,7 +349,7 @@ mod tests {
     fn sound_waits_for_video_and_is_paced() {
         let (t, mut b) = (Test::new(), bitrate());
         let mut s = t.sending(&mut b);
-        let block = [5; FRAME_SAMPLES * 2];
+        let block = [[5; 2]; FRAME_SAMPLES];
         s.sound(&block, t.start, &t.line, t.start);
         assert_eq!(s.next_datagram(t.start), None);
         t.video(&mut s, &keyframe(), 0);
@@ -367,7 +373,7 @@ mod tests {
         let start = Instant::now();
         let mut b = Blocks::default();
         let mut pts = |samples: usize, at| {
-            let blocks = b.push(&vec![1; samples * 2], start + ms(at));
+            let blocks = b.push(&vec![[1; 2]; samples], start + ms(at));
             assert!(blocks.iter().all(|(_, _, d)| d.len() == FRAME_BYTES));
             let times = blocks.iter().map(|(pts, at, _)| (*pts, *at - start));
             times.collect::<Vec<_>>()

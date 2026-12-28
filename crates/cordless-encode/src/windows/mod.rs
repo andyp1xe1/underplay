@@ -115,18 +115,21 @@ impl Backend for Encoder {
     }
 
     fn encode(&mut self, picture: &Picture, time: Duration, keyframe: bool) -> Result<()> {
+        if keyframe {
+            self.transform.request_keyframe()?;
+        }
         self.transform.wait_for_input()?;
         let sample = self
             .converter
             .convert(picture)
             .map_err(|e| Error::Failed(format!("colour conversion: {e}")))?;
         self.transform
-            .encode(&sample, time, keyframe)
+            .encode(&sample, time)
             .map_err(|e| Error::Failed(format!("encoding: {e}")))
     }
 
-    fn set_bitrate(&mut self, kbps: u32) {
-        self.transform.set_bitrate(kbps);
+    fn set_bitrate(&mut self, kbps: u32) -> Result<()> {
+        self.transform.set_bitrate(kbps)
     }
 }
 

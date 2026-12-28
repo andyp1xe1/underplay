@@ -123,7 +123,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Sent::Dropped => dropped += 1,
         }
         while Duration::from_millis(10) * heard <= time {
-            sound.send(&beep(heard), began + Duration::from_millis(10) * heard)?;
+            let _ = sound.send(&beep(heard), began + Duration::from_millis(10) * heard)?;
             heard += 1;
         }
         while let Some(event) = session.next_event(Duration::ZERO) {
@@ -140,9 +140,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     ));
     Ok(())
 }
-fn beep(n: u32) -> Vec<i16> {
+fn beep(n: u32) -> Vec<[i16; 2]> {
     (0..441)
-        .flat_map(|i| {
+        .map(|i| {
             let t = (n * 441 + i) as f64 / 44_100.0;
             let on = n % 100 < 10;
             let v = if on {

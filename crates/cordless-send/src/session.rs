@@ -8,7 +8,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::airplay::video::AccessUnit;
 use crate::engine::front::Front;
-use crate::engine::media::Item;
+use crate::engine::media::{Inbox, Pcm, Picture};
 use crate::error::{Error, ErrorKind, Result};
 use crate::types::{Event, VideoFormat};
 
@@ -20,14 +20,18 @@ pub(crate) struct Parts {
     asks: mpsc::Sender<Event>,
     keyframe_needed: Arc<AtomicBool>,
     cancel: CancellationToken,
-    queue: tokio::sync::mpsc::Sender<Item>,
+    video: tokio::sync::mpsc::Sender<Picture>,
+    sound: tokio::sync::mpsc::Sender<Pcm>,
 }
 
-pub(crate) fn channel(
-    cancel: &CancellationToken,
-) -> (Parts, Front, tokio::sync::mpsc::Receiver<Item>) {
+pub(crate) fn channel(cancel: &CancellationToken) -> (Parts, Front, Inbox) {
     let (asks, events) = mpsc::channel();
-    let (queue, inbox) = tokio::sync::mpsc::channel(QUEUE);
+    let (video, pictures) = tokio::sync::mpsc::channel(QUEUE);
+    let (sound, pcm) = tokio::sync::mpsc::channel(QUEUE);
+    let inbox = Inbox {
+        video: pictures,
+        sound: pcm,
+    };
     let front = Front {
         events: asks.clone(),
         keyframe_needed: Arc::new(AtomicBool::new(true)),
@@ -38,7 +42,8 @@ pub(crate) fn channel(
         asks,
         keyframe_needed: front.keyframe_needed.clone(),
         cancel: front.cancel.clone(),
-        queue,
+        video,
+        sound,
     };
     (parts, front, inbox)
 }
@@ -56,11 +61,11 @@ impl Parts {
             engine,
         };
         let sound = Sound {
-            queue: self.queue.clone(),
+            queue: self.sound,
             enabled: sound,
         };
         let video = Video {
-            queue: self.queue,
+            queue: self.video,
             asks: self.asks,
             keyframe_needed: self.keyframe_needed,
             format,
@@ -99,19 +104,19 @@ impl Drop for Session {
     }
 }
 
-/// Result of [`Video::send`].
+/// Result of [`Video::send`] and [`Sound::send`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[must_use]
 pub enum Sent {
     /// Queued for sending.
     Queued,
-    /// Dropped: a keyframe is required or the queue is full.
+    /// Dropped: the queue is full, or video needs a keyframe.
     Dropped,
 }
 
 /// Video input of a [`Session`].
 pub struct Video {
-    queue: tokio::sync::mpsc::Sender<Item>,
+    queue: tokio::sync::mpsc::Sender<Picture>,
     asks: mpsc::Sender<Event>,
     keyframe_needed: Arc<AtomicBool>,
     format: VideoFormat,
@@ -153,7 +158,7 @@ impl Video {
             self.keyframe_needed.store(false, Ordering::Release);
         }
         if keyframe || !self.keyframe_needed.load(Ordering::Acquire) {
-            match self.queue.try_send(Item::Video(unit, time)) {
+            match self.queue.try_send((unit, time)) {
                 Ok(()) => {
                     self.asked = None;
                     return Ok(Sent::Queued);
@@ -172,12 +177,12 @@ impl Video {
 
 /// Sound input of a [`Session`].
 pub struct Sound {
-    queue: tokio::sync::mpsc::Sender<Item>,
+    queue: tokio::sync::mpsc::Sender<Pcm>,
     enabled: bool,
 }
 
 impl Sound {
-    /// Queues 44.1 kHz stereo sound as interleaved 16-bit samples. Never blocks.
+    /// Queues 44.1 kHz sound. Each sample is a left and a right value. Never blocks.
     ///
     /// `time` is the capture time of the first sample, at most 1 s in the future. Audio sent
     /// before the first video frame is dropped. `cordless-sound` converts other formats.
@@ -185,18 +190,18 @@ impl Sound {
     /// # Errors
     ///
     /// [`ErrorKind::InvalidInput`] or [`ErrorKind::Ended`].
-    pub fn send(&mut self, samples: &[i16], time: Instant) -> Result<()> {
+    pub fn send(&mut self, samples: &[[i16; 2]], time: Instant) -> Result<Sent> {
         if self.queue.is_closed() {
             return Err(ended());
         }
         if !self.enabled {
             return Err(invalid("sound is disabled for this session"));
         }
-        if samples.len() % 2 != 0 {
-            return Err(invalid("stereo sound needs an even number of samples"));
+        match self.queue.try_send((samples.to_vec(), time)) {
+            Ok(()) => Ok(Sent::Queued),
+            Err(TrySendError::Full(_)) => Ok(Sent::Dropped),
+            Err(TrySendError::Closed(_)) => Err(ended()),
         }
-        let _ = self.queue.try_send(Item::Sound(samples.to_vec(), time));
-        Ok(())
     }
 }
 
@@ -254,9 +259,24 @@ mod tests {
         }
         assert_eq!(send(&mut video, &keyframe(), 100), Ok(Sent::Dropped));
         assert_eq!(session.next_event(Duration::ZERO), Some(Event::Keyframe));
-        inbox.try_recv().unwrap();
+        inbox.video.try_recv().unwrap();
         assert_eq!(send(&mut video, &frame(1), 101), Ok(Sent::Dropped));
         assert_eq!(send(&mut video, &keyframe(), 102), Ok(Sent::Queued));
+    }
+
+    #[test]
+    fn a_full_queue_affects_only_its_own_kind() {
+        let (parts, _front, _inbox) = channel(&CancellationToken::new());
+        let (_session, mut video, mut sound) = parts.open(FORMAT, true, None);
+        let mut pcm = || sound.send(&[[0; 2]], Instant::now()).unwrap();
+        for t in 0..QUEUE as u64 {
+            assert_eq!(send(&mut video, &keyframe(), t), Ok(Sent::Queued));
+        }
+        assert_eq!(send(&mut video, &keyframe(), 100), Ok(Sent::Dropped));
+        for _ in 0..QUEUE {
+            assert_eq!(pcm(), Sent::Queued);
+        }
+        assert_eq!(pcm(), Sent::Dropped);
     }
 
     #[test]
@@ -279,7 +299,7 @@ mod tests {
         let (_session, mut video, mut sound) = parts.open(FORMAT, true, None);
         drop(inbox);
         assert_eq!(send(&mut video, &keyframe(), 1), Err(ErrorKind::Ended));
-        let error = sound.send(&[0; 2], Instant::now()).unwrap_err();
+        let error = sound.send(&[[0; 2]], Instant::now()).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Ended);
     }
 }

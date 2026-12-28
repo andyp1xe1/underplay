@@ -47,7 +47,7 @@ pub(crate) type Output = mpsc::Sender<(Vec<u8>, Duration)>;
 pub(crate) trait Backend {
     fn name(&self) -> &str;
     fn encode(&mut self, picture: &Picture, time: Duration, keyframe: bool) -> Result<()>;
-    fn set_bitrate(&mut self, kbps: u32);
+    fn set_bitrate(&mut self, kbps: u32) -> Result<()>;
 }
 
 pub(crate) type Open = fn(&Settings, Output) -> Result<Box<dyn Backend>>;
@@ -312,19 +312,24 @@ impl Worker {
         }
         if let Some(kbps) = work.bitrate {
             self.settings.bitrate_kbps = kbps;
-            self.backend.set_bitrate(kbps);
+            if let Err(e) = self.backend.set_bitrate(kbps) {
+                self.restart(&e)?;
+            }
         }
         let Some(due) = self.schedule.next(work.picture, now) else {
             return Ok(());
         };
         match self.backend.encode(due.picture, due.time, due.keyframe) {
             Ok(()) => self.schedule.keyframe_encoded(),
-            Err(e) => {
-                warn!("{}: {e}; restarting", self.backend.name());
-                self.backend = (self.open)(&self.settings, self.output.clone())?;
-                self.schedule.request_keyframe();
-            }
+            Err(e) => self.restart(&e)?,
         }
+        Ok(())
+    }
+
+    fn restart(&mut self, why: &Error) -> Result<()> {
+        warn!("{}: {why}; restarting", self.backend.name());
+        self.backend = (self.open)(&self.settings, self.output.clone())?;
+        self.schedule.request_keyframe();
         Ok(())
     }
 }
@@ -375,8 +380,12 @@ mod tests {
             self.0.send((frame, time)).unwrap();
             Ok(())
         }
-        fn set_bitrate(&mut self, kbps: u32) {
+        fn set_bitrate(&mut self, kbps: u32) -> Result<()> {
+            if kbps == 6600 {
+                return Err(Error::Failed("refused".into()));
+            }
             self.1 = (kbps / 100) as u8;
+            Ok(())
         }
     }
 
@@ -450,7 +459,9 @@ mod tests {
                 _ => Ok(()),
             }
         }
-        fn set_bitrate(&mut self, _: u32) {}
+        fn set_bitrate(&mut self, _: u32) -> Result<()> {
+            Ok(())
+        }
     }
 
     #[test]
@@ -479,6 +490,19 @@ mod tests {
             w.step(new(shade, 0), Instant::now()).unwrap();
         }
         assert_eq!(sent.data(), [[1, 1, 60], [1, 2, 60], [0, 3, 60]]);
+    }
+
+    #[test]
+    fn restarts_if_the_bitrate_cannot_be_changed() {
+        let (mut sent, mut w) = worker();
+        w.step(new(1, 0), Instant::now()).unwrap();
+        w.step(new(2, 33), Instant::now()).unwrap();
+        let change = Work {
+            bitrate: Some(6600),
+            ..new(3, 66)
+        };
+        w.step(change, Instant::now()).unwrap();
+        assert_eq!(sent.data(), [[1, 1, 60], [0, 2, 60], [1, 3, 66]]);
     }
 
     #[test]
@@ -591,7 +615,7 @@ mod tests {
             .collect();
         for i in 0..120 {
             if i == 40 {
-                e.set_bitrate(1500);
+                e.set_bitrate(1500).unwrap();
             }
             let time = Duration::from_millis(33 * i as u64);
             e.encode(&noise[i % 4], time, i == 0).unwrap();

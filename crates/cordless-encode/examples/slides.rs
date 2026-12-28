@@ -94,7 +94,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             frames += 1;
         }
         while Duration::from_millis(10) * beeps <= time {
-            sound.send(&beep(beeps), begin + Duration::from_millis(10) * beeps)?;
+            let _ = sound.send(&beep(beeps), begin + Duration::from_millis(10) * beeps)?;
             beeps += 1;
         }
         while let Some(event) = session.next_event(Duration::ZERO) {
@@ -137,9 +137,9 @@ fn draw(picture: &mut [u8], time: Duration) {
         }
     }
 }
-fn beep(n: u32) -> Vec<i16> {
+fn beep(n: u32) -> Vec<[i16; 2]> {
     (0..441)
-        .flat_map(|i| {
+        .map(|i| {
             let t = (n * 441 + i) as f64 / 44_100.0;
             let v = (t * 880.0 * std::f64::consts::TAU).sin() * 6000.0;
             [if n % 100 < 10 { v as i16 } else { 0 }; 2]
