@@ -7,10 +7,13 @@ use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Media::MediaFoundation::{IMFDXGIDeviceManager, MFCreateDXGIDeviceManager};
 
-pub(super) struct Gpu {
+use crate::Gpu;
+
+pub(super) struct Card {
     pub(super) name: String,
     pub(super) luid: LUID,
     adapter: IDXGIAdapter1,
+    device: Option<ID3D11Device>,
 }
 
 pub(super) struct Device {
@@ -19,8 +22,8 @@ pub(super) struct Device {
     pub(super) manager: IMFDXGIDeviceManager,
 }
 
-impl Gpu {
-    pub(super) fn all() -> Result<Vec<Gpu>> {
+impl Card {
+    pub(super) fn all() -> Result<Vec<Card>> {
         unsafe {
             let factory: IDXGIFactory6 = CreateDXGIFactory1()?;
             let adapters = (0..).map_while(|i| {
@@ -29,50 +32,73 @@ impl Gpu {
                     .EnumAdapterByGpuPreference::<IDXGIAdapter1>(i, order)
                     .ok()
             });
-            let mut gpus = Vec::new();
+            let mut cards = Vec::new();
             for adapter in adapters {
-                let about = adapter.GetDesc1()?;
-                if about.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
-                    continue;
+                let is_software = DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32;
+                if adapter.GetDesc1()?.Flags & is_software == 0 {
+                    cards.push(Card::new(adapter, None)?);
                 }
-                let name = String::from_utf16_lossy(&about.Description);
-                gpus.push(Gpu {
-                    name: name.trim_end_matches('\0').to_owned(),
-                    luid: about.AdapterLuid,
-                    adapter,
-                });
             }
-            Ok(gpus)
+            Ok(cards)
         }
     }
 
+    pub(super) fn of(gpu: &Gpu) -> Result<Card> {
+        unsafe {
+            let adapter = gpu.device.cast::<IDXGIDevice>()?.GetAdapter()?;
+            Card::new(adapter.cast()?, Some(gpu.device.clone()))
+        }
+    }
+
+    fn new(adapter: IDXGIAdapter1, device: Option<ID3D11Device>) -> Result<Card> {
+        let about = unsafe { adapter.GetDesc1()? };
+        let name = String::from_utf16_lossy(&about.Description);
+        Ok(Card {
+            name: name.trim_end_matches('\0').to_owned(),
+            luid: about.AdapterLuid,
+            adapter,
+            device,
+        })
+    }
+
     pub(super) fn open(&self) -> Result<Device> {
-        let (mut device, mut context) = (None, None);
+        let device = match &self.device {
+            Some(device) => device.clone(),
+            None => self.create_device()?,
+        };
         let (mut manager, mut token) = (None, 0);
+        unsafe {
+            MFCreateDXGIDeviceManager(&mut token, &mut manager)?;
+            let manager: IMFDXGIDeviceManager = some(manager)?;
+            manager.ResetDevice(&device, token)?;
+            let context = device.GetImmediateContext()?;
+            Ok(Device {
+                device,
+                context,
+                manager,
+            })
+        }
+    }
+
+    fn create_device(&self) -> Result<ID3D11Device> {
+        let mut device = None;
         unsafe {
             D3D11CreateDevice(
                 &self.adapter,
                 D3D_DRIVER_TYPE_UNKNOWN,
                 HMODULE::default(),
-                D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+                D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
                 None,
                 D3D11_SDK_VERSION,
                 Some(&mut device),
                 None,
-                Some(&mut context),
+                None,
             )?;
-            MFCreateDXGIDeviceManager(&mut token, &mut manager)?;
             let device: ID3D11Device = some(device)?;
-            let manager: IMFDXGIDeviceManager = some(manager)?;
             let _ = device
                 .cast::<ID3D11Multithread>()?
                 .SetMultithreadProtected(true);
-            manager.ResetDevice(&device, token)?;
-            Ok(Device {
-                device,
-                context: some(context)?,
-                manager,
-            })
+            Ok(device)
         }
     }
 }

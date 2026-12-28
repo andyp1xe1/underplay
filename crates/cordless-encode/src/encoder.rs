@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use crate::frame::{Frame, Picture};
 use crate::schedule::{RateLimit, Schedule};
-use crate::{platform, Error, Result};
+use crate::{platform, Error, Gpu, GpuPicture, Result};
 
 /// Encoder settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,9 +48,10 @@ pub(crate) trait Backend {
     fn name(&self) -> &str;
     fn encode(&mut self, picture: &Picture, time: Duration, keyframe: bool) -> Result<()>;
     fn set_bitrate(&mut self, kbps: u32) -> Result<()>;
+    fn gpu(&self) -> Option<Gpu>;
 }
 
-pub(crate) type Open = fn(&Settings, Output) -> Result<Box<dyn Backend>>;
+pub(crate) type Open = fn(&Settings, Option<&Gpu>, Output) -> Result<Box<dyn Backend>>;
 
 // Drivers can list encoders that fail when used, so each is tested first.
 const PROOF_TIME: Duration = Duration::from_secs(3);
@@ -117,6 +118,7 @@ pub struct Encoder {
     shared: Arc<Shared>,
     worker: Option<JoinHandle<()>>,
     name: String,
+    gpu: Option<Gpu>,
     rate: RateLimit,
     screen: (u32, u32),
     start: Instant,
@@ -144,15 +146,17 @@ fn start_with(settings: Settings, open: Open) -> Result<(Encoder, Control, Encod
     let shared = Arc::new(Shared::default());
     let (opened, result) = mpsc::channel();
     let for_worker = shared.clone();
-    let run = move || match open(&settings, output.clone()) {
+    let run = move || match open(&settings, None, output.clone()) {
         Ok(backend) => {
-            let _ = opened.send(Ok(backend.name().to_owned()));
+            let gpu = backend.gpu();
+            let _ = opened.send(Ok((backend.name().to_owned(), gpu.clone())));
             let worker = Worker {
                 shared: for_worker,
                 settings,
                 open,
                 output,
                 backend,
+                gpu,
                 schedule: Schedule::new(),
             };
             worker.run();
@@ -165,7 +169,7 @@ fn start_with(settings: Settings, open: Open) -> Result<(Encoder, Control, Encod
         .name("cordless-encode".into())
         .spawn(run)
         .map_err(|e| Error::Failed(format!("cannot start a thread: {e}")))?;
-    let name = result
+    let (name, gpu) = result
         .recv()
         .unwrap_or_else(|_| Err(Error::Failed("the encoder thread ended".into())))?;
     info!("encoding {}x{} with {name}", screen.0, screen.1);
@@ -174,6 +178,7 @@ fn start_with(settings: Settings, open: Open) -> Result<(Encoder, Control, Encod
         shared,
         worker: Some(worker),
         name,
+        gpu,
         rate,
         screen,
         start,
@@ -191,6 +196,36 @@ impl Encoder {
     /// Scales it to the output size, with black borders if needed. Skips frames if the
     /// encoder is busy and repeats the last one every 200 ms if no new one arrives.
     pub fn push(&mut self, frame: &Frame<'_>, time: Instant) -> Result<()> {
+        let screen = self.screen;
+        self.encode(time, || frame.to_picture(screen))
+    }
+
+    /// Encodes a picture in the background without copying it, captured at [`GpuPicture::time`].
+    ///
+    /// Like [`Encoder::push`], and drops the picture when a newer one has replaced it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidInput`] if the picture was not made for [`Encoder::gpu`].
+    pub fn push_gpu(&mut self, picture: GpuPicture) -> Result<()> {
+        let gpu = self.gpu()?;
+        if !platform::reads(&gpu, &picture) {
+            let message = "the picture was not made for this encoder";
+            return Err(Error::InvalidInput(message.into()));
+        }
+        self.encode(picture.time, || Picture::gpu(picture))
+    }
+
+    /// Returns what the source of the pictures for [`Encoder::push_gpu`] needs to know.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NoGpuInput`] if the encoder does not read graphics memory.
+    pub fn gpu(&self) -> Result<Gpu> {
+        self.gpu.clone().ok_or(Error::NoGpuInput)
+    }
+
+    fn encode(&mut self, time: Instant, picture: impl FnOnce() -> Result<Picture>) -> Result<()> {
         if let Some(e) = &lock(&self.shared.next).failed {
             return Err(e.clone());
         }
@@ -198,7 +233,7 @@ impl Encoder {
         if !self.rate.accept(time) {
             return Ok(());
         }
-        let picture = frame.to_picture(self.screen)?;
+        let picture = picture()?;
         self.shared
             .change(|slot| slot.picture = Some((picture, time)));
         Ok(())
@@ -268,6 +303,7 @@ struct Worker {
     open: Open,
     output: Output,
     backend: Box<dyn Backend>,
+    gpu: Option<Gpu>,
     schedule: Schedule<Picture>,
 }
 
@@ -328,7 +364,7 @@ impl Worker {
 
     fn restart(&mut self, why: &Error) -> Result<()> {
         warn!("{}: {why}; restarting", self.backend.name());
-        self.backend = (self.open)(&self.settings, self.output.clone())?;
+        self.backend = (self.open)(&self.settings, self.gpu.as_ref(), self.output.clone())?;
         self.schedule.request_keyframe();
         Ok(())
     }
@@ -373,10 +409,14 @@ mod tests {
             "fake"
         }
         fn encode(&mut self, p: &Picture, time: Duration, keyframe: bool) -> Result<()> {
-            if p.data[0] == 66 {
+            let Picture::Memory(p) = p else {
+                return Err(Error::NoGpuInput);
+            };
+            let shade = p.data.as_ref()[0];
+            if shade == 66 {
                 return Err(Error::Failed("broken".into()));
             }
-            let frame = vec![keyframe as u8, p.data[0], self.1];
+            let frame = vec![keyframe as u8, shade, self.1];
             self.0.send((frame, time)).unwrap();
             Ok(())
         }
@@ -387,9 +427,12 @@ mod tests {
             self.1 = (kbps / 100) as u8;
             Ok(())
         }
+        fn gpu(&self) -> Option<Gpu> {
+            None
+        }
     }
 
-    fn fake(settings: &Settings, output: Output) -> Result<Box<dyn Backend>> {
+    fn fake(settings: &Settings, _: Option<&Gpu>, output: Output) -> Result<Box<dyn Backend>> {
         Ok(Box::new(FakeBackend(
             output,
             (settings.bitrate_kbps / 100) as u8,
@@ -412,7 +455,8 @@ mod tests {
             shared: Arc::default(),
             settings: settings(),
             open: fake,
-            backend: fake(&settings(), output.clone()).unwrap(),
+            backend: fake(&settings(), None, output.clone()).unwrap(),
+            gpu: None,
             output,
             schedule: Schedule::new(),
         };
@@ -462,6 +506,9 @@ mod tests {
         fn set_bitrate(&mut self, _: u32) -> Result<()> {
             Ok(())
         }
+        fn gpu(&self) -> Option<Gpu> {
+            None
+        }
     }
 
     #[test]
@@ -473,7 +520,7 @@ mod tests {
         let silent = |e: Option<Error>| prove(&|_| Ok(Box::new(Silent(e.clone()))));
         assert_eq!(silent(None), Err(failed("no output")));
         assert_eq!(silent(Some(failed("gone"))), Err(failed("gone")));
-        let not_h264 = prove(&|output| fake(&settings(), output));
+        let not_h264 = prove(&|output| fake(&settings(), None, output));
         assert_eq!(not_h264, Err(failed("output is not Annex B H.264")));
         let h264 = prove(&|output| {
             let frame = vec![0, 0, 0, 1, 0x67];
@@ -508,7 +555,7 @@ mod tests {
     #[test]
     fn stops_when_the_encoder_cannot_restart() {
         let (_, mut w) = worker();
-        w.open = |_, _| Err(Error::NoEncoder("gone".into()));
+        w.open = |_, _, _| Err(Error::NoEncoder("gone".into()));
         let result = w.step(new(66, 0), Instant::now());
         assert_eq!(result, Err(Error::NoEncoder("gone".into())));
     }
@@ -542,7 +589,7 @@ mod tests {
             bitrate_kbps: 4000,
             keyframe_every: 300,
         };
-        let mut e = platform::open(&settings, output).unwrap();
+        let mut e = platform::open(&settings, None, output).unwrap();
         println!("{}", e.name());
         for i in 0..60u64 {
             let (w, h) = if i < 30 { (800, 600) } else { (1920, 1080) };
@@ -599,7 +646,7 @@ mod tests {
             bitrate_kbps: 6000,
             keyframe_every: 300,
         };
-        let mut e = platform::open(&settings, output).unwrap();
+        let mut e = platform::open(&settings, None, output).unwrap();
         let mut seed = 1u32;
         let noise: Vec<Picture> = (0..4)
             .map(|_| {

@@ -16,32 +16,45 @@ use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITH
 
 use crate::encoder::{prove, Backend, Output, Settings};
 use crate::frame::Picture;
-use crate::{Error, Result};
+use crate::{Error, Gpu, GpuPicture, Result};
 use convert::Converter;
-use gpu::Gpu;
+use gpu::Card;
 use transform::Transform;
 
-pub(crate) fn open(settings: &Settings, output: Output) -> Result<Box<dyn Backend>> {
+pub(crate) fn reads(gpu: &Gpu, picture: &GpuPicture) -> bool {
+    let owner = unsafe { picture.memory.texture.GetDevice() };
+    owner.is_ok_and(|device| device == gpu.device)
+}
+
+pub(crate) fn open(
+    settings: &Settings,
+    gpu: Option<&Gpu>,
+    output: Output,
+) -> Result<Box<dyn Backend>> {
     let _runtime = Runtime::start().map_err(|e| Error::NoEncoder(e.to_string()))?;
-    let gpus = Gpu::all().map_err(|e| Error::NoEncoder(e.to_string()))?;
+    let cards = match gpu {
+        Some(gpu) => Card::of(gpu).map(|card| vec![card]),
+        None => Card::all(),
+    };
+    let cards = cards.map_err(|e| Error::NoEncoder(e.to_string()))?;
     let mut tried = Vec::new();
-    for gpu in gpus {
-        let encoders = match transform::encoders(&gpu) {
+    for card in cards {
+        let encoders = match transform::encoders(&card) {
             Ok(found) if !found.is_empty() => found,
             Ok(_) => {
-                tried.push(format!("{}: no H.264 encoder", gpu.name));
+                tried.push(format!("{}: no H.264 encoder", card.name));
                 continue;
             }
             Err(e) => {
-                tried.push(format!("{}: {e}", gpu.name));
+                tried.push(format!("{}: {e}", card.name));
                 continue;
             }
         };
         for (encoder, name) in encoders {
-            let name = format!("{name}, {}", gpu.name);
+            let name = format!("{name}, {}", card.name);
             let start = |output| -> Result<Box<dyn Backend>> {
                 Ok(Box::new(Encoder::new(
-                    &encoder, &gpu, &name, settings, output,
+                    &encoder, &card, &name, settings, output,
                 )?))
             };
             match prove(settings, start).and_then(|()| start(output.clone())) {
@@ -79,6 +92,7 @@ impl Drop for Runtime {
 
 struct Encoder {
     name: String,
+    gpu: Gpu,
     converter: Converter,
     transform: Transform,
     _runtime: Runtime,
@@ -87,7 +101,7 @@ struct Encoder {
 impl Encoder {
     fn new(
         encoder: &IMFActivate,
-        gpu: &Gpu,
+        card: &Card,
         name: &str,
         settings: &Settings,
         output: Output,
@@ -96,12 +110,15 @@ impl Encoder {
             move |e: windows::core::Error| Error::Failed(format!("{step}: {e}"))
         };
         let runtime = Runtime::start().map_err(failed("Media Foundation"))?;
-        let device = gpu.open().map_err(failed("Direct3D 11"))?;
+        let device = card.open().map_err(failed("Direct3D 11"))?;
         let transform =
             Transform::new(encoder, &device, settings, output).map_err(failed("encoder setup"))?;
         let converter = Converter::new(&device, settings).map_err(failed("converter setup"))?;
         Ok(Encoder {
             name: name.to_owned(),
+            gpu: Gpu {
+                device: device.device,
+            },
             converter,
             transform,
             _runtime: runtime,
@@ -130,6 +147,10 @@ impl Backend for Encoder {
 
     fn set_bitrate(&mut self, kbps: u32) -> Result<()> {
         self.transform.set_bitrate(kbps)
+    }
+
+    fn gpu(&self) -> Option<Gpu> {
+        Some(self.gpu.clone())
     }
 }
 
@@ -174,17 +195,17 @@ mod tests {
             keyframe_every: 15,
         };
         let (output, _encoded) = std::sync::mpsc::channel();
-        for gpu in Gpu::all().unwrap() {
-            println!("{}", gpu.name);
-            for (encoder, name) in transform::encoders(&gpu).unwrap() {
+        for card in Card::all().unwrap() {
+            println!("{}", card.name);
+            for (encoder, name) in transform::encoders(&card).unwrap() {
                 let proof = prove(&settings, |output| {
                     Ok(Box::new(Encoder::new(
-                        &encoder, &gpu, &name, &settings, output,
+                        &encoder, &card, &name, &settings, output,
                     )?))
                 });
                 println!("  {name}: {proof:?}");
             }
         }
-        drop(open(&settings, output).unwrap());
+        drop(open(&settings, None, output).unwrap());
     }
 }

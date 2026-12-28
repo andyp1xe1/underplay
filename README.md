@@ -7,6 +7,7 @@ from Linux and Windows.
 |---|---|---|---|
 | [`cordless-send`](crates/cordless-send) | Discovery, pairing, H.264 and PCM streaming | yes | yes |
 | [`cordless-encode`](crates/cordless-encode) | Hardware H.264 encoding | yes | yes |
+| [`cordless-gpu`](crates/cordless-gpu) | Pictures in graphics memory, shared by the crates | yes | yes |
 | [`cordless-sound`](crates/cordless-sound) | PCM conversion to 44.1 kHz stereo | yes | yes |
 | [`cordless-storage`](crates/cordless-storage) | Storage of saved data: directory, memory or custom | yes | yes |
 | [`cordless-source`](crates/cordless-source) | Pictures and sound of virtual or existing screens and speakers | yes | virtual speakers |
@@ -17,7 +18,7 @@ The API is unstable.
 ## Requirements
 
 - Rust 1.85, or 1.89 for `cordless-source`
-- `cordless-encode` on Linux: GStreamer with the plugins from `gst-plugins-bad`, and a GPU with
+- `cordless-encode` on Linux: GStreamer 1.24 or later with the plugins from `gst-plugins-bad`, and a GPU with
   VA-API or NVENC H.264 encoding
 - `cordless-encode` on Windows: Windows 10 1709 or later, and a GPU driver with an H.264 encoder
 - `cordless-source` on Linux: PipeWire, and its headers and libclang to build. Screens also need a

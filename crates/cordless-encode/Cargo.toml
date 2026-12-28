@@ -7,12 +7,14 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+cordless-gpu = { path = "../cordless-gpu" }
 log = "0.4"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gstreamer = "0.25"
-gstreamer-app = "0.25"
-gstreamer-video = "0.25"
+gstreamer-allocators = "0.25"
+gstreamer-app = { version = "0.25", features = ["v1_24"] }
+gstreamer-video = { version = "0.25", features = ["v1_24"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-core = "0.62"

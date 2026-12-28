@@ -13,12 +13,13 @@
 ```
 
 The application passes the data on, including the keyframe and bitrate requests from `send` to
-`encode`. The crates do not depend on each other, except `send` on `storage`.
+`encode`. The crates do not depend on each other, except `send` on `storage`, and `encode` on `gpu`.
 
 | Crate | Input | Depends on | Status |
 |---|---|---|---|
 | `cordless-send` | H.264, 44.1 kHz stereo PCM | `storage` | Linux, Windows |
-| `cordless-encode` | BGRA or RGBA frames | | Linux, Windows |
+| `cordless-encode` | BGRA or RGBA frames, or pictures in graphics memory | `gpu` | Linux, Windows |
+| `cordless-gpu` | | | Types only: Linux, Windows |
 | `cordless-sound` | PCM | | Linux, Windows |
 | `cordless-storage` | Bytes | | Linux, Windows |
 | `cordless-source` | Virtual or existing screens and speakers | | Linux. Windows: virtual speakers |
@@ -140,9 +141,16 @@ trait Backend {
 - The newest frame waits for the encoder behind a lock, because a newer one replaces it.
 - Encoders are tested with three frames before use, because drivers can list encoders that do
   not work.
-- Letterboxing runs on the CPU. The AMD VA-API scaler leaves borders uninitialized.
+- There are two inputs. `Frame` is copied once, with borders added, and uploaded. `GpuPicture` is
+  used directly. Conversion, scaling, repeating, keyframes and restarts are the same for both.
+- `Encoder::gpu` describes what the encoder reads: DMA-BUF layouts on Linux, the Direct3D device on
+  Windows. A restart keeps the device, because the source continues to deliver pictures for it.
+- The encoder holds a `GpuPicture` until a newer one replaces it. The source gets its memory back
+  when it is dropped.
+- The AMD VA-API scaler writes borders as zeros, which is green in NV12. Borders of a `GpuPicture`
+  are therefore drawn in RGB first. Without borders, this step does nothing.
+- NVENC on Linux does not read graphics memory yet, and converts colours on the CPU.
 - The last frame is repeated every 200 ms when the input is static.
-- Frames are copied through system memory. GPU buffer input is planned.
 
 ## cordless-source
 

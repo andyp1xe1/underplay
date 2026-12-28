@@ -16,7 +16,7 @@ use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Variant::VARIANT;
 use windows_core::IUnknownImpl;
 
-use super::gpu::{some, Device, Gpu};
+use super::gpu::{some, Card, Device};
 use super::{pointer, video_type};
 use crate::encoder::{Output, Settings};
 use crate::progress::{Limits, Progress, Signal};
@@ -34,7 +34,7 @@ const PROFILES: [u32; 2] = [
 const NAL_IDR: u8 = 5;
 const NAL_SPS: u8 = 7;
 
-pub(super) fn encoders(gpu: &Gpu) -> Result<Vec<(IMFActivate, String)>> {
+pub(super) fn encoders(card: &Card) -> Result<Vec<(IMFActivate, String)>> {
     let kind = |subtype| MFT_REGISTER_TYPE_INFO {
         guidMajorType: MFMediaType_Video,
         guidSubtype: subtype,
@@ -45,8 +45,10 @@ pub(super) fn encoders(gpu: &Gpu) -> Result<Vec<(IMFActivate, String)>> {
         let mut only = None;
         MFCreateAttributes(&mut only, 1)?;
         let only = some(only)?;
-        let luid =
-            std::slice::from_raw_parts((&raw const gpu.luid).cast::<u8>(), size_of_val(&gpu.luid));
+        let luid = std::slice::from_raw_parts(
+            (&raw const card.luid).cast::<u8>(),
+            size_of_val(&card.luid),
+        );
         only.SetBlob(&MFT_ENUM_ADAPTER_LUID, luid)?;
         MFTEnum2(
             MFT_CATEGORY_VIDEO_ENCODER,

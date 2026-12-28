@@ -3,6 +3,7 @@
 use std::mem::ManuallyDrop;
 
 use windows::core::{Interface, Result};
+use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Media::MediaFoundation::*;
@@ -10,7 +11,7 @@ use windows::Win32::Media::MediaFoundation::*;
 use super::gpu::{make, some, Device};
 use super::video_type;
 use crate::encoder::Settings;
-use crate::frame::{Format, Picture};
+use crate::frame::{with_borders, Format, Picture, Pixels};
 
 const SURFACES: (u32, u32) = (4, 16);
 
@@ -26,9 +27,8 @@ pub(super) struct Converter {
 }
 
 struct Source {
-    kind: (u32, u32, Format),
-    texture: ID3D11Texture2D,
-    view: ID3D11VideoProcessorInputView,
+    size: (u32, u32),
+    upload: Option<(Format, ID3D11Texture2D)>,
     formats: ID3D11VideoProcessorEnumerator,
     processor: ID3D11VideoProcessor,
 }
@@ -59,26 +59,53 @@ impl Converter {
     }
 
     pub(super) fn convert(&mut self, picture: &Picture) -> Result<IMFSample> {
-        let kind = (picture.width, picture.height, picture.format);
-        let source = match self.source.take().filter(|s| s.kind == kind) {
+        let size = match picture {
+            Picture::Memory(p) => (p.width, p.height),
+            Picture::Gpu(p) => (p.width, p.height),
+        };
+        let mut source = match self.source.take().filter(|s| s.size == size) {
             Some(source) => source,
-            None => self.source(kind)?,
+            None => self.source(size)?,
+        };
+        let texture = match picture {
+            Picture::Memory(p) => self.upload(p, &mut source)?,
+            Picture::Gpu(p) => p.memory.texture.clone(),
         };
         unsafe {
-            let data = picture.data.as_ptr().cast();
-            let row = picture.width * 4;
-            self.context
-                .UpdateSubresource(&source.texture, 0, None, data, row, 0);
             let sample = self.surfaces.AllocateSample()?;
             let buffer: IMFDXGIBuffer = sample.GetBufferByIndex(0)?.cast()?;
             let surface: ID3D11Texture2D = make(|iid, out| buffer.GetResource(iid, out))?;
-            self.draw(&source, &surface, buffer.GetSubresourceIndex()?)?;
+            let index = buffer.GetSubresourceIndex()?;
+            self.draw(&source, &texture, &surface, index)?;
             self.source = Some(source);
             Ok(sample)
         }
     }
 
-    unsafe fn draw(&self, source: &Source, surface: &ID3D11Texture2D, index: u32) -> Result<()> {
+    fn upload(&self, picture: &Pixels, source: &mut Source) -> Result<ID3D11Texture2D> {
+        let known = source.upload.take().filter(|u| u.0 == picture.format);
+        let texture = match known {
+            Some((_, texture)) => texture,
+            None => self.texture(source.size, picture.format)?,
+        };
+        let data = picture.data.as_ref().as_ptr().cast();
+        let row = picture.width * 4;
+        unsafe {
+            self.context
+                .UpdateSubresource(&texture, 0, None, data, row, 0);
+        }
+        source.upload = Some((picture.format, texture.clone()));
+        Ok(texture)
+    }
+
+    unsafe fn draw(
+        &self,
+        source: &Source,
+        texture: &ID3D11Texture2D,
+        surface: &ID3D11Texture2D,
+        index: u32,
+    ) -> Result<()> {
+        let input = self.input_view(texture, &source.formats)?;
         let target = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
             ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2DARRAY,
             Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
@@ -92,7 +119,7 @@ impl Converter {
         let mut view = None;
         let mut stream = D3D11_VIDEO_PROCESSOR_STREAM {
             Enable: true.into(),
-            pInputSurface: ManuallyDrop::new(Some(source.view.clone())),
+            pInputSurface: ManuallyDrop::new(Some(input)),
             ..Default::default()
         };
         let streams = std::slice::from_ref(&stream);
@@ -108,8 +135,7 @@ impl Converter {
         drawn
     }
 
-    fn source(&self, kind: (u32, u32, Format)) -> Result<Source> {
-        let (width, height, format) = kind;
+    fn source(&self, size: (u32, u32)) -> Result<Source> {
         let rate = DXGI_RATIONAL {
             Numerator: self.fps,
             Denominator: 1,
@@ -117,13 +143,60 @@ impl Converter {
         let content = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
             InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
             InputFrameRate: rate,
-            InputWidth: width,
-            InputHeight: height,
+            InputWidth: size.0,
+            InputHeight: size.1,
             OutputFrameRate: rate,
             OutputWidth: self.size.0,
             OutputHeight: self.size.1,
             Usage: D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
         };
+        let shown = self.without_borders(size);
+        let black = D3D11_VIDEO_COLOR {
+            Anonymous: D3D11_VIDEO_COLOR_0 {
+                RGBA: D3D11_VIDEO_COLOR_RGBA {
+                    A: 1.0,
+                    ..Default::default()
+                },
+            },
+        };
+        unsafe {
+            let formats = self.video_device.CreateVideoProcessorEnumerator(&content)?;
+            let processor = self.video_device.CreateVideoProcessor(&formats, 0)?;
+            let rgb = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+            let yuv = DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709;
+            let context = &self.video_context;
+            context.VideoProcessorSetStreamColorSpace1(&processor, 0, rgb);
+            context.VideoProcessorSetOutputColorSpace1(&processor, yuv);
+            context.VideoProcessorSetStreamAutoProcessingMode(&processor, 0, false);
+            context.VideoProcessorSetStreamDestRect(&processor, 0, true, Some(&shown));
+            context.VideoProcessorSetOutputBackgroundColor(&processor, false, &black);
+            Ok(Source {
+                size,
+                upload: None,
+                formats,
+                processor,
+            })
+        }
+    }
+
+    fn without_borders(&self, size: (u32, u32)) -> RECT {
+        let full = with_borders(size, self.size);
+        let scaled = |part: u32, full: u32, output: u32| {
+            (u64::from(part) * u64::from(output) / u64::from(full)) as i32 & !1
+        };
+        let width = scaled(size.0, full.0, self.size.0);
+        let height = scaled(size.1, full.1, self.size.1);
+        let left = ((self.size.0 as i32 - width) / 2) & !1;
+        let top = ((self.size.1 as i32 - height) / 2) & !1;
+        RECT {
+            left,
+            top,
+            right: left + width,
+            bottom: top + height,
+        }
+    }
+
+    fn texture(&self, (width, height): (u32, u32), format: Format) -> Result<ID3D11Texture2D> {
         let texture = D3D11_TEXTURE2D_DESC {
             Width: width,
             Height: height,
@@ -142,6 +215,19 @@ impl Converter {
             CPUAccessFlags: 0,
             MiscFlags: 0,
         };
+        let mut made = None;
+        unsafe {
+            self.device
+                .CreateTexture2D(&texture, None, Some(&mut made))?;
+        }
+        some(made)
+    }
+
+    fn input_view(
+        &self,
+        texture: &ID3D11Texture2D,
+        formats: &ID3D11VideoProcessorEnumerator,
+    ) -> Result<ID3D11VideoProcessorInputView> {
         let input = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
             FourCC: 0,
             ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
@@ -152,32 +238,117 @@ impl Converter {
                 },
             },
         };
-        let (mut made, mut view) = (None, None);
+        let mut view = None;
         unsafe {
-            let formats = self.video_device.CreateVideoProcessorEnumerator(&content)?;
-            let processor = self.video_device.CreateVideoProcessor(&formats, 0)?;
-            let rgb = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
-            let yuv = DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709;
-            let context = &self.video_context;
-            context.VideoProcessorSetStreamColorSpace1(&processor, 0, rgb);
-            context.VideoProcessorSetOutputColorSpace1(&processor, yuv);
-            context.VideoProcessorSetStreamAutoProcessingMode(&processor, 0, false);
-            self.device
-                .CreateTexture2D(&texture, None, Some(&mut made))?;
-            let texture: ID3D11Texture2D = some(made)?;
             self.video_device.CreateVideoProcessorInputView(
-                &texture,
-                &formats,
+                texture,
+                formats,
                 &input,
                 Some(&mut view),
             )?;
-            Ok(Source {
-                kind,
-                texture,
-                view: some(view)?,
-                formats,
-                processor,
-            })
+        }
+        some(view)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    use super::super::gpu::Card;
+    use super::super::transform::encoders;
+    use super::super::Runtime;
+    use super::*;
+    use crate::{Frame, GpuPicture};
+
+    const STEPS: usize = 32;
+    const OUTPUT: (u32, u32) = (1280, 720);
+
+    fn greys(width: usize, height: usize) -> Vec<u8> {
+        let row = (0..width).flat_map(|x| [(x * STEPS / width * 8) as u8; 4]);
+        row.collect::<Vec<u8>>().repeat(height)
+    }
+
+    unsafe fn middle_row(converter: &Converter, sample: &IMFSample) -> (Vec<u8>, Vec<u8>) {
+        let buffer: IMFDXGIBuffer = sample.GetBufferByIndex(0).unwrap().cast().unwrap();
+        let surface: ID3D11Texture2D = make(|iid, out| buffer.GetResource(iid, out)).unwrap();
+        let mut about = D3D11_TEXTURE2D_DESC::default();
+        surface.GetDesc(&mut about);
+        about.ArraySize = 1;
+        about.Usage = D3D11_USAGE_STAGING;
+        about.BindFlags = 0;
+        about.MiscFlags = 0;
+        about.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+        let mut copy = None;
+        let device = &converter.device;
+        device
+            .CreateTexture2D(&about, None, Some(&mut copy))
+            .unwrap();
+        let copy = copy.unwrap();
+        let index = buffer.GetSubresourceIndex().unwrap();
+        let context = &converter.context;
+        context.CopySubresourceRegion(&copy, 0, 0, 0, 0, &surface, index, None);
+        let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+        context
+            .Map(&copy, 0, D3D11_MAP_READ, 0, Some(&mut map))
+            .unwrap();
+        let (stride, height) = (map.RowPitch as usize, about.Height as usize);
+        let data = std::slice::from_raw_parts(map.pData.cast::<u8>(), stride * height * 3 / 2);
+        let width = OUTPUT.0 as usize;
+        let row = |at: usize| data[at * stride..][..width].to_vec();
+        let middle = OUTPUT.1 as usize / 2;
+        let rows = (row(middle), row(height + middle / 2));
+        context.Unmap(&copy, 0);
+        rows
+    }
+
+    #[test]
+    #[ignore]
+    fn converts_both_kinds_of_memory_on_real_hardware() {
+        let _runtime = Runtime::start().unwrap();
+        let settings = Settings {
+            width: OUTPUT.0,
+            height: OUTPUT.1,
+            fps: 30,
+            bitrate_kbps: 6000,
+            keyframe_every: 15,
+        };
+        let can_encode = |card: &Card| encoders(card).is_ok_and(|found| !found.is_empty());
+        for card in Card::all().unwrap().into_iter().filter(can_encode) {
+            let device = card.open().unwrap();
+            let mut converter = Converter::new(&device, &settings).unwrap();
+            let in_use = Arc::new(());
+            for (width, shown) in [(1280, 0..1280), (960, 160..1120), (1280, 0..1280)] {
+                let pixels = greys(width as usize, 720);
+                let frame = Frame::new(&pixels, width, 720, Format::Bgra);
+                let texture = converter.texture((width, 720), Format::Bgra).unwrap();
+                let data = pixels.as_ptr().cast();
+                unsafe {
+                    let context = &converter.context;
+                    context.UpdateSubresource(&texture, 0, None, data, width * 4, 0);
+                }
+                let memory = cordless_gpu::Memory { texture };
+                let size = (width, 720);
+                let picture = GpuPicture::new(memory, size, Instant::now(), in_use.clone());
+                let pictures = [frame.to_picture(OUTPUT), Picture::gpu(picture)];
+                for picture in pictures {
+                    let sample = converter.convert(&picture.unwrap()).unwrap();
+                    let (luma, colour) = unsafe { middle_row(&converter, &sample) };
+                    let step = shown.len() / STEPS;
+                    for n in 0..STEPS {
+                        let wanted = 16 + (n * 8 * 219 + 127) / 255;
+                        let got = luma[shown.start + n * step + step / 2] as usize;
+                        assert!(got.abs_diff(wanted) <= 2, "{}: {n}: {got}", card.name);
+                    }
+                    for x in (0..luma.len()).filter(|&x| x + 4 < shown.start || x > shown.end + 4) {
+                        let pixel = (luma[x], colour[x]);
+                        assert_eq!(pixel, (16, 128), "{}: {x}", card.name);
+                    }
+                }
+            }
+            assert_eq!(Arc::strong_count(&in_use), 1);
+            println!("{}", card.name);
         }
     }
 }

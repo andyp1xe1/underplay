@@ -44,6 +44,7 @@ mod platform;
 mod progress;
 mod schedule;
 
+pub use cordless_gpu::{Gpu, GpuPicture};
 pub use encoder::{start, Control, Encoded, Encoder, Options};
 pub use frame::{Format, Frame};
 
@@ -57,6 +58,8 @@ pub enum Error {
     Failed(String),
     /// Invalid argument.
     InvalidInput(String),
+    /// The encoder does not read graphics memory.
+    NoGpuInput,
 }
 
 /// Result with this crate's [`Error`].
@@ -68,6 +71,7 @@ impl std::fmt::Display for Error {
             Error::NoEncoder(tried) => write!(f, "no working hardware video encoder ({tried})"),
             Error::Failed(why) => write!(f, "the video encoder failed: {why}"),
             Error::InvalidInput(why) => f.write_str(why),
+            Error::NoGpuInput => f.write_str("the encoder does not read graphics memory"),
         }
     }
 }
