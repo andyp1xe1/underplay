@@ -119,6 +119,7 @@ pub struct Encoder {
     name: String,
     rate: RateLimit,
     screen: (u32, u32),
+    start: Instant,
 }
 
 /// Starts the first hardware encoder that works.
@@ -136,6 +137,7 @@ pub fn start(options: Options) -> Result<(Encoder, Control, Encoded)> {
 
 #[allow(clippy::disallowed_methods)]
 fn start_with(settings: Settings, open: Open) -> Result<(Encoder, Control, Encoded)> {
+    let start = Instant::now();
     let (output, encoded) = mpsc::channel();
     let screen = (settings.width, settings.height);
     let rate = RateLimit::new(settings.fps);
@@ -174,8 +176,13 @@ fn start_with(settings: Settings, open: Open) -> Result<(Encoder, Control, Encod
         name,
         rate,
         screen,
+        start,
     };
-    Ok((encoder, control, Encoded(encoded)))
+    let encoded = Encoded {
+        frames: encoded,
+        start,
+    };
+    Ok((encoder, control, encoded))
 }
 
 impl Encoder {
@@ -183,10 +190,11 @@ impl Encoder {
     ///
     /// Scales it to the output size, with black borders if needed. Skips frames if the
     /// encoder is busy and repeats the last one every 200 ms if no new one arrives.
-    pub fn push(&mut self, frame: &Frame<'_>, time: Duration) -> Result<()> {
+    pub fn push(&mut self, frame: &Frame<'_>, time: Instant) -> Result<()> {
         if let Some(e) = &lock(&self.shared.next).failed {
             return Err(e.clone());
         }
+        let time = time.saturating_duration_since(self.start);
         if !self.rate.accept(time) {
             return Ok(());
         }
@@ -220,13 +228,17 @@ impl Control {
 /// Encoded frames of an [`Encoder`], in Annex B format, with their capture times.
 ///
 /// Waits for the next frame. Ends when the encoder is dropped or fails.
-pub struct Encoded(mpsc::Receiver<(Vec<u8>, Duration)>);
+pub struct Encoded {
+    frames: mpsc::Receiver<(Vec<u8>, Duration)>,
+    start: Instant,
+}
 
 impl Iterator for Encoded {
-    type Item = (Vec<u8>, Duration);
+    type Item = (Vec<u8>, Instant);
 
-    fn next(&mut self) -> Option<(Vec<u8>, Duration)> {
-        self.0.recv().ok()
+    fn next(&mut self) -> Option<(Vec<u8>, Instant)> {
+        let (h264, time) = self.frames.recv().ok()?;
+        Some((h264, self.start + time))
     }
 }
 
@@ -482,7 +494,7 @@ mod tests {
         let (mut e, control, mut encoded) = start_with(settings(), fake).unwrap();
         assert_eq!(e.name(), "fake");
         let data = [1; 16 * 16 * 4];
-        let time = Duration::from_millis(7);
+        let time = Instant::now();
         e.push(&Frame::new(&data, 16, 16, Format::Bgra), time)
             .unwrap();
         assert_eq!(encoded.next(), Some((vec![1, 1, 60], time)));
@@ -490,7 +502,7 @@ mod tests {
         assert_eq!(encoded.next().unwrap().0, [1, 1, 60]);
         let repeated = encoded.next().unwrap();
         assert_eq!(repeated.0, [0, 1, 60]);
-        assert!(repeated.1 >= Duration::from_millis(200));
+        assert!(repeated.1 >= time + Duration::from_millis(200));
         drop(e);
         assert_eq!(encoded.next(), None);
     }

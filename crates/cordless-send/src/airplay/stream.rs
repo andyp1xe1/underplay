@@ -8,11 +8,10 @@ use super::time::{Timeline, Timestamp};
 use super::video::{parameter_packet, AccessUnit, Parameters};
 use super::{audio, video};
 
-// Media further off the schedule restarts it.
 const MAX_LATE: Duration = Duration::from_millis(100);
 const MAX_EARLY: Duration = Duration::from_secs(1);
-// A restart is audible, so video cannot cause one this long after the last sound.
-const SOUND_KEEPS_SCHEDULE: Duration = Duration::from_millis(500);
+// Changing the delay is audible, so it is kept until sound has stopped for this long.
+const SOUND_STOPPED: Duration = Duration::from_millis(500);
 
 const SYNC_EVERY: Duration = Duration::from_secs(1);
 const MIN_AUDIO_LEAD: Duration = Duration::from_millis(5);
@@ -22,47 +21,32 @@ const SCHEDULE_TOLERANCE: Duration = Duration::from_millis(1);
 
 #[derive(Default)]
 pub(crate) struct Schedule {
-    start: Option<(Instant, Duration)>,
+    delay: Duration,
     last_sound: Option<Instant>,
 }
 
 impl Schedule {
-    pub(crate) fn sound(&mut self, time: Duration, now: Instant) -> Instant {
+    pub(crate) fn sound(&mut self, time: Instant, now: Instant) -> Instant {
+        self.reset_after_silence(now);
         self.last_sound = Some(now);
-        self.follow_or_restart(time, now)
-    }
-
-    pub(crate) fn video(&mut self, time: Duration, now: Instant) -> Instant {
-        let has_sound = self
-            .last_sound
-            .is_some_and(|at| now.saturating_duration_since(at) < SOUND_KEEPS_SCHEDULE);
-        match self.planned(time).filter(|_| has_sound) {
-            Some(at) => {
-                let earliest = now.checked_sub(MAX_LATE).unwrap_or(now);
-                at.clamp(earliest, now + MAX_EARLY)
-            }
-            None => self.follow_or_restart(time, now),
+        let late = now.saturating_duration_since(time + self.delay);
+        if late > MAX_LATE {
+            self.delay += late;
         }
+        (time + self.delay).min(now + MAX_EARLY)
     }
 
-    fn planned(&self, time: Duration) -> Option<Instant> {
-        let (at, start) = self.start?;
-        Some(match time.checked_sub(start) {
-            Some(after) => at + after,
-            None => at.checked_sub(start - time).unwrap_or(at),
-        })
+    pub(crate) fn video(&mut self, time: Instant, now: Instant) -> Instant {
+        self.reset_after_silence(now);
+        let earliest = now.checked_sub(MAX_LATE).unwrap_or(now);
+        (time + self.delay).clamp(earliest, now + MAX_EARLY)
     }
 
-    fn follow_or_restart(&mut self, time: Duration, now: Instant) -> Instant {
-        let planned = self.planned(time).filter(|&at| {
-            let late = now.saturating_duration_since(at);
-            let early = at.saturating_duration_since(now);
-            late <= MAX_LATE && early <= MAX_EARLY
-        });
-        planned.unwrap_or_else(|| {
-            self.start = Some((now, time));
-            now
-        })
+    fn reset_after_silence(&mut self, now: Instant) {
+        let silence = self.last_sound.map(|at| now.saturating_duration_since(at));
+        if silence.is_none_or(|silence| silence >= SOUND_STOPPED) {
+            self.delay = Duration::ZERO;
+        }
     }
 }
 
@@ -241,40 +225,38 @@ mod tests {
     }
 
     #[test]
-    fn schedule_restarts_when_frames_are_far_off() {
+    fn late_sound_delays_video() {
         let start = Instant::now();
+        let at = |n| start + ms(n);
         let mut s = Schedule::default();
-        let mut captured = |time, now| s.video(ms(time), start + ms(now)) - start;
-        assert_eq!(captured(5000, 0), ms(0));
-        assert_eq!(captured(5033, 80), ms(33));
-        assert_eq!(captured(5066, 20), ms(66));
-        assert_eq!(captured(5100, 201), ms(201));
-        assert_eq!(captured(5133, 201), ms(234));
-        assert_eq!(captured(7000, 300), ms(300));
+        assert_eq!(s.sound(at(0), at(80)), at(0));
+        assert_eq!(s.video(at(10), at(80)), at(10));
+        assert_eq!(s.sound(at(50), at(350)), at(350));
+        assert_eq!(s.sound(at(60), at(360)), at(360));
+        assert_eq!(s.video(at(60), at(370)), at(360));
+        assert_eq!(s.video(at(800), at(859)), at(1100));
+        assert_eq!(s.video(at(800), at(860)), at(800));
     }
 
     #[test]
     fn late_video_does_not_move_sound() {
         let start = Instant::now();
         let mut s = Schedule::default();
-        assert_eq!(s.video(ms(0), start), start);
         for now in (0..3000).step_by(10) {
             let at = start + ms(now);
-            assert_eq!(s.sound(ms(now), at), at);
+            assert_eq!(s.sound(at, at), at);
             let behind = now / 2;
-            let shown = s.video(ms(now - behind), at);
-            assert_eq!(shown, at - ms(behind.min(100)));
+            assert_eq!(s.video(at - ms(behind), at), at - ms(behind.min(100)));
         }
     }
 
     #[test]
-    fn video_restarts_the_schedule_after_sound_stops() {
-        let start = Instant::now();
+    fn media_from_the_future_is_shown_within_a_second() {
+        let now = Instant::now();
         let mut s = Schedule::default();
-        s.sound(ms(0), start);
-        assert_eq!(s.video(ms(100), start + ms(499)), start + ms(399));
-        assert_eq!(s.video(ms(100), start + ms(500)), start + ms(500));
-        assert_eq!(s.sound(ms(200), start + ms(600)), start + ms(600));
+        assert_eq!(s.video(now + ms(900), now), now + ms(900));
+        assert_eq!(s.video(now + ms(5000), now), now + ms(1000));
+        assert_eq!(s.sound(now + ms(5000), now), now + ms(1000));
     }
 
     #[test]

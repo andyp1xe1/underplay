@@ -73,6 +73,7 @@ struct World {
 }
 
 struct Caster {
+    begin: std::time::Instant,
     session: Session,
     video: RefCell<Video>,
     sound: RefCell<Sound>,
@@ -150,6 +151,7 @@ impl World {
                 Ok(Step::Done(format)) => {
                     let (session, video, sound) = parts.open(format?, true, None);
                     return Ok(Caster {
+                        begin: Instant::now().into_std(),
                         session,
                         video: video.into(),
                         sound: sound.into(),
@@ -179,7 +181,7 @@ impl World {
 
 impl Caster {
     fn send(&self, h264: &[u8], time: Duration) -> Result<Sent> {
-        self.video.borrow_mut().send(h264, time)
+        self.video.borrow_mut().send(h264, self.begin + time)
     }
 
     fn events(&self) -> Vec<Event> {
@@ -204,7 +206,7 @@ impl Caster {
                 if at > time {
                     break;
                 }
-                let _ = self.sound.borrow_mut().send(&pcm(sound), at);
+                let _ = self.sound.borrow_mut().send(&pcm(sound), self.begin + at);
                 sound += 1;
             }
         }
@@ -612,7 +614,11 @@ fn rejects_invalid_input() {
         assert_eq!(video(&frame(1), 5), Ok(Sent::Dropped));
         assert_eq!(video(&keyframe(), 10), Ok(Sent::Queued));
         assert_eq!(video(&frame(1), 10), invalid);
-        assert!(caster.sound.borrow_mut().send(&[0; 3], ms(1)).is_err());
+        assert!(caster
+            .sound
+            .borrow_mut()
+            .send(&[0; 3], caster.begin)
+            .is_err());
     });
 }
 
@@ -940,8 +946,8 @@ fn works_over_real_sockets() {
         let time = FRAME * n;
         std::thread::sleep(time.saturating_sub(start.elapsed()));
         let picture = if n == 0 { keyframe() } else { frame(1) };
-        let _ = video.send(&picture, time).unwrap();
-        sound.send(&[1; 2910], time).unwrap();
+        let _ = video.send(&picture, start + time).unwrap();
+        sound.send(&[1; 2910], start + time).unwrap();
     }
     assert_eq!(
         session.next_event(Duration::from_secs(5)),

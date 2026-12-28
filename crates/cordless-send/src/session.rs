@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::error::TrySendError;
 use tokio_util::sync::CancellationToken;
@@ -115,8 +115,8 @@ pub struct Video {
     asks: mpsc::Sender<Event>,
     keyframe_needed: Arc<AtomicBool>,
     format: VideoFormat,
-    last: Option<Duration>,
-    asked: Option<Duration>,
+    last: Option<Instant>,
+    asked: Option<Instant>,
 }
 
 impl Video {
@@ -129,8 +129,7 @@ impl Video {
     ///
     /// - Annex B, with SPS and PPS in every keyframe.
     /// - No B-frames.
-    /// - `time` is the capture time, strictly increasing, on the same clock as
-    ///   [`Sound::send`].
+    /// - `time` is the capture time. It must increase, and be at most 1 s in the future.
     ///
     /// Receivers need at least 5 frames per second. Repeat the last frame if the
     /// picture is static.
@@ -138,7 +137,7 @@ impl Video {
     /// # Errors
     ///
     /// [`ErrorKind::InvalidInput`] or [`ErrorKind::Ended`].
-    pub fn send(&mut self, h264: &[u8], time: Duration) -> Result<Sent> {
+    pub fn send(&mut self, h264: &[u8], time: Instant) -> Result<Sent> {
         if self.queue.is_closed() {
             return Err(ended());
         }
@@ -180,13 +179,13 @@ pub struct Sound {
 impl Sound {
     /// Queues 44.1 kHz stereo sound as interleaved 16-bit samples. Never blocks.
     ///
-    /// `time` is the capture time of the first sample. Audio sent before the first
-    /// video frame is dropped. `cordless-sound` converts other formats.
+    /// `time` is the capture time of the first sample, at most 1 s in the future. Audio sent
+    /// before the first video frame is dropped. `cordless-sound` converts other formats.
     ///
     /// # Errors
     ///
     /// [`ErrorKind::InvalidInput`] or [`ErrorKind::Ended`].
-    pub fn send(&mut self, samples: &[i16], time: Duration) -> Result<()> {
+    pub fn send(&mut self, samples: &[i16], time: Instant) -> Result<()> {
         if self.queue.is_closed() {
             return Err(ended());
         }
@@ -213,6 +212,7 @@ fn ended() -> Error {
 mod tests {
     use super::*;
     use crate::testing::h264::{frame, keyframe};
+    use std::sync::LazyLock;
 
     const FORMAT: VideoFormat = VideoFormat {
         width: 1920,
@@ -227,7 +227,8 @@ mod tests {
     }
 
     fn send(video: &mut Video, h264: &[u8], time: u64) -> std::result::Result<Sent, ErrorKind> {
-        video.send(h264, ms(time)).map_err(|e| e.kind())
+        static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+        video.send(h264, *START + ms(time)).map_err(|e| e.kind())
     }
 
     #[test]
@@ -278,7 +279,7 @@ mod tests {
         let (_session, mut video, mut sound) = parts.open(FORMAT, true, None);
         drop(inbox);
         assert_eq!(send(&mut video, &keyframe(), 1), Err(ErrorKind::Ended));
-        let error = sound.send(&[0; 2], ms(1)).unwrap_err();
+        let error = sound.send(&[0; 2], Instant::now()).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Ended);
     }
 }

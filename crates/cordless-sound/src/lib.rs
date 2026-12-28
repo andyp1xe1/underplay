@@ -1,16 +1,17 @@
 //! Converts 16-bit PCM to 44.1 kHz stereo.
 //!
 //! ```
-//! use std::time::Duration;
+//! use std::time::Instant;
 //! use cordless_sound::{Converter, Format};
 //!
 //! let mut converter = Converter::new(Format { sample_rate: 48_000, channels: 1 })?;
-//! let sound = converter.convert(&[0; 480], Duration::ZERO);
-//! assert_eq!(sound.time, Duration::ZERO);
+//! let captured = Instant::now();
+//! let sound = converter.convert(&[0; 480], captured);
+//! assert_eq!(sound.time, captured);
 //! # Ok::<(), cordless_sound::UnsupportedFormat>(())
 //! ```
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Output sample rate in Hz.
 pub const SAMPLE_RATE: u32 = 44_100;
@@ -18,7 +19,7 @@ pub const SAMPLE_RATE: u32 = 44_100;
 const TAPS: usize = 32;
 const LOWPASS: f64 = 0.95;
 
-const MAX_GAP: f64 = 0.05;
+const MAX_GAP: Duration = Duration::from_millis(50);
 
 /// Input format. Samples are interleaved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,8 +54,8 @@ impl std::error::Error for UnsupportedFormat {}
 pub struct Sound {
     /// Interleaved 44.1 kHz stereo.
     pub samples: Vec<i16>,
-    /// Time of the first sample.
-    pub time: Duration,
+    /// Capture time of the first sample.
+    pub time: Instant,
 }
 
 /// Converts one stream.
@@ -65,7 +66,7 @@ pub struct Converter {
     filters: Vec<[f32; TAPS]>,
     input: Vec<[f32; 2]>,
     at: u64,
-    start: f64,
+    start: Option<Instant>,
     received: u64,
     converted: u64,
 }
@@ -89,15 +90,15 @@ impl Converter {
             filters: (0..phases).filter(|_| from != to).map(filter).collect(),
             input: Vec::new(),
             at: 0,
-            start: 0.0,
+            start: None,
             received: 0,
             converted: 0,
         };
-        converter.restart(0.0);
+        converter.restart(None);
         Ok(converter)
     }
 
-    fn restart(&mut self, start: f64) {
+    fn restart(&mut self, start: Option<Instant>) {
         let lead = if self.filters.is_empty() {
             0
         } else {
@@ -109,24 +110,27 @@ impl Converter {
     }
 
     /// Converts samples captured from `time` on. The output lags by up to 16 samples.
-    pub fn convert(&mut self, pcm: &[i16], time: Duration) -> Sound {
-        let expected = self.start + self.received as f64 / self.format.sample_rate as f64;
-        let time = time.as_secs_f64();
-        if self.received == 0 || (time - expected).abs() > MAX_GAP {
-            self.restart(time);
+    pub fn convert(&mut self, pcm: &[i16], time: Instant) -> Sound {
+        let expected = self
+            .start
+            .map(|start| start + length(self.received, self.format.sample_rate));
+        let follows = expected.is_some_and(|at| {
+            let late = time.saturating_duration_since(at);
+            let early = at.saturating_duration_since(time);
+            late.max(early) <= MAX_GAP
+        });
+        if !follows {
+            self.restart(Some(time));
         }
         let channels = self.format.channels as usize;
         let samples = pcm.chunks_exact(channels);
         self.received += samples.len() as u64;
         let stereo = samples.map(|s| [s[0] as f32, s[channels - 1] as f32]);
         self.input.extend(stereo);
-        let time = self.start + self.converted as f64 / SAMPLE_RATE as f64;
+        let time = self.start.unwrap_or(time) + length(self.converted, SAMPLE_RATE);
         let samples = self.resample();
         self.converted += samples.len() as u64 / 2;
-        Sound {
-            samples,
-            time: Duration::from_secs_f64(time),
-        }
+        Sound { samples, time }
     }
 
     fn resample(&mut self) -> Vec<i16> {
@@ -175,6 +179,10 @@ fn blackman_sinc(offset: f64, cutoff: f64) -> [f32; TAPS] {
     factors.map(|f| (f / sum) as f32)
 }
 
+fn length(samples: u64, rate: u32) -> Duration {
+    Duration::from_secs_f64(samples as f64 / rate as f64)
+}
+
 fn gcd(a: u64, b: u64) -> u64 {
     if b == 0 {
         a
@@ -185,6 +193,8 @@ fn gcd(a: u64, b: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::disallowed_methods)]
+
     use super::*;
 
     fn format(sample_rate: u32, channels: u8) -> Format {
@@ -208,7 +218,7 @@ mod tests {
     fn leaves_44_100_hz_stereo_unchanged() {
         let pcm = sine(SAMPLE_RATE, 0.1);
         let mut c = Converter::new(format(SAMPLE_RATE, 2)).unwrap();
-        let time = Duration::from_secs(1);
+        let time = Instant::now();
         let expected = Sound {
             samples: pcm.clone(),
             time,
@@ -220,14 +230,14 @@ mod tests {
     fn resamples_without_audible_error() {
         for (rate, piece) in [(48_000, 480), (48_000, 1023), (96_000, 960), (32_000, 7)] {
             let mut c = Converter::new(format(rate, 2)).unwrap();
+            let start = Instant::now();
             let (mut out, mut done) = (Vec::new(), 0);
             for pcm in sine(rate, 1.0).chunks(piece * 2) {
-                let time = Duration::from_secs_f64(done as f64 / rate as f64);
-                let sound = c.convert(pcm, time);
+                let sound = c.convert(pcm, start + length(done, rate));
                 let expected = out.len() as f64 / 2.0 / SAMPLE_RATE as f64;
-                assert!((sound.time.as_secs_f64() - expected).abs() < 1e-6);
+                assert!(((sound.time - start).as_secs_f64() - expected).abs() < 1e-6);
                 out.extend(sound.samples);
-                done += pcm.len() / 2;
+                done += pcm.len() as u64 / 2;
             }
             assert!(out.len() > 2 * 44_000, "{}", out.len());
             for (i, s) in out.chunks_exact(2).enumerate().skip(100) {
@@ -245,12 +255,14 @@ mod tests {
     #[test]
     fn duplicates_mono_and_restarts_after_gaps() {
         let mut c = Converter::new(format(SAMPLE_RATE, 1)).unwrap();
-        let sound = c.convert(&[7, 8], Duration::ZERO);
+        let start = Instant::now();
+        let sound = c.convert(&[7, 8], start);
         assert_eq!(sound.samples, [7, 7, 8, 8]);
-        let sound = c.convert(&[9], Duration::from_millis(40));
-        assert!(sound.time < Duration::from_millis(1));
-        let sound = c.convert(&[9], Duration::from_secs(2));
-        assert_eq!(sound.time, Duration::from_secs(2));
+        let sound = c.convert(&[9], start + Duration::from_millis(40));
+        assert!(sound.time < start + Duration::from_millis(1));
+        for time in [start + Duration::from_secs(2), start] {
+            assert_eq!(c.convert(&[9], time).time, time);
+        }
     }
 
     #[test]

@@ -89,12 +89,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             draw(&mut picture, time);
             encoder.push(
                 &Frame::new(&picture, W as u32, H as u32, Format::Bgra),
-                time,
+                begin + time,
             )?;
             frames += 1;
         }
         while Duration::from_millis(10) * beeps <= time {
-            sound.send(&beep(beeps), Duration::from_millis(10) * beeps)?;
+            sound.send(&beep(beeps), begin + Duration::from_millis(10) * beeps)?;
             beeps += 1;
         }
         while let Some(event) = session.next_event(Duration::ZERO) {

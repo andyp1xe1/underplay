@@ -36,16 +36,22 @@ pub(crate) enum Datagram {
 #[derive(Default)]
 struct Blocks {
     pending: Vec<u8>,
+    start: Option<Instant>,
     pts: u64,
 }
 
 impl Blocks {
-    fn push(&mut self, pcm: &[i16], time: Duration) -> Vec<(u64, Vec<u8>)> {
+    fn push(&mut self, pcm: &[i16], time: Instant) -> Vec<(u64, Instant, Vec<u8>)> {
+        let mut start = *self.start.get_or_insert(time);
         let pending = (self.pending.len() / 4) as u64;
-        let expected = samples_to_duration(self.pts + pending);
-        if time.abs_diff(expected) > MAX_SOUND_GAP {
+        let expected = start + samples_to_duration(self.pts + pending);
+        let late = time.saturating_duration_since(expected);
+        let early = expected.saturating_duration_since(time);
+        if late.max(early) > MAX_SOUND_GAP {
             self.pending.clear();
-            self.pts = (time.as_secs_f64() * SAMPLE_RATE as f64).round() as u64;
+            start = start.min(time);
+            self.start = Some(start);
+            self.pts = ((time - start).as_secs_f64() * SAMPLE_RATE as f64).round() as u64;
         }
         self.pending
             .extend(pcm.iter().flat_map(|s| s.to_le_bytes()));
@@ -57,7 +63,7 @@ impl Blocks {
             .map(|block| {
                 let pts = self.pts;
                 self.pts += FRAME_SAMPLES as u64;
-                (pts, block)
+                (pts, start + samples_to_duration(pts), block)
             })
             .collect()
     }
@@ -114,7 +120,7 @@ impl<'a> Sending<'a> {
     pub(crate) fn video(
         &mut self,
         unit: AccessUnit,
-        time: Duration,
+        time: Instant,
         timeline: &Timeline,
         now: Instant,
     ) {
@@ -137,12 +143,12 @@ impl<'a> Sending<'a> {
         }
     }
 
-    pub(crate) fn sound(&mut self, pcm: &[i16], time: Duration, timeline: &Timeline, now: Instant) {
+    pub(crate) fn sound(&mut self, pcm: &[i16], time: Instant, timeline: &Timeline, now: Instant) {
         let Some(audio) = self.audio.as_mut().filter(|_| self.live) else {
             return;
         };
-        for (pts, block) in self.blocks.push(pcm, time) {
-            let captured = self.schedule.sound(samples_to_duration(pts), now);
+        for (pts, time, block) in self.blocks.push(pcm, time) {
+            let captured = self.schedule.sound(time, now);
             if let Some(packets) = audio.packets(pts, &block, captured, now, timeline) {
                 self.datagrams.extend(packets.sync.map(Datagram::Sync));
                 self.datagrams
@@ -261,7 +267,7 @@ mod tests {
 
         fn video(&self, s: &mut Sending<'_>, data: &[u8], at: u64) {
             let unit = AccessUnit::parse(data).unwrap();
-            s.video(unit, ms(at), &self.line, self.start + ms(at));
+            s.video(unit, self.start + ms(at), &self.line, self.start + ms(at));
         }
 
         fn write_all(&self, s: &mut Sending<'_>, at: u64) -> Vec<u8> {
@@ -338,11 +344,11 @@ mod tests {
         let (t, mut b) = (Test::new(), bitrate());
         let mut s = t.sending(&mut b);
         let block = [5; FRAME_SAMPLES * 2];
-        s.sound(&block, ms(0), &t.line, t.start);
+        s.sound(&block, t.start, &t.line, t.start);
         assert_eq!(s.next_datagram(t.start), None);
         t.video(&mut s, &keyframe(), 0);
         t.write_all(&mut s, 0);
-        s.sound(&block.repeat(10), ms(0), &t.line, t.start);
+        s.sound(&block.repeat(10), t.start, &t.line, t.start);
         let mut sent = |at| {
             let now = t.start + ms(at);
             let datagrams: Vec<_> = std::iter::from_fn(|| s.next_datagram(now)).collect();
@@ -358,15 +364,19 @@ mod tests {
 
     #[test]
     fn sound_is_cut_into_blocks() {
+        let start = Instant::now();
         let mut b = Blocks::default();
         let mut pts = |samples: usize, at| {
-            let blocks = b.push(&vec![1; samples * 2], ms(at));
-            assert!(blocks.iter().all(|(_, d)| d.len() == FRAME_BYTES));
-            blocks.iter().map(|(pts, _)| *pts).collect::<Vec<_>>()
+            let blocks = b.push(&vec![1; samples * 2], start + ms(at));
+            assert!(blocks.iter().all(|(_, _, d)| d.len() == FRAME_BYTES));
+            let times = blocks.iter().map(|(pts, at, _)| (*pts, *at - start));
+            times.collect::<Vec<_>>()
         };
+        let block = |pts, from| (pts, ms(from) + samples_to_duration(pts));
         assert_eq!(pts(351, 1000), []);
-        assert_eq!(pts(1, 1008), [44_100]);
-        assert_eq!(pts(800, 1010), [44_452, 44_804]);
-        assert_eq!(pts(352, 3000), [132_300]);
+        assert_eq!(pts(1, 1008), [block(0, 1000)]);
+        assert_eq!(pts(800, 1010), [block(352, 1000), block(704, 1000)]);
+        assert_eq!(pts(352, 3000), [block(88_200, 1000)]);
+        assert_eq!(pts(352, 500), [block(0, 500)]);
     }
 }

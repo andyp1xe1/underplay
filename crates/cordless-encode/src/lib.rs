@@ -8,17 +8,17 @@
 //! Other platforms return [`Error::NoEncoder`]. There is no software fallback.
 //!
 //! ```no_run
-//! # use std::time::Duration;
+//! # use std::time::Instant;
 //! use cordless_encode::{start, Format, Frame, Options};
 //!
 //! let (mut encoder, _control, encoded) = start(Options::default())?;
 //! std::thread::spawn(|| {
 //!     for (h264, time) in encoded {
-//!         println!("{} bytes at {time:?}", h264.len());
+//!         println!("{} bytes captured {:?} ago", h264.len(), time.elapsed());
 //!     }
 //! });
 //! # let pixels = vec![0u8; 1280 * 720 * 4];
-//! encoder.push(&Frame::new(&pixels, 1280, 720, Format::Bgra), Duration::ZERO)?;
+//! encoder.push(&Frame::new(&pixels, 1280, 720, Format::Bgra), Instant::now())?;
 //! # Ok::<(), cordless_encode::Error>(())
 //! ```
 

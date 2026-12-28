@@ -118,12 +118,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     while let Some(picture) = pictures.next()? {
         let time = Duration::from_secs(1) * (sent + dropped) / fps;
         std::thread::sleep((began + time).saturating_duration_since(Instant::now()));
-        match video.send(&picture, time)? {
+        match video.send(&picture, began + time)? {
             Sent::Queued => sent += 1,
             Sent::Dropped => dropped += 1,
         }
         while Duration::from_millis(10) * heard <= time {
-            sound.send(&beep(heard), Duration::from_millis(10) * heard)?;
+            sound.send(&beep(heard), began + Duration::from_millis(10) * heard)?;
             heard += 1;
         }
         while let Some(event) = session.next_event(Duration::ZERO) {

@@ -106,7 +106,7 @@ fn main() -> Result<()> {
                 skipped += 1;
             } else {
                 let frame = Frame::new(&pixels, picture.width, picture.height, Format::Bgra);
-                encoder.push(&frame, time)?;
+                encoder.push(&frame, begin + time)?;
                 last = Some(time);
             }
             while let Some(event) = session.next_event(Duration::ZERO) {
@@ -157,7 +157,7 @@ fn play_sound(mut decoder: Decoder, mut sound: Sound, begin: Instant) {
         let samples = chunk.chunks_exact(2);
         let samples: Vec<i16> = samples.map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
         sleep_until(begin + time);
-        if sound.send(&samples, time).is_err() {
+        if sound.send(&samples, begin + time).is_err() {
             return;
         }
         time += SOUND_CHUNK;

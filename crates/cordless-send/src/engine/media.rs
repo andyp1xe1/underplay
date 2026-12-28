@@ -27,8 +27,8 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 const CLOSE_GRACE: Duration = Duration::from_millis(250);
 
 pub(crate) enum Item {
-    Video(AccessUnit, Duration),
-    Sound(Vec<i16>, Duration),
+    Video(AccessUnit, Instant),
+    Sound(Vec<i16>, Instant),
 }
 
 struct Output<'a> {
@@ -69,7 +69,7 @@ async fn wait(changed: &Notify, deadline: Option<Instant>) {
 
 async fn take_input(
     output: &Output<'_>,
-    first: (AccessUnit, Duration),
+    first: (AccessUnit, Instant),
     inbox: &mut mpsc::Receiver<Item>,
     shared: &Shared,
 ) -> StopReason {

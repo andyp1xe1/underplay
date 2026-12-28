@@ -5,7 +5,7 @@
 //! `cordless-sound` converts other sound formats.
 //!
 //! ```no_run
-//! use std::time::Duration;
+//! use std::time::{Duration, Instant};
 //! use cordless_send::{connect, find, Code, Event, CancellationToken, Options, Prompts};
 //!
 //! struct Terminal;
@@ -21,7 +21,7 @@
 //!     }
 //! }
 //!
-//! # fn next_frame() -> (Vec<u8>, Duration) { unimplemented!() }
+//! # fn next_frame() -> (Vec<u8>, Instant) { unimplemented!() }
 //! # fn main() -> cordless_send::Result<()> {
 //! let cancel = CancellationToken::new(); // `cancel.cancel()` works from any thread
 //! let receiver = find("Living Room", Duration::from_secs(10), &cancel)?;
