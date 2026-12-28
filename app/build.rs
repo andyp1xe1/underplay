@@ -1,18 +1,21 @@
 use cxx_qt_build::{CxxQtBuilder, QmlFile, QmlModule};
 
-const PAGES: [&str; 7] = [
+const FILES: [&str; 10] = [
     "qml/Main.qml",
-    "qml/Choose.qml",
     "qml/Code.qml",
+    "qml/Device.qml",
+    "qml/Devices.qml",
     "qml/Glyph.qml",
+    "qml/Header.qml",
     "qml/Push.qml",
-    "qml/Showing.qml",
+    "qml/Round.qml",
+    "qml/Rows.qml",
     "qml/Spinner.qml",
 ];
 
 fn main() {
     let style = QmlFile::from("qml/Style.qml").singleton(true);
-    let module = QmlModule::new("cordless").qml_files(PAGES).qml_file(style);
+    let module = QmlModule::new("cordless").qml_files(FILES).qml_file(style);
     CxxQtBuilder::new_qml_module(module)
         .files(["src/app.rs"])
         .build();

@@ -3,26 +3,44 @@ import cordless
 
 Item {
     id: glyph
-    property string kind: "TV"
-    readonly property bool isMac: kind === "Mac"
-    implicitWidth: 26
-    implicitHeight: 24
-    Rectangle {
-        x: glyph.isMac ? 3 : 1
-        y: 3
-        width: glyph.isMac ? 20 : 24
-        height: 14
-        radius: 2.5
+    property string kind
+    property color ink: Style.quiet
+    width: 28
+    height: 22
+
+    component Frame: Rectangle {
         color: "transparent"
-        border.width: 1.8
-        border.color: Style.quiet
+        radius: 2.5
+        border.width: 1.7
+        border.color: glyph.ink
     }
-    Rectangle {
-        x: glyph.isMac ? 0 : 8
-        y: 19
-        width: glyph.isMac ? 26 : 10
-        height: 2
-        radius: 1
-        color: Style.quiet
+    component Solid: Rectangle {
+        radius: 2.5
+        color: glyph.ink
+    }
+
+    Item {
+        visible: glyph.kind === "TV" || glyph.kind === "Apple TV"
+        Frame { x: 2; y: 2; width: 24; height: 14 }
+        Solid { x: 9; y: 18.5; width: 10; height: 1.8 }
+    }
+    Item {
+        visible: glyph.kind === "Mac"
+        Frame { x: 4; y: 2; width: 20; height: 14 }
+        Solid { x: 1; y: 18.5; width: 26; height: 1.8 }
+    }
+    Item {
+        visible: glyph.kind === "second"
+        Frame { x: 0; y: 7; width: 12; height: 10 }
+        Solid { x: 14; y: 3; width: 14; height: 14 }
+    }
+    Item {
+        visible: glyph.kind === "this"
+        Solid { x: 3; y: 3; width: 22; height: 15 }
+    }
+    Item {
+        visible: glyph.kind === "window"
+        Frame { x: 2; y: 2; width: 24; height: 17 }
+        Solid { x: 6.5; y: 6.5; width: 11; height: 8; radius: 1.5 }
     }
 }

@@ -12,15 +12,13 @@ mod bridge {
         #[qml_element]
         #[qml_singleton]
         #[qproperty(QList_QVariant, receivers)]
-        #[qproperty(QString, page)]
-        #[qproperty(QString, what)]
-        #[qproperty(QString, current)]
-        #[qproperty(QString, status)]
-        #[qproperty(QString, failed)]
-        #[qproperty(QString, problem)]
+        #[qproperty(QString, opened)]
+        #[qproperty(QString, target)]
+        #[qproperty(QString, mode)]
+        #[qproperty(QString, phase)]
+        #[qproperty(QString, note)]
+        #[qproperty(bool, is_on, cxx_name = "isOn")]
         #[qproperty(bool, is_pin, cxx_name = "isPin")]
-        #[qproperty(bool, is_checking, cxx_name = "isChecking")]
-        #[qproperty(bool, is_stopping, cxx_name = "isStopping")]
         #[qproperty(bool, is_dark, cxx_name = "isDark")]
         #[qproperty(QString, accent)]
         type App = super::AppState;
@@ -29,13 +27,19 @@ mod bridge {
         fn begin(self: Pin<&mut App>);
 
         #[qinvokable]
-        fn show(self: Pin<&mut App>, name: &QString);
+        fn open(self: Pin<&mut App>, name: &QString);
+
+        #[qinvokable]
+        fn back(self: Pin<&mut App>);
+
+        #[qinvokable]
+        fn choose(self: Pin<&mut App>, mode: &QString);
+
+        #[qinvokable]
+        fn turn(self: Pin<&mut App>, on: bool);
 
         #[qinvokable]
         fn enter(self: Pin<&mut App>, code: &QString);
-
-        #[qinvokable]
-        fn stop(self: Pin<&mut App>);
     }
 
     impl cxx_qt::Threading for App {}
@@ -43,16 +47,27 @@ mod bridge {
 
 use std::pin::Pin;
 
-use cordless_send::{watch, CancellationToken, Code, Receiver};
+use cordless_send::{watch, Answer, CancellationToken, Code, Receiver};
+use cordless_storage::{Directory, Storage};
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QList, QString, QStringList, QVariant};
 
 use crate::show::{Problem, Show, Step, What};
 use crate::style;
 
-const CHOOSE: &str = "choose";
+const IDLE: &str = "idle";
+const CONNECTING: &str = "connecting";
+const APPROVAL: &str = "approval";
 const CODE: &str = "code";
+const CHOOSING: &str = "choosing";
 const SHOWING: &str = "showing";
+const INTERRUPTED: &str = "interrupted";
+const STOPPING: &str = "stopping";
+
+const SECOND: &str = "second";
+const THIS: &str = "this";
+const WINDOW: &str = "window";
+const SAVED_MODE: &str = "mode";
 
 pub struct Look {
     pub is_dark: Option<bool>,
@@ -61,40 +76,40 @@ pub struct Look {
 
 pub struct AppState {
     receivers: QList<QVariant>,
-    page: QString,
-    what: QString,
-    current: QString,
-    status: QString,
-    failed: QString,
-    problem: QString,
+    opened: QString,
+    target: QString,
+    mode: QString,
+    phase: QString,
+    note: QString,
+    is_on: bool,
     is_pin: bool,
-    is_checking: bool,
-    is_stopping: bool,
     is_dark: bool,
     accent: QString,
     found: Vec<Receiver>,
     watching: CancellationToken,
     show: Option<Show>,
+    answer: Option<Answer>,
+    next: Option<String>,
 }
 
 impl Default for AppState {
     fn default() -> AppState {
         AppState {
             receivers: QList::default(),
-            page: CHOOSE.into(),
-            what: "second".into(),
-            current: QString::default(),
-            status: QString::default(),
-            failed: QString::default(),
-            problem: QString::default(),
+            opened: QString::default(),
+            target: QString::default(),
+            mode: name(saved_mode()).into(),
+            phase: IDLE.into(),
+            note: QString::default(),
+            is_on: false,
             is_pin: true,
-            is_checking: false,
-            is_stopping: false,
             is_dark: false,
             accent: QString::default(),
             found: Vec::new(),
             watching: CancellationToken::new(),
             show: None,
+            answer: None,
+            next: None,
         }
     }
 }
@@ -142,76 +157,134 @@ impl bridge::App {
         self.set_receivers(shown);
     }
 
-    fn show(mut self: Pin<&mut Self>, name: &QString) {
-        let wanted = name.to_string();
-        let receiver = self.found.iter().find(|r| r.name() == wanted).cloned();
-        let Some(receiver) = receiver.filter(|_| self.show.is_none()) else {
-            return;
+    fn open(mut self: Pin<&mut Self>, name: &QString) {
+        self.as_mut().set_note(QString::default());
+        self.as_mut().set_opened(name.clone());
+        if self.is_on && self.target != *name {
+            self.act(name.to_string());
+        }
+    }
+
+    fn back(self: Pin<&mut Self>) {
+        self.set_opened(QString::default());
+    }
+
+    fn choose(mut self: Pin<&mut Self>, mode: &QString) {
+        self.as_mut().set_mode(mode.clone());
+        if let Some(show) = &self.show {
+            show.change(what(&mode.to_string()));
+        }
+        if let Some(storage) = Directory::for_app("cordless") {
+            let _ = storage.save(SAVED_MODE, mode.to_string().as_bytes());
+        }
+    }
+
+    fn turn(mut self: Pin<&mut Self>, on: bool) {
+        self.as_mut().set_is_on(on);
+        self.as_mut().set_note(QString::default());
+        self.as_mut().rust_mut().next = None;
+        let opened = self.opened.to_string();
+        if !on {
+            self.end();
+        } else if !opened.is_empty() {
+            self.act(opened);
+        }
+    }
+
+    fn enter(mut self: Pin<&mut Self>, code: &QString) {
+        if let Some(answer) = self.as_mut().rust_mut().answer.take() {
+            answer.send(code.to_string());
+            self.set_phase(CONNECTING.into());
+        }
+    }
+
+    fn end(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_mut().answer = None;
+        if let Some(show) = &self.show {
+            show.stop();
+            self.set_phase(STOPPING.into());
+        }
+    }
+
+    fn act(mut self: Pin<&mut Self>, name: String) {
+        if self.show.is_some() {
+            self.as_mut().rust_mut().next = Some(name);
+            return self.end();
+        }
+        let receiver = self.found.iter().find(|r| r.name() == name).cloned();
+        let Some(receiver) = receiver else {
+            return self.ended(Some(Problem("Not found".into())));
         };
-        let what = match self.what.to_string().as_str() {
-            "this" => What::ThisScreen,
-            "window" => What::Window,
-            _ => What::SecondScreen,
-        };
-        self.as_mut().set_failed(QString::default());
-        self.as_mut().set_current(name.clone());
-        self.as_mut().set_status("Connecting".into());
+        self.as_mut().set_target(name.into());
+        self.as_mut().set_phase(CONNECTING.into());
         let thread = self.qt_thread();
-        let show = Show::start(receiver, what, move |step| {
+        let mode = what(&self.mode.to_string());
+        let show = Show::start(receiver, mode, move |step| {
             let _ = thread.queue(move |app| app.step(step));
         });
         self.rust_mut().show = Some(show);
     }
 
-    fn enter(mut self: Pin<&mut Self>, code: &QString) {
-        if let Some(show) = &self.show {
-            show.enter(code.to_string());
-            self.as_mut().set_is_checking(true);
+    fn step(mut self: Pin<&mut Self>, step: Step) {
+        if let Step::Ended(problem) = step {
+            return self.ended(problem);
         }
-    }
-
-    fn stop(mut self: Pin<&mut Self>) {
-        if let Some(show) = &mut self.as_mut().rust_mut().show {
-            show.stop();
-        } else {
+        if self.phase == STOPPING.into() {
             return;
         }
-        self.set_is_stopping(true);
-    }
-
-    fn step(mut self: Pin<&mut Self>, step: Step) {
-        match step {
-            Step::Waiting => self.set_status("Choose Accept if it asks".into()),
-            Step::Code(code) => {
-                self.as_mut().set_is_checking(false);
+        let phase = match step {
+            Step::Waiting => APPROVAL,
+            Step::Code(code, answer) => {
                 self.as_mut().set_is_pin(code == Code::Pin);
-                self.set_page(CODE.into());
+                self.as_mut().rust_mut().answer = Some(answer);
+                CODE
             }
-            Step::Choosing => {
-                self.as_mut().set_page(CHOOSE.into());
-                self.set_status("Opening the screen".into());
+            Step::Choosing => CHOOSING,
+            Step::Interrupted => INTERRUPTED,
+            Step::Showing(what) => {
+                self.as_mut().set_mode(name(what).into());
+                SHOWING
             }
-            Step::Showing => {
-                self.as_mut().set_status(QString::default());
-                self.set_page(SHOWING.into());
-            }
-            Step::Interrupted => self.set_status("Connection lost. Trying again".into()),
-            Step::Ended(problem) => self.ended(problem),
-        }
+            Step::Ended(_) => return,
+        };
+        self.set_phase(phase.into());
     }
 
     fn ended(mut self: Pin<&mut Self>, problem: Option<Problem>) {
-        self.as_mut().rust_mut().show = None;
-        if let Some(Problem(problem)) = problem {
-            let current = self.current.clone();
-            self.as_mut().set_problem(problem.into());
-            self.as_mut().set_failed(current);
+        let mut state = self.as_mut().rust_mut();
+        (state.show, state.answer) = (None, None);
+        let next = state.next.take();
+        self.as_mut().set_target(QString::default());
+        self.as_mut().set_phase(IDLE.into());
+        if let Some(next) = next {
+            return self.act(next);
         }
-        self.as_mut().set_is_checking(false);
-        self.as_mut().set_is_stopping(false);
-        self.as_mut().set_current(QString::default());
-        self.set_page(CHOOSE.into());
+        let Problem(note) = problem.unwrap_or(Problem(String::new()));
+        self.as_mut().set_note(note.into());
+        self.set_is_on(false);
     }
+}
+
+fn what(mode: &str) -> What {
+    match mode {
+        THIS => What::ThisScreen,
+        WINDOW => What::Window,
+        _ => What::SecondScreen,
+    }
+}
+
+fn name(what: What) -> &'static str {
+    match what {
+        What::SecondScreen => SECOND,
+        What::ThisScreen => THIS,
+        What::Window => WINDOW,
+    }
+}
+
+fn saved_mode() -> What {
+    let storage = Directory::for_app("cordless");
+    let saved = storage.and_then(|s| s.load(SAVED_MODE).ok().flatten());
+    what(&String::from_utf8_lossy(&saved.unwrap_or_default()))
 }
 
 fn kind(model: Option<&str>) -> &str {
@@ -224,7 +297,7 @@ fn kind(model: Option<&str>) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::kind;
+    use super::*;
 
     #[test]
     fn names_the_kinds_of_receivers() {
@@ -232,5 +305,13 @@ mod tests {
         assert_eq!(kind(Some("Mac15,6")), "Mac");
         assert_eq!(kind(Some("OLED55C1")), "TV");
         assert_eq!(kind(None), "TV");
+    }
+
+    #[test]
+    fn every_mode_has_a_name() {
+        for mode in [What::SecondScreen, What::ThisScreen, What::Window] {
+            assert_eq!(what(name(mode)), mode);
+        }
+        assert_eq!(what(""), What::SecondScreen);
     }
 }
