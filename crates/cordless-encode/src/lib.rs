@@ -77,3 +77,9 @@ impl std::fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+#[cfg(test)]
+fn hardware() -> std::sync::MutexGuard<'static, ()> {
+    static IN_USE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    IN_USE.lock().unwrap_or_else(|e| e.into_inner())
+}

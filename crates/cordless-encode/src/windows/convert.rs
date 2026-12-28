@@ -306,6 +306,7 @@ mod tests {
     #[test]
     #[ignore]
     fn converts_both_kinds_of_memory_on_real_hardware() {
+        let _hardware = crate::hardware();
         let _runtime = Runtime::start().unwrap();
         let settings = Settings {
             width: OUTPUT.0,

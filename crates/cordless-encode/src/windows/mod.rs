@@ -186,6 +186,7 @@ mod tests {
     #[test]
     #[ignore]
     fn reports_every_encoder() {
+        let _hardware = crate::hardware();
         let _runtime = Runtime::start().unwrap();
         let settings = Settings {
             width: 1920,

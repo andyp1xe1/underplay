@@ -520,6 +520,7 @@ mod tests {
     #[test]
     #[ignore]
     fn keeps_the_brightness_on_real_hardware() {
+        let _hardware = crate::hardware();
         let (output, encoded) = mpsc::channel();
         let mut encoder = open(&settings(1280, 720), None, output).unwrap();
         let pixels = greys(1280, 720);
@@ -531,6 +532,7 @@ mod tests {
     #[test]
     #[ignore]
     fn encodes_graphics_memory_on_real_hardware() {
+        let _hardware = crate::hardware();
         let (output, encoded) = mpsc::channel();
         let mut encoder = open(&settings(1280, 720), None, output).unwrap();
         let Some(gpu) = encoder.gpu() else {

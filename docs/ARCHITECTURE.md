@@ -151,6 +151,8 @@ trait Backend {
   are therefore drawn in RGB first. Without borders, this step does nothing.
 - NVENC on Linux does not read graphics memory yet, and converts colours on the CPU.
 - The last frame is repeated every 200 ms when the input is static.
+- A picture that comes too soon waits, and is replaced only by a newer one. The last picture before
+  the input becomes static is therefore always encoded, even if its time is older than the one before.
 
 ## cordless-source
 

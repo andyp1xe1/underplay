@@ -3,7 +3,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::frame::{Frame, Picture};
-use crate::schedule::{RateLimit, Schedule};
+use crate::schedule::Schedule;
 use crate::{platform, Error, Gpu, GpuPicture, Result};
 
 /// Encoder settings.
@@ -13,7 +13,7 @@ pub struct Options {
     pub width: u32,
     /// Output height. Rounded down to an even number.
     pub height: u32,
-    /// Frames above this rate are dropped.
+    /// Maximum frame rate. Of pictures that come faster, the newest is shown.
     pub fps: u32,
     /// Initial bitrate.
     pub bitrate_kbps: u32,
@@ -100,12 +100,6 @@ struct Slot {
     failed: Option<Error>,
 }
 
-impl Slot {
-    fn is_empty(&self) -> bool {
-        self.picture.is_none() && !self.keyframe && self.bitrate.is_none() && !self.stop
-    }
-}
-
 impl Shared {
     fn change(&self, change: impl FnOnce(&mut Slot)) {
         change(&mut lock(&self.next));
@@ -119,7 +113,6 @@ pub struct Encoder {
     worker: Option<JoinHandle<()>>,
     name: String,
     gpu: Option<Gpu>,
-    rate: RateLimit,
     screen: (u32, u32),
     start: Instant,
 }
@@ -142,13 +135,13 @@ fn start_with(settings: Settings, open: Open) -> Result<(Encoder, Control, Encod
     let start = Instant::now();
     let (output, encoded) = mpsc::channel();
     let screen = (settings.width, settings.height);
-    let rate = RateLimit::new(settings.fps);
     let shared = Arc::new(Shared::default());
     let (opened, result) = mpsc::channel();
     let for_worker = shared.clone();
     let run = move || match open(&settings, None, output.clone()) {
         Ok(backend) => {
             let gpu = backend.gpu();
+            let schedule = Schedule::new(settings.fps);
             let _ = opened.send(Ok((backend.name().to_owned(), gpu.clone())));
             let worker = Worker {
                 shared: for_worker,
@@ -157,7 +150,7 @@ fn start_with(settings: Settings, open: Open) -> Result<(Encoder, Control, Encod
                 output,
                 backend,
                 gpu,
-                schedule: Schedule::new(),
+                schedule,
             };
             worker.run();
         }
@@ -179,7 +172,6 @@ fn start_with(settings: Settings, open: Open) -> Result<(Encoder, Control, Encod
         worker: Some(worker),
         name,
         gpu,
-        rate,
         screen,
         start,
     };
@@ -230,9 +222,6 @@ impl Encoder {
             return Err(e.clone());
         }
         let time = time.saturating_duration_since(self.start);
-        if !self.rate.accept(time) {
-            return Ok(());
-        }
         let picture = picture()?;
         self.shared
             .change(|slot| slot.picture = Some((picture, time)));
@@ -310,7 +299,7 @@ struct Worker {
 impl Worker {
     #[allow(clippy::disallowed_methods)]
     fn run(mut self) {
-        while let Some(work) = self.wait(Instant::now()) {
+        while let Some(work) = self.wait() {
             if let Err(e) = self.step(work, Instant::now()) {
                 error!("{e}");
                 lock(&self.shared.next).failed = Some(e);
@@ -319,27 +308,35 @@ impl Worker {
         }
     }
 
-    fn wait(&self, now: Instant) -> Option<Work> {
-        let slot = lock(&self.shared.next);
+    #[allow(clippy::disallowed_methods)]
+    fn wait(&self) -> Option<Work> {
         let changed = &self.shared.changed;
-        let mut slot = match self.schedule.deadline() {
-            None => changed
-                .wait_while(slot, |s| s.is_empty())
-                .unwrap_or_else(|e| e.into_inner()),
-            Some(at) => {
-                let limit = at.saturating_duration_since(now);
-                changed
-                    .wait_timeout_while(slot, limit, |s| s.is_empty())
-                    .unwrap_or_else(|e| e.into_inner())
-                    .0
+        let mut slot = lock(&self.shared.next);
+        loop {
+            let now = Instant::now();
+            let until = match slot.picture {
+                Some(_) => Some(self.schedule.ready().unwrap_or(now)),
+                None => self.schedule.deadline(),
+            };
+            let is_due = until.is_some_and(|until| now >= until);
+            if slot.stop {
+                return None;
             }
-        };
-        let work = Work {
-            picture: slot.picture.take(),
-            keyframe: std::mem::take(&mut slot.keyframe),
-            bitrate: slot.bitrate.take(),
-        };
-        (!slot.stop).then_some(work)
+            if is_due || slot.keyframe || slot.bitrate.is_some() {
+                return Some(Work {
+                    picture: slot.picture.take_if(|_| is_due),
+                    keyframe: std::mem::take(&mut slot.keyframe),
+                    bitrate: slot.bitrate.take(),
+                });
+            }
+            slot = match until {
+                None => changed.wait(slot).unwrap_or_else(|e| e.into_inner()),
+                Some(until) => {
+                    let waited = changed.wait_timeout(slot, until - now);
+                    waited.unwrap_or_else(|e| e.into_inner()).0
+                }
+            };
+        }
     }
 
     fn step(&mut self, work: Work, now: Instant) -> Result<()> {
@@ -458,7 +455,7 @@ mod tests {
             backend: fake(&settings(), None, output.clone()).unwrap(),
             gpu: None,
             output,
-            schedule: Schedule::new(),
+            schedule: Schedule::new(settings().fps),
         };
         (sent, worker)
     }
@@ -560,6 +557,45 @@ mod tests {
         assert_eq!(result, Err(Error::NoEncoder("gone".into())));
     }
 
+    fn shown_last(pictures: [(u8, u64); 2]) -> u8 {
+        let (mut encoder, _control, encoded) = start_with(settings(), fake).unwrap();
+        let start = Instant::now();
+        for (shade, ms) in pictures {
+            let data = [shade; 16 * 16 * 4];
+            let frame = Frame::new(&data, 16, 16, Format::Bgra);
+            let time = start + Duration::from_millis(ms);
+            encoder.push(&frame, time).unwrap();
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        let last = encoded.take(4).last().unwrap();
+        last.0[1]
+    }
+
+    #[test]
+    fn shows_the_last_of_two_quick_pictures() {
+        assert_eq!(shown_last([(1, 0), (2, 8)]), 2);
+    }
+
+    #[test]
+    fn shows_a_new_picture_with_an_older_time() {
+        assert_eq!(shown_last([(1, 500), (2, 100)]), 2);
+    }
+
+    #[test]
+    fn keeps_to_the_maximum_frame_rate() {
+        let (mut encoder, _control, encoded) = start_with(settings(), fake).unwrap();
+        let data = [1; 16 * 16 * 4];
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(500) {
+            let frame = Frame::new(&data, 16, 16, Format::Bgra);
+            encoder.push(&frame, Instant::now()).unwrap();
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        drop(encoder);
+        let count = encoded.count();
+        assert!((10..=20).contains(&count), "{count}");
+    }
+
     #[test]
     fn its_thread_wakes_for_frames_changes_and_repeats() {
         let (mut e, control, mut encoded) = start_with(settings(), fake).unwrap();
@@ -581,6 +617,7 @@ mod tests {
     #[test]
     #[ignore]
     fn encodes_on_real_hardware() {
+        let _hardware = crate::hardware();
         let (output, mut sent) = Sent::new();
         let settings = Settings {
             width: 1280,
@@ -638,6 +675,7 @@ mod tests {
     #[test]
     #[ignore]
     fn changes_the_bitrate_on_real_hardware() {
+        let _hardware = crate::hardware();
         let (output, mut sent) = Sent::new();
         let settings = Settings {
             width: 1280,
