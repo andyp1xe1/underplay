@@ -36,13 +36,13 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::tvpipe::airplay::audio::{
-    alac_verbatim, sync_ntp, sync_ptp, AudioCipher, Packetizer, Redundancy, ALAC_FRAME_SAMPLES,
-    SAMPLE_RATE,
+use crate::airplay::audio::{
+    self, alac_frame, sync_ntp, sync_ptp, Packetizer, Redundancy, FRAME_SAMPLES, SAMPLE_RATE,
 };
-use crate::tvpipe::airplay::keys;
+use crate::airplay::keys;
+use crate::airplay::time::Timestamp;
+use crate::airplay::video::{self, parameter_packet, AccessUnit};
 use crate::tvpipe::airplay::legacy_pair::{self, Connected};
-use crate::tvpipe::airplay::mirror::{self, avcc_record, codec_header, frame_payload, VideoCipher};
 use crate::tvpipe::airplay::pair::{self, SecureClient};
 use crate::tvpipe::airplay::policy::{self, bit};
 use crate::tvpipe::airplay::secure::SecureStream;
@@ -51,9 +51,7 @@ use crate::tvpipe::airplay::session::{
     SetupError, DEFAULT_TIMEOUT, STOP_TEARDOWN_TIMEOUT,
 };
 use crate::tvpipe::airplay::setup::AudioCodecId;
-use crate::tvpipe::airplay::timing::{
-    anchor_from_headers, fp_from_duration, fp_to_ns, ntp_clock, Timeline, NTP_EPOCH_OFFSET_FP,
-};
+use crate::tvpipe::airplay::timing::Timeline;
 use crate::tvpipe::error::{Error, Result};
 use crate::tvpipe::media::clock::{SessionClock, SinkClock, Tolerance};
 use crate::tvpipe::types::{
@@ -344,7 +342,7 @@ enum Item {
     Codec(Vec<u8>),
     Frame {
         payload: Vec<u8>,
-        ts: u64,
+        ts: Timestamp,
         idr: bool,
         /// When it was queued (the backlog's age).
         queued: Instant,
@@ -449,7 +447,12 @@ enum Next {
     Done,
 }
 
-fn writer_loop(shared: &Shared, mut sock: TcpStream, mut cipher: VideoCipher, timeline: Timeline) {
+fn writer_loop(
+    shared: &Shared,
+    mut sock: TcpStream,
+    mut cipher: video::Cipher,
+    timeline: Timeline,
+) {
     let mut next_heartbeat: Option<Instant> = None;
     let mut frames = 0u64;
     loop {
@@ -496,7 +499,7 @@ fn writer_loop(shared: &Shared, mut sock: TcpStream, mut cipher: VideoCipher, ti
             Next::Heartbeat => {
                 next_heartbeat = Some(Instant::now() + HEARTBEAT_INTERVAL);
                 trace!("airplay: heartbeat");
-                write_packet(&mut sock, &mirror::heartbeat(), HEARTBEAT_WRITE_TIMEOUT)
+                write_packet(&mut sock, &video::heartbeat(), HEARTBEAT_WRITE_TIMEOUT)
             }
             Next::Item(Item::Codec(p)) => {
                 debug!("airplay: codec packet ({} bytes)", p.len());
@@ -504,18 +507,17 @@ fn writer_loop(shared: &Shared, mut sock: TcpStream, mut cipher: VideoCipher, ti
             }
             Next::Item(Item::Frame {
                 payload, ts, idr, ..
-            }) => cipher
-                .frame_packet(payload, ts, idr, timeline.timeline_id())
-                .and_then(|pkt| {
-                    write_packet(&mut sock, &pkt, FRAME_WRITE_TIMEOUT)?;
+            }) => {
+                let pkt = cipher.frame_packet(payload, idr, ts, timeline.timeline_id());
+                write_packet(&mut sock, &pkt, FRAME_WRITE_TIMEOUT).map(|()| {
                     frames += 1;
                     if frames == 1 {
                         debug!("airplay: first video frame sent ({} bytes)", pkt.len());
                         shared.first_frame_sent.store(true, Ordering::Release);
                         next_heartbeat = Some(Instant::now() + HEARTBEAT_INTERVAL);
                     }
-                    Ok(())
-                }),
+                })
+            }
         };
         if let Err(e) = r {
             // The receiver closing the connection fails the write too;
@@ -541,14 +543,13 @@ fn writer_loop(shared: &Shared, mut sock: TcpStream, mut cipher: VideoCipher, ti
 // Video and audio state on the push side
 
 struct VideoState {
-    length_size: usize,
     sps: Vec<u8>,
     pps: Vec<u8>,
     width: u32,
     height: u32,
     need_codec: bool,
-    last_ts: Option<u64>,
-    lead: u64,
+    last_ts: Option<Timestamp>,
+    lead: Duration,
 }
 
 impl VideoState {
@@ -559,14 +560,13 @@ impl VideoState {
             ));
         }
         let mut v = VideoState {
-            length_size: 4,
             sps: Vec::new(),
             pps: video.pps.clone(),
             width: video.width,
             height: video.height,
             need_codec: true,
             last_ts: None,
-            lead: fp_from_duration(Duration::from_millis(lead_ms as u64)),
+            lead: Duration::from_millis(lead_ms as u64),
         };
         v.set_sps(video.sps.clone());
         Ok(v)
@@ -580,9 +580,9 @@ impl VideoState {
     }
 
     /// §6.3: strictly increasing timestamps.
-    fn timestamp(&mut self, t: u64) -> u64 {
+    fn timestamp(&mut self, t: Timestamp) -> Timestamp {
         let ts = match self.last_ts {
-            Some(prev) if t <= prev => prev + 1,
+            Some(prev) if t <= prev => Timestamp(prev.0 + 1),
             _ => t,
         };
         self.last_ts = Some(ts);
@@ -636,14 +636,8 @@ impl AudioState {
         self.first_sync = false;
         let play = rtp_now.wrapping_sub(self.lead_samples);
         let pkt = match timeline {
-            Timeline::Ptp(c) => sync_ptp(first, play, fp_to_ns(c.at(t)), c.timeline()).to_vec(),
-            Timeline::Ntp => sync_ntp(
-                first,
-                play,
-                ntp_clock(t).wrapping_add(NTP_EPOCH_OFFSET_FP),
-                rtp_now,
-            )
-            .to_vec(),
+            Timeline::Ptp(c) => sync_ptp(first, play, timeline.at(t), c.timeline()),
+            Timeline::Ntp => sync_ntp(first, play, timeline.at(t).since_1900(), rtp_now),
         };
         if first {
             debug!("airplay: first audio sync (rtp {rtp_now}, play {play})");
@@ -674,7 +668,7 @@ impl AudioState {
                 return Ok(SinkStatus::Dropped);
             }
             self.started = true;
-            self.offset = ALAC_FRAME_SAMPLES.wrapping_sub(frame.pts as u32);
+            self.offset = (FRAME_SAMPLES as u32).wrapping_sub(frame.pts as u32);
         }
         let samples = (frame.data.len() / (2 * self.channels as usize)) as u32;
         if let (Some(last), Some(last_capture)) = (self.last_pts, self.last_capture) {
@@ -682,7 +676,7 @@ impl AudioState {
                 // A new segment: continue after the last frame (§8.5).
                 let last_rtp = (last as u32).wrapping_add(self.offset);
                 self.offset = last_rtp
-                    .wrapping_add(ALAC_FRAME_SAMPLES)
+                    .wrapping_add(FRAME_SAMPLES as u32)
                     .wrapping_sub(frame.pts as u32);
                 self.first_sync = true;
                 self.last_sync = None;
@@ -710,14 +704,14 @@ impl AudioState {
         self.last_pts = Some(frame.pts);
         self.last_capture = Some(capture);
         let rtp = (frame.pts as u32).wrapping_add(self.offset);
-        let alac = alac_verbatim(&frame.data, self.channels)?;
+        let alac = alac_frame(&frame.data);
         let due = self
             .last_sync
             .is_none_or(|t| now.duration_since(t) >= SYNC_INTERVAL);
         if due {
             self.send_sync(timeline, rtp, capture);
         }
-        let packets = lock_pk(&self.packetizer).frame(rtp, &alac)?;
+        let packets = lock_pk(&self.packetizer).packets(rtp, &alac);
         for p in packets {
             self.pace();
             if let Err(e) = self.data.send(&p) {
@@ -920,15 +914,18 @@ impl<S: ControlStream> MirrorSink<S> {
         }
         let ip = self.session.peer.ip();
         let cipher = match (&self.session.audio.key, &self.session.fairplay) {
-            (Some(k), _) => AudioCipher::chacha(k),
-            (None, Some(fp)) => AudioCipher::aes_cbc(&fp.master, &fp.eiv)?,
-            (None, None) => AudioCipher::Clear,
+            (Some(k), _) => audio::Cipher::chacha(k),
+            (None, Some(fp)) => audio::Cipher::AesCbc {
+                key: fp.master,
+                iv: fp.eiv,
+            },
+            (None, None) => audio::Cipher::None,
         };
         let features = self.session.info.features;
         let redundancy = if policy::has(features, bit::RFC2198) {
             Redundancy::Rfc2198
         } else {
-            Redundancy::Resend
+            Redundancy::Repeat
         };
         let socks = &self.session.audio.sockets;
         let clone = |s: &UdpSocket| {
@@ -977,10 +974,7 @@ impl<S: ControlStream> MirrorSink<S> {
         let astate = self.audio_state(audio)?;
         let data = self.session.start_video()?;
         let cipher = if self.session.hap {
-            VideoCipher::chacha(&keys::video_key(
-                &self.session.secret.0,
-                self.session.video_id,
-            )?)
+            video::Cipher::chacha(&keys::video(&self.session.secret.0, self.session.video_id))
         } else {
             // §5.2: K with FairPlay; without it the random `shk` we sent
             // (audio then goes in the clear). Untested on hardware.
@@ -992,8 +986,7 @@ impl<S: ControlStream> MirrorSink<S> {
                 }
                 (None, None) => return Err(Error::protocol("airplay: no video key")),
             };
-            let (k, iv) = keys::legacy_video_key_iv(&shk, self.session.video_id);
-            VideoCipher::aes_ctr(&k, &iv)?
+            video::Cipher::aes_ctr(keys::legacy_video(&shk, self.session.video_id))
         };
         let mut threads = Vec::new();
         let clone = |s: &TcpStream| {
@@ -1123,8 +1116,8 @@ impl<S: ControlStream> MirrorSink<S> {
             return Err(Error::protocol("airplay: push before start"));
         };
         let now = Instant::now();
-        let p = frame_payload(&frame.data, m.video.length_size)?;
-        if p.idr {
+        let p = AccessUnit::parse(&frame.data)?;
+        if p.keyframe {
             if let Some(sps) = p.sps.as_ref().filter(|s| **s != m.video.sps) {
                 debug!("airplay: SPS changed");
                 m.video.set_sps(sps.clone());
@@ -1138,7 +1131,7 @@ impl<S: ControlStream> MirrorSink<S> {
         } else if m.video.need_codec || self.shared.need_key.load(Ordering::Acquire) {
             return Ok(SinkStatus::Dropped);
         }
-        if p.data.is_empty() {
+        if p.payload.is_empty() {
             return Ok(SinkStatus::Dropped);
         }
         let capture = capture_instant(&m.clock, frame.pts, VIDEO_CLOCK_RATE, now);
@@ -1150,22 +1143,25 @@ impl<S: ControlStream> MirrorSink<S> {
         );
         let ts = m
             .video
-            .timestamp(self.session.timeline.at(capture).wrapping_add(m.video.lead));
+            .timestamp(self.session.timeline.at(capture) + m.video.lead);
         let mut items = Vec::with_capacity(2);
-        if p.idr && m.video.need_codec {
-            let rec = avcc_record(&m.video.sps, &m.video.pps)?;
-            let mut pkt = codec_header(rec.len(), ts, m.video.width, m.video.height)?.to_vec();
-            pkt.extend_from_slice(&rec);
-            items.push(Item::Codec(pkt));
+        if p.keyframe && m.video.need_codec {
+            let size = (m.video.width, m.video.height);
+            items.push(Item::Codec(parameter_packet(
+                &m.video.sps,
+                &m.video.pps,
+                size,
+                ts,
+            )?));
         }
         items.push(Item::Frame {
-            payload: p.data,
+            payload: p.payload,
             ts,
-            idr: p.idr,
+            idr: p.keyframe,
             queued: now,
         });
-        let status = Self::queue_video(&self.shared, items, p.idr);
-        if status == SinkStatus::Accepted && p.idr {
+        let status = Self::queue_video(&self.shared, items, p.keyframe);
+        if status == SinkStatus::Accepted && p.keyframe {
             m.video.need_codec = false;
             if self
                 .session
@@ -1238,7 +1234,7 @@ fn feedback_loop<S: ControlStream>(
                     debug!("airplay: /feedback answered {}", r.status);
                 }
                 if let (Timeline::Ptp(clock), Some(r1)) =
-                    (timeline, anchor_from_headers(&r.headers))
+                    (timeline, Timestamp::from_headers(&r.headers))
                 {
                     clock.reanchor(t1, r1);
                 }
@@ -1472,6 +1468,10 @@ mod tests {
         (b.hex("sps"), b.hex("pps"))
     }
 
+    fn annex_b(bytes: &[u8]) -> Vec<u8> {
+        [&[0, 0, 0, 1], bytes].concat()
+    }
+
     fn nal(bytes: &[u8]) -> Vec<u8> {
         [&(bytes.len() as u32).to_be_bytes()[..], bytes].concat()
     }
@@ -1501,14 +1501,18 @@ mod tests {
         let idr = i % 15 == 0;
         let data = if idr {
             [
-                nal(&[0x09, 0xf0]),
-                nal(sps),
-                nal(pps),
-                nal(&[0x65, 0x88, i as u8]),
+                annex_b(&[0x09, 0xf0]),
+                annex_b(sps),
+                annex_b(pps),
+                annex_b(&[0x65, 0x88, i as u8, 0x80]),
             ]
             .concat()
         } else {
-            [nal(&[0x09, 0xf0]), nal(&[0x41, 0x9a, i as u8])].concat()
+            [
+                annex_b(&[0x09, 0xf0]),
+                annex_b(&[0x41, 0x9a, i as u8, 0x80]),
+            ]
+            .concat()
         };
         EncodedFrame {
             track: TrackKind::Video,
@@ -1684,14 +1688,14 @@ mod tests {
         let (sps, pps) = parameters();
         let v = &r.video;
         assert_eq!(v[0].kind, 1);
-        assert_eq!(v[0].payload, avcc_record(&sps, &pps).unwrap());
+        assert_eq!(v[0].payload, video::parameter_record(&sps, &pps).unwrap());
         assert_eq!((v[1].kind, v[1].idr, v[1].ts), (0, true, v[0].ts));
-        assert_eq!(v[1].payload, nal(&[0x65, 0x88, 0]));
+        assert_eq!(v[1].payload, nal(&[0x65, 0x88, 0, 0x80]));
         assert_eq!(v[1].timeline, CLOCK_ID);
         let frames: Vec<&crate::tvpipe::airplay::fake_mirror::VideoPacket> =
             v.iter().filter(|p| p.kind == 0).collect();
         assert!(frames.windows(2).all(|w| w[1].ts > w[0].ts));
-        assert_eq!(frames[1].payload, nal(&[0x41, 0x9a, 1]));
+        assert_eq!(frames[1].payload, nal(&[0x41, 0x9a, 1, 0x80]));
         assert!(!frames[1].idr && frames[15].idr);
         // In-band SPS equal to the avcC one: no second codec packet.
         assert_eq!(v.iter().filter(|p| p.kind == 1).count(), 1);
@@ -1739,12 +1743,12 @@ mod tests {
         // Audio before the first video frame is dropped, so find the first
         // sent frame among the pushed ones; the rest follow in order.
         let first = (0..20u64)
-            .find(|&src| alac_verbatim(&pcm(src), 2).unwrap() == r.audio[0].2)
+            .find(|&src| alac_frame(&pcm(src)) == r.audio[0].2)
             .expect("ALAC payload of a pushed frame");
         assert_eq!(r.audio[0].1, 352);
         for (k, (seq, ts, payload)) in r.audio.iter().take(5).enumerate() {
             assert_eq!(*seq as usize, k + 1);
-            assert_eq!(*payload, alac_verbatim(&pcm(first + k as u64), 2).unwrap());
+            assert_eq!(*payload, alac_frame(&pcm(first + k as u64)));
             if k > 0 {
                 // 352 apart, unless a push came so late (a loaded machine)
                 // that the clock re-anchored: then the RTP time has a gap.
@@ -2089,7 +2093,7 @@ mod tests {
         let big = |i: u64| {
             let mut f = video(i, &sps, &pps);
             let mut d = f.data.to_vec();
-            d.extend(nal(&vec![0x41; 256 * 1024]));
+            d.extend(annex_b(&vec![0x41; 256 * 1024]));
             f.data = d.into();
             f
         };
@@ -2162,13 +2166,13 @@ mod tests {
         let r = fake.rec();
         assert_eq!(r.event_replies, 1, "plaintext event channel");
         let frames: Vec<_> = r.video.iter().filter(|p| p.kind == 0).collect();
-        assert_eq!(frames[0].payload, nal(&[0x65, 0x88, 0]));
-        assert_eq!(frames[19].payload, nal(&[0x41, 0x9a, 19]));
+        assert_eq!(frames[0].payload, nal(&[0x65, 0x88, 0, 0x80]));
+        assert_eq!(frames[19].payload, nal(&[0x41, 0x9a, 19, 0x80]));
         assert_eq!(frames[0].timeline, 0);
         let first = (0..20u64)
-            .find(|&src| alac_verbatim(&pcm(src), 2).unwrap() == r.audio[0].2)
+            .find(|&src| alac_frame(&pcm(src)) == r.audio[0].2)
             .expect("CBC audio decrypts to a pushed frame");
-        assert_eq!(r.audio[1].2, alac_verbatim(&pcm(first + 1), 2).unwrap());
+        assert_eq!(r.audio[1].2, alac_frame(&pcm(first + 1)));
         // The legacy SETUP #1 carries the FairPlay root fields... only when
         // FairPlay ran during setup, which the fake cannot do.
         assert!(r.setup_bodies[0].get("ekey").is_none());
@@ -2214,9 +2218,9 @@ mod tests {
         let r = fake.rec();
         assert!(r.setup_bodies.iter().all(|b| b.get("ekey").is_none()));
         let frames: Vec<_> = r.video.iter().filter(|p| p.kind == 0).collect();
-        assert_eq!(frames[0].payload, nal(&[0x65, 0x88, 0]));
-        assert_eq!(frames[9].payload, nal(&[0x41, 0x9a, 9]));
-        assert!((0..20u64).any(|src| alac_verbatim(&pcm(src), 2).unwrap() == r.audio[0].2));
+        assert_eq!(frames[0].payload, nal(&[0x65, 0x88, 0, 0x80]));
+        assert_eq!(frames[9].payload, nal(&[0x41, 0x9a, 9, 0x80]));
+        assert!((0..20u64).any(|src| alac_frame(&pcm(src)) == r.audio[0].2));
     }
 
     /// A receiver offering FairPlay with the HAP profile: `/fp-setup` is
@@ -2344,7 +2348,7 @@ mod tests {
         let samples_ms = |n: u32| n as i32 as f64 * 1000.0 / 44_100.0;
         // The received packets by audio frame (the payload tells which).
         let index: std::collections::HashMap<Vec<u8>, usize> = (0..st.origins_ms.len())
-            .map(|a| (alac_verbatim(&pcm(a as u64), 2).unwrap(), a))
+            .map(|a| (alac_frame(&pcm(a as u64)), a))
             .collect();
         let got: Vec<(usize, u32)> = r
             .audio

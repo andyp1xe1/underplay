@@ -42,6 +42,7 @@
 #[macro_use]
 extern crate log;
 
+mod airplay;
 mod connect;
 mod error;
 mod receiver;

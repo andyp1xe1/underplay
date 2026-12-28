@@ -10,12 +10,13 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+use crate::airplay::keys::ChannelKeys;
 use crate::tvpipe::airplay::pairing::{
     FLAG_TRANSIENT, SETUP_ACCESSORY_SIGN_INFO, SETUP_ACCESSORY_SIGN_SALT,
     SETUP_CONTROLLER_SIGN_INFO, SETUP_CONTROLLER_SIGN_SALT, SETUP_ENCRYPT_INFO, SETUP_ENCRYPT_SALT,
     TRANSIENT_PIN, VERIFY_ENCRYPT_INFO, VERIFY_ENCRYPT_SALT,
 };
-use crate::tvpipe::airplay::secure::{Keys, SecureStream};
+use crate::tvpipe::airplay::secure::SecureStream;
 use crate::tvpipe::codec::bplist::Plist;
 use crate::tvpipe::codec::tlv8::{errors, tag, Tlv8, TlvExt};
 use crate::tvpipe::crypto::ring::{
@@ -142,7 +143,7 @@ fn serve(stream: TcpStream, state: &Mutex<State>, cfg: &Config) -> Result<()> {
         "fake receiver: data after the last plain request"
     );
     // The receiver reads with the sender's write key.
-    let keys = Keys::control(&shared)?.swapped();
+    let keys = ChannelKeys::control(&shared).swapped();
     let mut conn = Conn::new(SecureStream::new(stream, &keys));
     cs.verified = true;
     loop {

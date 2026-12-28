@@ -167,7 +167,7 @@ pub fn encrypt(mut client: RtspClient<TcpStream>, shared: &Shared) -> Result<Sec
         .get_ref()
         .try_clone()
         .map_err(|e| Error::io("airplay: clone socket", e))?;
-    let secure = SecureStream::new(stream, &shared.control_keys()?);
+    let secure = SecureStream::new(stream, &shared.control_keys());
     Ok(client.replace_conn(Conn::new(secure)))
 }
 

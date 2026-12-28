@@ -5,9 +5,11 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use crate::airplay::audio::{FRAME_SAMPLES, SAMPLE_RATE};
+use crate::airplay::video::AccessUnit;
 use crate::connect::Options;
 use crate::error::{Error, ErrorKind, Result};
-use crate::sound::{Converter, SoundFormat, FRAME, RATE};
+use crate::sound::{Converter, SoundFormat};
 use crate::tvpipe::error::Result as InnerResult;
 use crate::tvpipe::media::abr::Abr;
 use crate::tvpipe::types::{
@@ -15,7 +17,7 @@ use crate::tvpipe::types::{
     VideoInfo, VIDEO_CLOCK_RATE,
 };
 use crate::tvpipe::util::{ratio::Ratio, timer};
-use crate::wire::h264::{self, NalType};
+use crate::wire::h264;
 
 pub(crate) type Connector = Box<dyn FnMut() -> InnerResult<Box<dyn Sink>> + Send>;
 
@@ -343,28 +345,12 @@ fn ended() -> Error {
 
 impl Picture {
     fn parse(data: &[u8], time: Duration) -> Result<Picture> {
-        let bad = |why: &str| Err(Error::new(ErrorKind::InvalidInput, why));
-        if !(data.starts_with(&[0, 0, 1]) || data.starts_with(&[0, 0, 0, 1])) {
-            return bad("H.264 data is not in Annex B format");
-        }
-        let (mut sps, mut pps, mut keyframe, mut has_picture) = (None, None, false, false);
-        for unit in h264::nal_units(data) {
-            match NalType::of(unit) {
-                NalType::Keyframe => (keyframe, has_picture) = (true, true),
-                NalType::Slice => has_picture = true,
-                NalType::Sps if sps.is_none() => sps = Some(unit.to_vec()),
-                NalType::Pps if pps.is_none() => pps = Some(unit.to_vec()),
-                _ => {}
-            }
-        }
-        if !has_picture {
-            return bad("H.264 data contains no slice");
-        }
+        let unit = AccessUnit::parse(data).map_err(|e| Error::new(ErrorKind::InvalidInput, e.0))?;
         Ok(Picture {
-            data: h264::with_lengths(h264::nal_units(data)).into(),
+            data: data.into(),
             pts: (time.as_nanos() * VIDEO_CLOCK_RATE as u128 / 1_000_000_000) as u64,
-            keyframe,
-            config: sps.zip(pps),
+            keyframe: unit.keyframe,
+            config: unit.sps.zip(unit.pps),
         })
     }
 }
@@ -447,9 +433,9 @@ impl Worker {
             };
             let sound = self.sound.is_some().then(|| AudioInfo {
                 codec: AudioCodec::PcmS16le,
-                sample_rate: RATE,
+                sample_rate: SAMPLE_RATE,
                 channels: 2,
-                frame_samples: FRAME as u32,
+                frame_samples: FRAME_SAMPLES as u32,
                 config: Vec::new(),
             });
             self.sink.start(&video, sound.as_ref())?;

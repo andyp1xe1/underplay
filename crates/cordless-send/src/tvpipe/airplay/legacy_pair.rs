@@ -25,8 +25,8 @@
 
 use std::net::{SocketAddr, TcpStream};
 
+use crate::airplay::keys::legacy_verify;
 use crate::tvpipe::airplay::credentials::{Identity, Query, Receiver, Store};
-use crate::tvpipe::airplay::keys::legacy_pair_verify_key_iv;
 use crate::tvpipe::airplay::pair::{self, Control, Target};
 use crate::tvpipe::airplay::policy::has;
 use crate::tvpipe::crypto::modes::Ctr;
@@ -103,7 +103,7 @@ pub fn pair_verify(
     }
     let theirs: [u8; 32] = v2[..32].try_into().unwrap_or([0; 32]);
     let secret = eph.agree(&theirs)?;
-    let (key, iv) = legacy_pair_verify_key_iv(&secret);
+    let (key, iv) = legacy_verify(&secret);
     let mut ctr = Ctr::with_key(&key, &iv)?;
     let mut sig = v2[32..96].to_vec();
     ctr.apply(&mut sig);
@@ -293,7 +293,7 @@ pub(crate) mod fake {
                     let eph = X25519Ephemeral::generate().ok()?;
                     let ours = eph.public_key();
                     let s = eph.agree(&theirs).ok()?;
-                    let (k, iv) = legacy_pair_verify_key_iv(&s);
+                    let (k, iv) = legacy_verify(&s);
                     let mut ctr = Ctr::with_key(&k, &iv).ok()?;
                     let mut sig = self.key.sign(&[&ours[..], &theirs[..]].concat()).to_vec();
                     ctr.apply(&mut sig);

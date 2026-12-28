@@ -15,7 +15,6 @@ pub mod codec {
 pub mod media {
     pub mod abr;
     pub mod clock;
-    pub mod h264;
 }
 pub mod net {
     pub mod device;

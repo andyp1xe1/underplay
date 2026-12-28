@@ -1,8 +1,7 @@
 use std::time::Duration;
 
-// AirPlay realtime ALAC: 44.1 kHz, 352 samples per packet.
-pub(crate) const RATE: u32 = 44_100;
-pub(crate) const FRAME: usize = 352;
+use crate::airplay::audio::{FRAME_SAMPLES, SAMPLE_RATE};
+
 const TAPS: usize = 32;
 const MAX_SHIFT: f64 = 0.05;
 
@@ -50,12 +49,12 @@ pub(crate) struct Converter {
 
 impl Converter {
     pub(crate) fn new(format: SoundFormat) -> Converter {
-        let g = gcd(format.sample_rate as u64, RATE as u64);
-        let (num, den) = (format.sample_rate as u64 / g, RATE as u64 / g);
+        let g = gcd(format.sample_rate as u64, SAMPLE_RATE as u64);
+        let (num, den) = (format.sample_rate as u64 / g, SAMPLE_RATE as u64 / g);
         let filters = if num == den {
             Vec::new()
         } else {
-            let cutoff = (RATE as f64 / format.sample_rate as f64).min(1.0) * 0.95;
+            let cutoff = (SAMPLE_RATE as f64 / format.sample_rate as f64).min(1.0) * 0.95;
             (0..den)
                 .map(|p| blackman_sinc(p as f64 / den as f64, cutoff))
                 .collect()
@@ -86,7 +85,7 @@ impl Converter {
             ];
             self.at = 0;
             self.output.clear();
-            self.pts = Some((time * RATE as f64).round() as u64);
+            self.pts = Some((time * SAMPLE_RATE as f64).round() as u64);
             self.expected = time;
         }
         let ch = self.format.channels as usize;
@@ -99,16 +98,16 @@ impl Converter {
 
         let mut frames = Vec::new();
         let mut used = 0;
-        while self.output.len() - used >= FRAME {
+        while self.output.len() - used >= FRAME_SAMPLES {
             let pts = self.pts.unwrap_or_default();
-            let mut data = Vec::with_capacity(FRAME * 4);
-            for s in self.output[used..used + FRAME].iter().flatten() {
+            let mut data = Vec::with_capacity(FRAME_SAMPLES * 4);
+            for s in self.output[used..used + FRAME_SAMPLES].iter().flatten() {
                 let v = s.round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
                 data.extend_from_slice(&v.to_le_bytes());
             }
             frames.push(SoundFrame { pts, data });
-            self.pts = Some(pts + FRAME as u64);
-            used += FRAME;
+            self.pts = Some(pts + FRAME_SAMPLES as u64);
+            used += FRAME_SAMPLES;
         }
         self.output.drain(..used);
         frames
@@ -192,9 +191,9 @@ mod tests {
 
     #[test]
     fn native_rate_passes_through() {
-        let pcm = sine(RATE, 0.1);
+        let pcm = sine(SAMPLE_RATE, 0.1);
         let mut c = Converter::new(SoundFormat {
-            sample_rate: RATE,
+            sample_rate: SAMPLE_RATE,
             channels: 2,
         });
         let frames = c.push(&pcm, Duration::from_secs(1));
@@ -202,7 +201,7 @@ mod tests {
             (frames.len(), frames[0].pts, frames[1].pts),
             (12, 44_100, 44_452)
         );
-        assert_eq!(samples(&frames).concat(), pcm[..12 * FRAME * 2]);
+        assert_eq!(samples(&frames).concat(), pcm[..12 * FRAME_SAMPLES * 2]);
     }
 
     #[test]
@@ -217,7 +216,7 @@ mod tests {
             }
             assert!(frames
                 .windows(2)
-                .all(|w| w[1].pts == w[0].pts + FRAME as u64));
+                .all(|w| w[1].pts == w[0].pts + FRAME_SAMPLES as u64));
             let out = samples(&frames);
             assert!(out.len() > 43_500, "{}", out.len());
             for (i, s) in out.iter().enumerate().skip(100) {
@@ -235,7 +234,7 @@ mod tests {
     #[test]
     fn duplicates_mono_and_restarts_after_gaps() {
         let mut c = Converter::new(SoundFormat {
-            sample_rate: RATE,
+            sample_rate: SAMPLE_RATE,
             channels: 1,
         });
         let f = c.push(&[7; 400], Duration::ZERO);

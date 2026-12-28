@@ -28,8 +28,8 @@
 
 use std::io::{Read, Write};
 
+use crate::airplay::keys::ChannelKeys;
 use crate::tvpipe::airplay::credentials::Identity;
-use crate::tvpipe::airplay::secure::Keys;
 use crate::tvpipe::codec::tlv8::{errors, method, tag, Tlv8, TlvExt};
 use crate::tvpipe::crypto::ring::{
     ed25519_verify, hkdf_sha512_array, nonce_label, ChaCha20Poly1305, X25519Ephemeral,
@@ -185,8 +185,8 @@ impl Shared {
     }
 
     /// The sender's control channel keys.
-    pub fn control_keys(&self) -> Result<Keys> {
-        Keys::control(&self.0)
+    pub fn control_keys(&self) -> ChannelKeys {
+        ChannelKeys::control(&self.0)
     }
 }
 
@@ -605,7 +605,7 @@ mod tests {
         assert_eq!(r.id, acc.id.as_bytes());
         assert_eq!(r.public_key, acc.public_key());
         // Transient: K keys the control channel.
-        let keys = Shared::new(k.clone()).control_keys().unwrap();
+        let keys = Shared::new(k.clone()).control_keys();
         assert_eq!(keys.write.to_vec(), b.hex("transient_write_key"));
         assert_eq!(keys.read.to_vec(), b.hex("transient_read_key"));
         // A flipped byte fails authentication, a wrong K too.
@@ -640,7 +640,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(m3, b.hex("m3_encrypted"));
-        let keys = Shared::new(shared.clone()).control_keys().unwrap();
+        let keys = Shared::new(shared.clone()).control_keys();
         assert_eq!(keys.write.to_vec(), b.hex("control_write_key"));
         assert_eq!(keys.read.to_vec(), b.hex("control_read_key"));
 
@@ -779,7 +779,7 @@ mod fuzz {
 
     #[test]
     fn secure_stream_never_panics() {
-        let keys = Keys::control(b"k").unwrap();
+        let keys = ChannelKeys::control(b"k");
         let mut w = SecureStream::new(Duplex::new(&[]), &keys.swapped());
         use std::io::{Read, Write};
         w.write_all(b"RTSP/1.0 200 OK\r\nContent-Length: 0\r\n\r\n")

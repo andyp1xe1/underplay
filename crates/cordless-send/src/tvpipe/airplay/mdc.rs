@@ -19,7 +19,8 @@ use std::net::{SocketAddr, TcpStream};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use crate::tvpipe::airplay::secure::{Keys, SecureStream};
+use crate::airplay::keys::ChannelKeys;
+use crate::tvpipe::airplay::secure::SecureStream;
 use crate::tvpipe::codec::bplist::Plist;
 use crate::tvpipe::error::{Error, Result};
 
@@ -154,7 +155,7 @@ pub struct MediaDataControl {
 }
 
 impl MediaDataControl {
-    pub fn connect(addr: SocketAddr, keys: &Keys) -> Result<MediaDataControl> {
+    pub fn connect(addr: SocketAddr, keys: &ChannelKeys) -> Result<MediaDataControl> {
         let sock = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
             .map_err(|e| Error::io(format!("airplay: connect MediaDataControl {addr}"), e))?;
         let stream = sock

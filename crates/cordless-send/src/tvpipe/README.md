@@ -10,7 +10,8 @@ clippy and from the comment rules.
 | Files | Replacement |
 |---|---|
 | `crypto.rs`, `codec/`, `net/http.rs` | Adapters for `system/crypto` and `wire/` |
-| `airplay/`, `media/` | `airplay/` |
+| `airplay/secure.rs`, `airplay/timing.rs` | Adapters for `airplay/channel` and `airplay/time` |
+| Other files in `airplay/`, `media/` | `airplay/` |
 | `net/`, `storage.rs`, `types.rs`, `error.rs`, `util/` | `engine/`, `system/` |
 
 ## Changes

@@ -9,6 +9,7 @@ pub(crate) enum NalType {
     Keyframe,
     Sps,
     Pps,
+    Delimiter,
     Other,
 }
 
@@ -19,6 +20,7 @@ impl NalType {
             Some(5) => NalType::Keyframe,
             Some(7) => NalType::Sps,
             Some(8) => NalType::Pps,
+            Some(9) => NalType::Delimiter,
             _ => NalType::Other,
         }
     }

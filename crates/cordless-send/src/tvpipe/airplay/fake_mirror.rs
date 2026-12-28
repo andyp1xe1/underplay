@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::tvpipe::airplay::keys;
+use crate::airplay::keys::{self, ChannelKeys};
 use crate::tvpipe::airplay::secure::SecureStream;
 use crate::tvpipe::codec::bplist::Plist;
 use crate::tvpipe::crypto::aes::Aes;
@@ -485,7 +485,7 @@ fn event_server(ctx: &Arc<Ctx>) -> u16 {
         if ctx.behaviour.legacy.is_some() {
             run_events(&mut Conn::new(s), &ctx);
         } else {
-            let keys = keys::event_keys(&ctx.secret).unwrap().swapped();
+            let keys = ChannelKeys::events(&ctx.secret).swapped();
             run_events(&mut Conn::new(SecureStream::new(s, &keys)), &ctx);
         }
     });
@@ -543,11 +543,11 @@ fn data_server(ctx: &Arc<Ctx>, stream_id: u64, shk: [u8; 16]) -> u16 {
             return;
         }
         s.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
-        let key = keys::video_key(&ctx.secret, stream_id).unwrap();
+        let key = keys::video(&ctx.secret, stream_id);
         let cipher = ChaCha20Poly1305::new(&key);
         // Legacy: the receiver derives the CTR key from the `shk` it got.
         let mut ctr = ctx.behaviour.legacy.map(|_| {
-            let (key, iv) = keys::legacy_video_key_iv(&shk, stream_id);
+            let (key, iv) = keys::legacy_video(&shk, stream_id);
             Ctr::with_key(&key, &iv).unwrap()
         });
         let mut counter = 0u64;

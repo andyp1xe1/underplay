@@ -14,7 +14,8 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use crate::tvpipe::airplay::secure::{Keys, SecureStream};
+use crate::airplay::keys::ChannelKeys;
+use crate::tvpipe::airplay::secure::SecureStream;
 use crate::tvpipe::airplay::setup::bits64;
 use crate::tvpipe::codec::bplist::Plist;
 use crate::tvpipe::error::{Error, Result};
@@ -99,7 +100,7 @@ impl EventChannel {
     /// keys (`None`: plaintext, legacy profile).
     pub fn connect(
         addr: SocketAddr,
-        keys: Option<&Keys>,
+        keys: Option<&ChannelKeys>,
         on_event: impl FnMut(Event) + Send + 'static,
     ) -> Result<EventChannel> {
         let sock = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
@@ -222,7 +223,7 @@ mod tests {
             .into_iter()
             .find(|b| b.name().starts_with("event channel"))
             .unwrap();
-        let keys = Keys {
+        let keys = ChannelKeys {
             write: b.hex("key").try_into().unwrap(),
             read: [0; 32],
         };
@@ -231,8 +232,7 @@ mod tests {
         assert_eq!(s.into_inner(), b.hex("frame"));
         // And the keys the sender derives for this channel use the same
         // write key for that secret.
-        let k =
-            crate::tvpipe::airplay::keys::event_keys(&(0x40u8..0x60).collect::<Vec<u8>>()).unwrap();
+        let k = ChannelKeys::events(&(0x40u8..0x60).collect::<Vec<u8>>());
         assert_eq!(k.write.to_vec(), b.hex("key"));
     }
 }

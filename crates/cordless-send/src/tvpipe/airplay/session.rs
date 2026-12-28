@@ -19,10 +19,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use crate::airplay::keys::{self, ChannelKeys};
+use crate::airplay::time::Timestamp;
 use crate::tvpipe::airplay::access;
 use crate::tvpipe::airplay::events::{Event, EventChannel};
 use crate::tvpipe::airplay::info::Info;
-use crate::tvpipe::airplay::keys;
 use crate::tvpipe::airplay::mdc::MediaDataControl;
 use crate::tvpipe::airplay::policy::{self, bit, Canvas, Leads};
 use crate::tvpipe::airplay::secure::SecureStream;
@@ -30,7 +31,7 @@ use crate::tvpipe::airplay::setup::{
     parse_audio_response, parse_video_response, streams_body, AudioCodecId, AudioLayout,
     AudioPorts, AudioRequest, SessionRequest, SessionResponse, TimingRequest, VideoRequest,
 };
-use crate::tvpipe::airplay::timing::{anchor_from_headers, NtpResponder, PtpClock, Timeline};
+use crate::tvpipe::airplay::timing::{NtpResponder, PtpClock, Timeline};
 use crate::tvpipe::codec::bplist::Plist;
 use crate::tvpipe::crypto::ring::random_array;
 use crate::tvpipe::error::{Error, Result};
@@ -479,7 +480,7 @@ impl<S: ControlStream> Session<S> {
         // receiver that has them puts on every response. Without them on
         // `/info` the PTP SETUP would fail and need a new connection, which
         // some receivers do not answer after the abandoned session (§2.5).
-        let anchors = anchor_from_headers(&resp.headers).is_some();
+        let anchors = Timestamp::from_headers(&resp.headers).is_some();
         let key = receiver_key(&info, version.as_deref());
         let mut ptp = opts.ptp && policy::use_ptp(hap, features, version.as_deref());
         if ptp && !anchors {
@@ -667,7 +668,7 @@ impl<S: ControlStream> Session<S> {
 
         // Timing (§7.2, §7.3).
         let clock = if ptp {
-            let anchor = anchor_from_headers(&resp.headers).ok_or_else(|| {
+            let anchor = Timestamp::from_headers(&resp.headers).ok_or_else(|| {
                 SetupError::PtpFailed(Error::protocol(
                     "airplay: SETUP response without timing headers",
                 ))
@@ -818,17 +819,7 @@ impl<S: ControlStream> Session<S> {
 
     fn connect_events(&mut self, port: Option<u16>, clock: Option<Arc<PtpClock>>) {
         let Some(port) = port else { return };
-        let keys = if self.hap {
-            match keys::event_keys(&self.secret.0) {
-                Ok(k) => Some(k),
-                Err(e) => {
-                    warn!("airplay: event keys: {e}");
-                    return;
-                }
-            }
-        } else {
-            None
-        };
+        let keys = self.hap.then(|| ChannelKeys::events(&self.secret.0));
         let signals = self.signals.clone();
         let handler = move |ev: Event| match ev {
             Event::UpdateInfo(_) => debug!("airplay event: updateInfo"),
@@ -861,7 +852,7 @@ impl<S: ControlStream> Session<S> {
             Some(fp) => (fp.master, fp.eiv),
             // §5.3: placeholders without FairPlay.
             None if self.hap => {
-                let k = crate::tvpipe::airplay::secure::Keys::control(&self.secret.0)?;
+                let k = ChannelKeys::control(&self.secret.0);
                 let mut shk = [0u8; 16];
                 let mut shiv = [0u8; 16];
                 shk.copy_from_slice(&k.write[..16]);
@@ -909,7 +900,7 @@ impl<S: ControlStream> Session<S> {
             self.mdc_seed,
             self.audio.ports.and_then(|p| p.media_data_control),
         ) {
-            let keys = keys::media_data_control_keys(&self.secret.0, seed)?;
+            let keys = ChannelKeys::media_data(&self.secret.0, seed);
             match MediaDataControl::connect(SocketAddr::new(self.peer.ip(), port), &keys) {
                 Ok(m) => self.mdc = Some(m),
                 Err(e) => debug!("airplay: no MediaDataControl: {e}"),
@@ -1069,7 +1060,7 @@ fn fair_play<S: ControlStream>(
     let ekey = fp.wrap_key(&k_fp).map_err(fp_error)?;
     // §2.2: HAP mixes the pair-verify secret in (as does a raw verify
     // with X-Apple-PD: 1, which we would always send).
-    let master = keys::stream_master_key(&k_fp, secret);
+    let master = keys::stream_key(&k_fp, secret);
     debug!("airplay: FairPlay done");
     Ok(Some(FairPlayKeys { master, eiv, ekey }))
 }
