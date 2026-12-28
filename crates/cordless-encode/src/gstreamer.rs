@@ -1,5 +1,6 @@
 // Encoder settings follow doubletake `internal/airplay/capture.go` (LGPL-3.0-or-later).
 
+use std::str::FromStr;
 use std::time::Duration;
 
 use gstreamer as gst;
@@ -10,6 +11,10 @@ use gstreamer_video as gst_video;
 use crate::encoder::{prove, Backend, Output, Settings};
 use crate::frame::{Format, Picture};
 use crate::{Error, Result};
+
+// Full-range RGB with BT.709 transfer and primaries. With GStreamer's default, sRGB transfer,
+// VA-API converts to the BT.709 one and brightens dark colours.
+const RGB: &str = "1:1:5:1";
 
 pub(crate) fn open(settings: &Settings, output: Output) -> Result<Box<dyn Backend>> {
     gst::init().map_err(|e| Error::NoEncoder(format!("GStreamer: {e}")))?;
@@ -180,8 +185,12 @@ impl Backend for Pipeline {
                 Format::Bgra => gst_video::VideoFormat::Bgrx,
                 Format::Rgba => gst_video::VideoFormat::Rgbx,
             };
-            let info = gst_video::VideoInfo::builder(format, p.width, p.height)
-                .build()
+            let info = gst_video::VideoColorimetry::from_str(RGB)
+                .and_then(|colours| {
+                    gst_video::VideoInfo::builder(format, p.width, p.height)
+                        .colorimetry(&colours)
+                        .build()
+                })
                 .and_then(|i| i.to_caps())
                 .map_err(|e| Error::Failed(e.to_string()))?;
             self.input.set_caps(Some(&info));
@@ -218,6 +227,59 @@ impl Drop for Pipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Frame;
+    use std::sync::mpsc;
+
+    fn decode(h264: Vec<u8>) -> gst::Sample {
+        let text = "appsrc name=in caps=video/x-h264,stream-format=byte-stream,alignment=au \
+                    ! h264parse ! vah264dec ! vapostproc ! video/x-raw,format=NV12 \
+                    ! appsink name=out sync=false";
+        let pipeline = gst::parse::launch(text).unwrap();
+        let pipeline = pipeline.downcast::<gst::Pipeline>().unwrap();
+        let part = |name| pipeline.by_name(name).unwrap();
+        let input = part("in").downcast::<gst_app::AppSrc>().unwrap();
+        let output = part("out").downcast::<gst_app::AppSink>().unwrap();
+        pipeline.set_state(gst::State::Playing).unwrap();
+        input.push_buffer(gst::Buffer::from_slice(h264)).unwrap();
+        input.end_of_stream().unwrap();
+        let sample = output.pull_sample().unwrap();
+        pipeline.set_state(gst::State::Null).unwrap();
+        sample
+    }
+
+    #[test]
+    #[ignore]
+    fn keeps_the_brightness_on_real_hardware() {
+        const STEPS: usize = 32;
+        let (width, height) = (1280, 720);
+        let settings = Settings {
+            width,
+            height,
+            fps: 30,
+            bitrate_kbps: 20_000,
+            keyframe_every: 300,
+        };
+        let step = width as usize / STEPS;
+        let row = (0..width as usize).flat_map(|x| [(x / step * 8) as u8; 4]);
+        let greys: Vec<u8> = row.collect::<Vec<u8>>().repeat(height as usize);
+        let (output, encoded) = mpsc::channel();
+        let mut encoder = open(&settings, output).unwrap();
+        let frame = Frame::new(&greys, width, height, Format::Bgra);
+        let picture = frame.to_picture((width, height)).unwrap();
+        for n in 0..3 {
+            let time = Duration::from_millis(33 * n);
+            encoder.encode(&picture, time, n == 0).unwrap();
+        }
+        let sample = decode(encoded.recv_timeout(Duration::from_secs(5)).unwrap().0);
+        let info = gst_video::VideoInfo::from_caps(sample.caps().unwrap()).unwrap();
+        let data = sample.buffer().unwrap().map_readable().unwrap();
+        let line = &data[info.stride()[0] as usize * height as usize / 2..];
+        for n in 0..STEPS {
+            let wanted = 16 + (n * 8 * 219 + 127) / 255;
+            let got = line[n * step + step / 2] as usize;
+            assert!(got.abs_diff(wanted) <= 2, "{n}: {got} instead of {wanted}");
+        }
+    }
 
     #[test]
     fn scaler_matches_the_encoder_device() {
