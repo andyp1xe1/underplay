@@ -11,8 +11,8 @@
     {
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
-          nativeBuildInputs = with pkgs; [ cargo rustc clippy rustfmt rust-analyzer pkg-config ];
-          buildInputs = with pkgs.gst_all_1; [ gstreamer gst-plugins-base gst-plugins-bad ];
+          nativeBuildInputs = with pkgs; [ cargo rustc clippy rustfmt rust-analyzer pkg-config rustPlatform.bindgenHook ];
+          buildInputs = with pkgs.gst_all_1; [ gstreamer gst-plugins-base gst-plugins-bad pkgs.pipewire ];
           packages = [ pkgs.ffmpeg pkgs.gst_all_1.gstreamer.bin ];
         };
       });

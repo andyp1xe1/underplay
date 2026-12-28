@@ -37,3 +37,10 @@ following projects.
 - License: GPL-3.0
 - Encoder events, driver workarounds and colour conversion adapted in
   `crates/cordless-encode/src/windows/`
+
+## Synchronous Audio Router
+
+- Source: <https://github.com/eiz/SynchronousAudioRouter>, version 0.14.0
+- License: MIT (driver and its documentation)
+- `crates/cordless-source/src/windows.rs` and `ring.rs` implement the documented interface of the
+  driver. The driver is not included

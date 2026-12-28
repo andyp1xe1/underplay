@@ -9,7 +9,7 @@ from Linux and Windows.
 | [`cordless-encode`](crates/cordless-encode) | Hardware H.264 encoding | yes | yes |
 | [`cordless-sound`](crates/cordless-sound) | PCM conversion to 44.1 kHz stereo | yes | yes |
 | [`cordless-storage`](crates/cordless-storage) | Storage of saved data: directory, memory or custom | yes | yes |
-| `cordless-source` | Extra screens and speakers, screen and sound capture | planned | planned |
+| [`cordless-source`](crates/cordless-source) | Virtual speakers. Virtual screens and capture are planned | yes | yes |
 | `cordless-play` | URL playback on the receiver | planned | planned |
 
 The API is unstable.
@@ -21,7 +21,12 @@ The API is unstable.
   VA-API or NVENC H.264 encoding
 - `cordless-encode` on Windows: Windows 10 1709 or later, and a GPU driver with an H.264 encoder
 
-`nix develop` provides everything except the GPU driver.
+- `cordless-source` on Linux: PipeWire, and its headers and libclang to build
+- `cordless-source` on Windows: the driver of
+  [Synchronous Audio Router](https://github.com/eiz/SynchronousAudioRouter) 0.14, Windows 10 2004
+  or later
+
+`nix develop` provides everything except the drivers.
 
 ## Examples
 
@@ -39,6 +44,7 @@ cargo run --release -p cordless-encode --example play -- video.mkv "Living Room"
 - [`cast.rs`](crates/cordless-send/examples/cast.rs): send H.264 from another encoder
 - [`slides.rs`](crates/cordless-encode/examples/slides.rs): send raw frames
 - [`play.rs`](crates/cordless-encode/examples/play.rs): send the video and sound of a file
+- [`speaker.rs`](crates/cordless-source/examples/speaker.rs): add a speaker to the system
 
 ## Development
 
@@ -47,6 +53,7 @@ cargo fmt --check
 cargo clippy --workspace --all-targets
 cargo test --workspace
 cargo test -p cordless-encode -- --ignored    # requires a hardware encoder
+cargo test -p cordless-source -- --ignored    # requires PipeWire or the Windows driver
 ```
 
 The design is described in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).

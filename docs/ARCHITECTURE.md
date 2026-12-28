@@ -21,7 +21,7 @@ The application passes the data on, including the keyframe and bitrate requests 
 | `cordless-encode` | BGRA or RGBA frames | | Linux, Windows |
 | `cordless-sound` | PCM | | Linux, Windows |
 | `cordless-storage` | Bytes | | Linux, Windows |
-| `cordless-source` | New or existing screens, windows and sound | | Planned |
+| `cordless-source` | New or existing screens, windows and sound | | Speakers: Linux, Windows |
 | `cordless-play` | Media file | `send` (discovery, pairing) | Planned |
 
 `send` has no dependency on frames, GPUs or encoders. Applications with their own encoder use
@@ -144,14 +144,16 @@ trait Backend {
 - The last frame is repeated every 200 ms when the input is static.
 - Frames are copied through system memory. GPU buffer input is planned.
 
-## cordless-source (planned)
+## cordless-source
+
+Only `create::speaker` exists. The rest is planned.
 
 Pictures and sound for applications that do not have their own. An application that draws its own
 pictures passes them to `encode` and does not need this crate.
 
 | | Create: the receiver is an extra output | Capture: a copy of an existing output |
 |---|---|---|
-| Functions | `create_screen`, `create_speaker` | `capture_screen`, `capture_window`, `capture_sound` |
+| Functions | `create::screen`, `create::speaker` | `capture::screen`, `capture::window`, `capture::sound` |
 | Contents | Only what the user puts there | Everything visible or audible, including notifications |
 | Size | Set by the application | Set by the screen or window |
 | Computer's speakers | Silent | Keep playing |
@@ -160,16 +162,20 @@ Creating is preferred. Capturing is for systems where it is not possible.
 
 | Function | Linux | Windows |
 |---|---|---|
-| `create_screen` | Desktop portal, virtual source. The compositor draws the screen and delivers its frames | SudoVDA. The driver discards the frames, so the new screen is captured |
-| `create_speaker` | PipeWire sink. No driver | Synchronous Audio Router. The driver delivers the sound in shared memory |
-| `capture_screen`, `capture_window` | Desktop portal, PipeWire | Windows.Graphics.Capture |
-| `capture_sound` | PipeWire | WASAPI loopback |
+| `create::screen` | Desktop portal, virtual source. The compositor draws the screen and delivers its frames | SudoVDA. The driver discards the frames, so the new screen is captured |
+| `create::speaker` | PipeWire sink. No driver | Synchronous Audio Router. The driver delivers the sound in shared memory |
+| `capture::screen`, `capture::window` | Desktop portal, PipeWire | Windows.Graphics.Capture |
+| `capture::sound` | PipeWire | WASAPI loopback |
 
 - All functions return the same types, so an application can use whichever works.
 - Pictures and sound work without each other.
 - A created speaker disappears when the process ends or crashes, and the system selects the previous
   one. SudoVDA removes a screen 3 s after the last request from any process, so a screen can remain
   after a crash while Apollo runs. It must be removed at the next start.
+- Windows selects a new speaker by itself, Linux does not.
+- Speakers deliver 44.1 kHz stereo. On Windows, this process is the clock of the speaker and reads
+  one period of 10 ms at a time. The audio engine refills a period when it is read, so periods are
+  never read in quick succession; after a late wake-up the schedule moves instead.
 - Windows mirrors the desktop to a new screen until it is told to extend it.
 - Both Windows drivers need an administrator to install them. The audio driver is signed by
   Microsoft and requires Windows 10 version 2004. SudoVDA has its own certificate.
@@ -193,7 +199,8 @@ Mistakes are made impossible where types, ownership and scopes can do it:
 Enforced by `cargo clippy` and `cargo test`:
 
 - Clippy `all`, `missing_docs`, `unreachable_pub` and `unused` are errors. `unwrap` is not
-  allowed outside tests. `unsafe` is allowed only in the Windows encoder. Lint levels are in the workspace `Cargo.toml`.
+  allowed outside tests. `unsafe` is allowed only in the
+  Windows backends. Lint levels are in the workspace `Cargo.toml`.
 - Clock, thread, sleep, file, environment and random number functions are disallowed in
   `clippy.toml`. Exceptions are marked with `allow` at the function or module.
 - Doc comments are allowed on public items and crate roots only. Other comments are allowed only
