@@ -12,13 +12,15 @@ use std::io::Write;
 use std::time::{Duration, Instant};
 
 use cordless_encode::{start, Format, Frame, Options};
-use cordless_send::{connect, find, Code, Event, Prompts, Receiver};
+use cordless_send::{connect, find, Code, Event, Prompts, Receiver, Stop};
 
 struct Terminal;
 
 impl Prompts for Terminal {
     fn awaiting_approval(&mut self) {
-        println!("Waiting. If the TV or Mac asks, choose Accept.");
+        say(format_args!(
+            "Waiting. If the TV or Mac asks, choose Accept."
+        ));
     }
 
     fn enter_code(&mut self, code: Code) -> Option<String> {
@@ -31,15 +33,36 @@ impl Prompts for Terminal {
 const W: usize = 1920;
 const H: usize = 1080;
 
+fn say(text: std::fmt::Arguments<'_>) {
+    let _ = writeln!(std::io::stdout(), "{text}");
+}
+
+fn stop_on_exit() -> std::result::Result<Stop, ctrlc::Error> {
+    let stop = Stop::new();
+    let on_signal = stop.clone();
+    ctrlc::set_handler(move || {
+        if on_signal.is_stopped() {
+            std::process::exit(1);
+        }
+        on_signal.now();
+    })?;
+    Ok(stop)
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let name = args.next().ok_or("give the receiver's name or address")?;
     let seconds: u64 = args.next().map_or(Ok(30), |a| a.parse())?;
+    let stop = stop_on_exit()?;
     let receiver = match Receiver::at(&name) {
         Ok(r) => r,
-        Err(_) => find(&name, Duration::from_secs(10))?,
+        Err(_) => find(&name, Duration::from_secs(10), &stop)?,
     };
-    let (session, mut video, mut sound) = connect(&receiver, Default::default(), &mut Terminal)?;
+    let options = cordless_send::Options {
+        stop,
+        ..Default::default()
+    };
+    let (session, mut video, mut sound) = connect(&receiver, options, &mut Terminal)?;
     let format = video.format();
     let (mut encoder, control, encoded) = start(Options {
         width: format.width.min(1920),
@@ -54,7 +77,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Ok(())
     });
-    println!("Encoding with {}", encoder.name());
+    say(format_args!("Encoding with {}", encoder.name()));
 
     let mut picture = vec![0u8; W * H * 4];
     let begin = Instant::now();
@@ -75,7 +98,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             beeps += 1;
         }
         while let Some(event) = session.next_event(Duration::ZERO) {
-            println!("{:6.1?}  {event:?}", begin.elapsed());
+            say(format_args!("{:6.1?}  {event:?}", begin.elapsed()));
             match event {
                 Event::Keyframe => control.request_keyframe(),
                 Event::Bitrate { kbps } => control.set_bitrate(kbps),
@@ -88,7 +111,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     drop(encoder);
     let _ = sender.join();
     session.stop();
-    println!("Pushed {frames} pictures in {:.1?}", begin.elapsed());
+    say(format_args!(
+        "Pushed {frames} pictures in {:.1?}",
+        begin.elapsed()
+    ));
     Ok(())
 }
 fn draw(picture: &mut [u8], time: Duration) {

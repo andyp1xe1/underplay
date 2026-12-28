@@ -82,7 +82,12 @@ impl Engine {
 
     async fn run(mut self, network: Rc<dyn Network>, steps: mpsc::Sender<Step>) {
         let prompt = Prompt::new(steps);
-        let mut live = match self.connector.connect(&network, Some(&prompt)).await {
+        let mut live = match self
+            .front
+            .app
+            .or(self.connector.connect(&network, Some(&prompt)))
+            .await
+        {
             Ok(live) => live,
             Err(e) => {
                 let _ = prompt.steps.send(Step::Done(Err(e)));
@@ -97,7 +102,7 @@ impl Engine {
         let reason = loop {
             let result = tokio::select! {
                 biased;
-                () = front.stop.notified() => Ok(StopReason::Requested),
+                () = front.stopped() => Ok(StopReason::Requested),
                 r = live.serve(&mut self.inbox, front, &mut bitrate) => r,
             };
             let ended = match result {
@@ -119,7 +124,7 @@ impl Engine {
             }
             let reconnected = tokio::select! {
                 biased;
-                () = front.stop.notified() => Err(StopReason::Requested),
+                () = front.stopped() => Err(StopReason::Requested),
                 r = reconnect(&mut self.connector, &network, self.reconnect_for) => r,
             };
             match reconnected {

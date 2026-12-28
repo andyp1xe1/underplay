@@ -58,6 +58,7 @@ pub(crate) struct Behaviour {
     pub(crate) raw_pairing: Option<[u8; 32]>,
     pub(crate) pairing: Config,
     pub(crate) hang_feedback: bool,
+    pub(crate) hang_session_setup: bool,
     pub(crate) fairplay_bit: bool,
     pub(crate) manufacturer: Option<&'static str>,
     pub(crate) display: Display,
@@ -96,6 +97,7 @@ impl Default for Behaviour {
             legacy: false,
             raw_pairing: None,
             hang_feedback: false,
+            hang_session_setup: false,
             fairplay_bit: false,
             manufacturer: None,
             display: Display::default(),
@@ -246,7 +248,10 @@ async fn serve(connection: Connection, ctx: &Rc<Ctx>) -> crate::Result<()> {
     while let Some(req) = link.read(Request::parse).await? {
         let name = format!("{} {}", req.method, req.target);
         ctx.rec.borrow_mut().requests.push(name);
-        if ctx.behaviour.hang_feedback && req.target == "/feedback" {
+        let is_setup = req.method == "SETUP";
+        if ctx.behaviour.hang_feedback && req.target == "/feedback"
+            || ctx.behaviour.hang_session_setup && is_setup
+        {
             return std::future::pending().await;
         }
         if req.method == "TEARDOWN" {

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use cordless_encode::{start, Encoded, Format, Frame, Options};
 use cordless_send::{
-    connect, find, Code, Event, Prompts, Receiver, Sent, Sound, Video, VideoFormat,
+    connect, find, Code, Event, Prompts, Receiver, Sent, Sound, Stop, Video, VideoFormat,
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -24,7 +24,9 @@ struct Terminal;
 
 impl Prompts for Terminal {
     fn awaiting_approval(&mut self) {
-        println!("Waiting. If the TV or Mac asks, choose Accept.");
+        say(format_args!(
+            "Waiting. If the TV or Mac asks, choose Accept."
+        ));
     }
 
     fn enter_code(&mut self, code: Code) -> Option<String> {
@@ -41,17 +43,35 @@ const SOUND_CHUNK_BYTES: usize = 441 * 2 * 2;
 // The receiver plays the last sound this long after it is sent.
 const ENDING: Duration = Duration::from_millis(300);
 
+fn say(text: std::fmt::Arguments<'_>) {
+    let _ = writeln!(std::io::stdout(), "{text}");
+}
+
+fn stop_on_exit() -> std::result::Result<Stop, ctrlc::Error> {
+    let stop = Stop::new();
+    let on_signal = stop.clone();
+    ctrlc::set_handler(move || {
+        if on_signal.is_stopped() {
+            std::process::exit(1);
+        }
+        on_signal.now();
+    })?;
+    Ok(stop)
+}
+
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let file = args.next().ok_or("give a video file")?;
     let name = args.next().ok_or("give the receiver's name or address")?;
+    let stop = stop_on_exit()?;
     let source = Picture::of(&file)?;
     let receiver = match Receiver::at(&name) {
         Ok(r) => r,
-        Err(_) => find(&name, Duration::from_secs(10))?,
+        Err(_) => find(&name, Duration::from_secs(10), &stop)?,
     };
     let options = cordless_send::Options {
         bitrate_kbps: 10_000,
+        stop,
         ..Default::default()
     };
     let (session, video, sound) = connect(&receiver, options, &mut Terminal)?;
@@ -89,7 +109,7 @@ fn main() -> Result<()> {
                 last = Some(time);
             }
             while let Some(event) = session.next_event(Duration::ZERO) {
-                println!("{:6.1?}  {event:?}", begin.elapsed());
+                say(format_args!("{:6.1?}  {event:?}", begin.elapsed()));
                 match event {
                     Event::Keyframe => control.request_keyframe(),
                     Event::Bitrate { kbps } => control.set_bitrate(kbps),
@@ -102,10 +122,10 @@ fn main() -> Result<()> {
         std::thread::sleep(ENDING);
         drop(encoder);
         let dropped = sender.join().map_err(|_| "the video thread panicked")?;
-        println!(
+        say(format_args!(
             "Played {:.1?}: {skipped} frames skipped, {dropped} dropped",
             begin.elapsed()
-        );
+        ));
         Ok(())
     })
 }

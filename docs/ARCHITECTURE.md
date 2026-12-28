@@ -60,7 +60,11 @@ Each layer depends only on the layers below it.
 | `Video` | H.264 input |
 | `Sound` | PCM input |
 
-They reach the session thread through channels. There are no locks. The only shared state is a flag
+`Stop` cancels a search or a connection attempt, or ends a session, from any thread. A session that
+is stopped sends TEARDOWN. The operating system closes the connections of a killed process, and the
+receiver then ends the session.
+
+The parts reach the session thread through channels. There are no locks. The only shared state is a flag
 that drops frames until the next keyframe.
 
 ### Session

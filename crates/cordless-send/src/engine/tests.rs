@@ -20,6 +20,7 @@ use crate::airplay::quirks::Latency;
 use crate::connect::Prompts;
 use crate::error::{ErrorKind, Result};
 use crate::session::{channel, Sent, Session, Sound, Video};
+use crate::stop::Stop;
 use crate::system::random::Seeded;
 use crate::testing::h264::{frame, keyframe, with_lengths};
 use crate::testing::network::Memory;
@@ -62,6 +63,7 @@ impl Prompts for Person {
 }
 
 struct World {
+    stop: Stop,
     volume: Option<f64>,
     reconnect_for: Duration,
     network: Memory,
@@ -87,6 +89,7 @@ impl World {
         let network = Memory::default();
         let fake = FakeReceiver::start(Rc::new(network.clone()), behaviour);
         World {
+            stop: Stop::new(),
             volume: None,
             reconnect_for: Duration::from_secs(60),
             target: Target {
@@ -120,7 +123,7 @@ impl World {
     }
 
     async fn connect_as(&self, person: &mut Person) -> Result<Caster> {
-        let (parts, front, inbox) = channel();
+        let (parts, front, inbox) = channel(self.stop.clone());
         let connector = Connector::new(
             self.target.clone(),
             "Test".into(),
@@ -221,7 +224,7 @@ impl Caster {
 
     async fn stop(&self) -> Duration {
         let start = Instant::now();
-        self.session.stop.notify_one();
+        self.session.stop.now();
         self.engine.replace(spawn_local(async {})).await.unwrap();
         start.elapsed()
     }
@@ -406,6 +409,75 @@ fn ends_without_reconnecting_if_disabled() {
             matches!(last, Some(Event::Stopped(StopReason::Lost(_)))),
             "{last:?}"
         );
+    });
+}
+
+#[test]
+fn stopping_cancels_a_connection_attempt() {
+    simulate(async {
+        let world = World::new(|b| b.hang_session_setup = true);
+        let start = Instant::now();
+        let stop = async {
+            sleep(ms(3000)).await;
+            world.stop.now();
+        };
+        let (result, ()) = tokio::join!(world.connect(), stop);
+        assert_eq!(result.err().unwrap().kind(), ErrorKind::Cancelled);
+        assert!(start.elapsed() <= ms(3001));
+        assert_eq!(world.count("SETUP"), 1);
+    });
+}
+
+#[test]
+fn a_stopped_connection_attempt_sends_nothing() {
+    simulate(async {
+        let world = World::new(|_| {});
+        world.stop.now();
+        let error = world.connect().await.err().unwrap();
+        assert_eq!(error.kind(), ErrorKind::Cancelled);
+        assert!(world.fake.rec().requests.is_empty());
+    });
+}
+
+#[test]
+fn the_application_can_stop_a_session() {
+    simulate(async {
+        let world = World::new(|_| {});
+        let caster = world.connect().await.unwrap();
+        caster.stream(0..3).await;
+        assert_eq!(caster.event().await, Some(Event::Live));
+        world.stop.clone().now();
+        let ended = Event::Stopped(StopReason::Requested);
+        assert_eq!(caster.event().await, Some(ended));
+        assert_eq!(world.count("TEARDOWN"), 1);
+        let error = caster.send(&keyframe(), ms(5000)).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Ended);
+    });
+}
+
+#[test]
+fn stopping_ends_a_reconnect() {
+    simulate(async {
+        let world = World::new(|_| {});
+        let caster = world.connect().await.unwrap();
+        caster.stream(0..3).await;
+        assert_eq!(caster.event().await, Some(Event::Live));
+        world.fake.vanish();
+        assert_eq!(caster.event().await, Some(Event::Reconnecting));
+        world.stop.now();
+        let ended = Event::Stopped(StopReason::Requested);
+        assert_eq!(caster.event().await, Some(ended));
+    });
+}
+
+#[test]
+fn stopping_ends_a_search() {
+    let stop = Stop::new();
+    std::thread::scope(|threads| {
+        let search = threads.spawn(|| crate::discover(Duration::from_secs(60), &stop));
+        stop.now();
+        let error = search.join().unwrap().unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Cancelled);
     });
 }
 

@@ -4,12 +4,12 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use tokio::sync::mpsc::error::TrySendError;
-use tokio::sync::Notify;
 
 use crate::airplay::video::AccessUnit;
 use crate::engine::front::Front;
 use crate::engine::media::Item;
 use crate::error::{Error, ErrorKind, Result};
+use crate::stop::Stop;
 use crate::types::{Event, VideoFormat};
 
 const QUEUE: usize = 64;
@@ -19,23 +19,24 @@ pub(crate) struct Parts {
     events: mpsc::Receiver<Event>,
     asks: mpsc::Sender<Event>,
     keyframe_needed: Arc<AtomicBool>,
-    stop: Arc<Notify>,
+    stop: Stop,
     queue: tokio::sync::mpsc::Sender<Item>,
 }
 
-pub(crate) fn channel() -> (Parts, Front, tokio::sync::mpsc::Receiver<Item>) {
+pub(crate) fn channel(app: Stop) -> (Parts, Front, tokio::sync::mpsc::Receiver<Item>) {
     let (asks, events) = mpsc::channel();
     let (queue, inbox) = tokio::sync::mpsc::channel(QUEUE);
     let front = Front {
         events: asks.clone(),
         keyframe_needed: Arc::new(AtomicBool::new(true)),
-        stop: Arc::default(),
+        session: Stop::new(),
+        app,
     };
     let parts = Parts {
         events,
         asks,
         keyframe_needed: front.keyframe_needed.clone(),
-        stop: front.stop.clone(),
+        stop: front.session.clone(),
         queue,
     };
     (parts, front, inbox)
@@ -72,7 +73,7 @@ impl Parts {
 /// Connection to a receiver. Dropping it ends the connection.
 pub struct Session {
     events: mpsc::Receiver<Event>,
-    pub(crate) stop: Arc<Notify>,
+    pub(crate) stop: Stop,
     engine: Option<JoinHandle<()>>,
 }
 
@@ -90,7 +91,7 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        self.stop.notify_one();
+        self.stop.now();
         if let Some(engine) = self.engine.take() {
             let _ = engine.join();
         }
@@ -230,7 +231,7 @@ mod tests {
 
     #[test]
     fn asks_for_a_keyframe_once_per_second() {
-        let (parts, _front, _inbox) = channel();
+        let (parts, _front, _inbox) = channel(Stop::new());
         let (session, mut video, _sound) = parts.open(FORMAT, true, None);
         let asked = [1, 500, 1000, 1001, 1500].map(|t| {
             assert_eq!(send(&mut video, &frame(1), t), Ok(Sent::Dropped));
@@ -244,7 +245,7 @@ mod tests {
 
     #[test]
     fn a_full_queue_requires_a_keyframe() {
-        let (parts, _front, mut inbox) = channel();
+        let (parts, _front, mut inbox) = channel(Stop::new());
         let (session, mut video, _sound) = parts.open(FORMAT, true, None);
         for t in 0..QUEUE as u64 {
             assert_eq!(send(&mut video, &keyframe(), t), Ok(Sent::Queued));
@@ -258,7 +259,7 @@ mod tests {
 
     #[test]
     fn the_engine_asks_once_until_a_keyframe_is_sent() {
-        let (parts, front, _inbox) = channel();
+        let (parts, front, _inbox) = channel(Stop::new());
         let (session, mut video, _sound) = parts.open(FORMAT, true, None);
         assert_eq!(send(&mut video, &keyframe(), 1), Ok(Sent::Queued));
         front.require_keyframe();
@@ -272,7 +273,7 @@ mod tests {
 
     #[test]
     fn inputs_end_with_the_connection() {
-        let (parts, _front, inbox) = channel();
+        let (parts, _front, inbox) = channel(Stop::new());
         let (_session, mut video, mut sound) = parts.open(FORMAT, true, None);
         drop(inbox);
         assert_eq!(send(&mut video, &keyframe(), 1), Err(ErrorKind::Ended));

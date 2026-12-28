@@ -6,7 +6,7 @@
 //!
 //! ```no_run
 //! use std::time::Duration;
-//! use cordless_send::{connect, find, Code, Event, Options, Prompts};
+//! use cordless_send::{connect, find, Code, Event, Options, Prompts, Stop};
 //!
 //! struct Terminal;
 //!
@@ -23,8 +23,10 @@
 //!
 //! # fn next_frame() -> (Vec<u8>, Duration) { unimplemented!() }
 //! # fn main() -> cordless_send::Result<()> {
-//! let receiver = find("Living Room", Duration::from_secs(10))?;
-//! let (session, mut video, _sound) = connect(&receiver, Options::default(), &mut Terminal)?;
+//! let stop = Stop::new(); // call `stop.now()` from any thread, e.g. when the user quits
+//! let receiver = find("Living Room", Duration::from_secs(10), &stop)?;
+//! let options = Options { stop, ..Options::default() };
+//! let (session, mut video, _sound) = connect(&receiver, options, &mut Terminal)?;
 //! loop {
 //!     let (h264, time) = next_frame();
 //!     let _ = video.send(&h264, time)?;
@@ -49,6 +51,7 @@ mod engine;
 mod error;
 mod receiver;
 mod session;
+mod stop;
 mod system;
 #[cfg(test)]
 mod testing;
@@ -59,4 +62,5 @@ pub use connect::{connect, Options, Prompts};
 pub use error::{Error, ErrorKind, Result};
 pub use receiver::{discover, find, Receiver};
 pub use session::{Sent, Session, Sound, Video};
+pub use stop::Stop;
 pub use types::{Code, Event, StopReason, VideoFormat};

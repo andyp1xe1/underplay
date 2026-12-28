@@ -8,6 +8,7 @@ use crate::engine::Engine;
 use crate::error::{Error, ErrorKind, Result};
 use crate::receiver::Receiver;
 use crate::session::{channel, Session, Sound, Video};
+use crate::stop::Stop;
 use crate::system::random::SystemRandom;
 use crate::types::Code;
 
@@ -29,6 +30,8 @@ pub struct Options {
     pub bitrate_kbps: u32,
     /// Time to keep reconnecting after a lost connection. Zero ends the session.
     pub reconnect_for: Duration,
+    /// Cancels [`connect`], or ends the session like dropping [`Session`].
+    pub stop: Stop,
 }
 
 impl Default for Options {
@@ -43,6 +46,7 @@ impl Default for Options {
             volume_db: None,
             bitrate_kbps: 6000,
             reconnect_for: Duration::from_secs(60),
+            stop: Stop::new(),
         }
     }
 }
@@ -80,7 +84,7 @@ pub fn connect(
         options.storage,
         Box::new(SystemRandom),
     )?;
-    let (parts, front, inbox) = channel();
+    let (parts, front, inbox) = channel(options.stop);
     let engine = Engine {
         connector,
         bitrate_kbps: options.bitrate_kbps,

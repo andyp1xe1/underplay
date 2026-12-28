@@ -14,7 +14,7 @@
 use std::io::{BufRead, Read, Write};
 use std::time::{Duration, Instant};
 
-use cordless_send::{connect, discover, find, Code, Event, Options, Prompts, Receiver, Sent};
+use cordless_send::{connect, discover, find, Code, Event, Options, Prompts, Receiver, Sent, Stop};
 
 struct Terminal;
 struct Log;
@@ -24,14 +24,16 @@ impl log::Log for Log {
         true
     }
     fn log(&self, r: &log::Record) {
-        eprintln!("[{}] {}", r.level(), r.args());
+        let _ = writeln!(std::io::stderr(), "[{}] {}", r.level(), r.args());
     }
     fn flush(&self) {}
 }
 
 impl Prompts for Terminal {
     fn awaiting_approval(&mut self) {
-        println!("Waiting. If the TV or Mac asks, choose Accept.");
+        say(format_args!(
+            "Waiting. If the TV or Mac asks, choose Accept."
+        ));
     }
 
     fn enter_code(&mut self, code: Code) -> Option<String> {
@@ -49,6 +51,22 @@ impl Prompts for Terminal {
     }
 }
 
+fn say(text: std::fmt::Arguments<'_>) {
+    let _ = writeln!(std::io::stdout(), "{text}");
+}
+
+fn stop_on_exit() -> std::result::Result<Stop, ctrlc::Error> {
+    let stop = Stop::new();
+    let on_signal = stop.clone();
+    ctrlc::set_handler(move || {
+        if on_signal.is_stopped() {
+            std::process::exit(1);
+        }
+        on_signal.now();
+    })?;
+    Ok(stop)
+}
+
 fn main() {
     if let Err(e) = run() {
         eprintln!("{e}");
@@ -61,27 +79,36 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         log::set_logger(&Log).expect("no other logger is set");
         log::set_max_level(log::LevelFilter::Debug);
     }
+    let stop = stop_on_exit()?;
     let mut args = std::env::args().skip(1);
     let Some(name) = args.next() else {
-        for r in discover(Duration::from_secs(3))? {
-            println!(
+        for r in discover(Duration::from_secs(3), &stop)? {
+            say(format_args!(
                 "{}\t{}\t{}",
                 r.name(),
                 r.address(),
                 r.model().unwrap_or("?")
-            );
+            ));
         }
         return Ok(());
     };
     let fps: u32 = args.next().map_or(Ok(30), |a| a.parse())?;
     let receiver = match Receiver::at(&name) {
         Ok(r) => r,
-        Err(_) => find(&name, Duration::from_secs(10))?,
+        Err(_) => find(&name, Duration::from_secs(10), &stop)?,
     };
 
+    let options = Options {
+        stop,
+        ..Options::default()
+    };
     let began = Instant::now();
-    let (session, mut video, mut sound) = connect(&receiver, Options::default(), &mut Terminal)?;
-    println!("Connected in {:.1?}: {:?}", began.elapsed(), video.format());
+    let (session, mut video, mut sound) = connect(&receiver, options, &mut Terminal)?;
+    say(format_args!(
+        "Connected in {:.1?}: {:?}",
+        began.elapsed(),
+        video.format()
+    ));
 
     let mut pictures = Pictures::new(std::io::stdin().lock());
     let (mut sent, mut dropped, mut heard) = (0u32, 0u32, 0u32);
@@ -98,17 +125,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             heard += 1;
         }
         while let Some(event) = session.next_event(Duration::ZERO) {
-            println!("{:6.1?}  {event:?}", began.elapsed());
+            say(format_args!("{:6.1?}  {event:?}", began.elapsed()));
             if let Event::Stopped(_) = event {
                 return Ok(());
             }
         }
     }
     session.stop();
-    println!(
+    say(format_args!(
         "Sent {sent} pictures in {:.1?}, dropped {dropped}",
         began.elapsed()
-    );
+    ));
     Ok(())
 }
 fn beep(n: u32) -> Vec<i16> {
