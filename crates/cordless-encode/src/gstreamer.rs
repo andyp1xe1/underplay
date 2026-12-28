@@ -1,9 +1,4 @@
-//! Linux: hardware encoders through GStreamer. AMD and Intel use VA-API,
-//! NVIDIA uses NVENC.
-//!
-//! The encoder settings follow doubletake
-//! (<https://github.com/omarroth/doubletake>, LGPL-3.0-or-later),
-//! `internal/airplay/capture.go`.
+// Encoder settings follow doubletake `internal/airplay/capture.go` (LGPL-3.0-or-later).
 
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
@@ -17,11 +12,9 @@ use crate::encoder::{Backend, Output, Settings};
 use crate::frame::{Format, Picture};
 use crate::{Error, Result};
 
-/// How long an encoder may take for its first picture before the next one
-/// is tried.
+// Drivers can list encoders that fail when used, so each is tested first.
 const PROOF_TIME: Duration = Duration::from_secs(3);
 
-/// Opens the first encoder that really produces video.
 pub(crate) fn open(settings: &Settings, output: Output) -> Result<Box<dyn Backend>> {
     gst::init().map_err(|e| Error::NoEncoder(format!("GStreamer: {e}")))?;
     let mut tried = Vec::new();
@@ -35,14 +28,12 @@ pub(crate) fn open(settings: &Settings, output: Output) -> Result<Box<dyn Backen
         }
     }
     Err(Error::NoEncoder(if tried.is_empty() {
-        "GStreamer has no encoder for this graphics chip".into()
+        "GStreamer has no VA-API or NVENC H.264 encoder".into()
     } else {
         tried.join("; ")
     }))
 }
 
-/// Hardware H.264 encoders we can set up, best first. GStreamer has one per
-/// graphics chip (`vah264enc`, `varenderD129h264enc`).
 fn candidates() -> Vec<String> {
     gst::ElementFactory::factories_with_type(
         gst::ElementFactoryType::VIDEO_ENCODER,
@@ -54,8 +45,6 @@ fn candidates() -> Vec<String> {
     .collect()
 }
 
-/// The elements in front of an encoder (which fit the picture into the
-/// output) and its settings.
 fn chain(encoder: &str) -> Option<(String, &'static [(&'static str, &'static str)])> {
     const VA: &[(&str, &str)] = &[
         ("rate-control", "cbr"),
@@ -81,7 +70,6 @@ fn chain(encoder: &str) -> Option<(String, &'static [(&'static str, &'static str
         };
         return Some((format!("{scaler} ! video/x-raw(memory:VAMemory)"), VA));
     }
-    // Not tried on a real NVIDIA chip yet.
     (encoder.starts_with("nv") && encoder.ends_with("h264enc")).then(|| {
         (
             "videoconvertscale add-borders=false ! video/x-raw".into(),
@@ -90,8 +78,6 @@ fn chain(encoder: &str) -> Option<(String, &'static [(&'static str, &'static str
     })
 }
 
-/// Checks that `name` really encodes: drivers often list encoders that fail
-/// when used.
 fn prove(name: &str, settings: &Settings) -> Result<()> {
     let (tx, rx) = mpsc::channel();
     let output: Output = Arc::new(move |h264, _| {
@@ -104,7 +90,7 @@ fn prove(name: &str, settings: &Settings) -> Result<()> {
     }
     match rx.recv_timeout(PROOF_TIME) {
         Ok(true) => Ok(()),
-        Ok(false) => Err(Error::Failed("its output is not H.264".into())),
+        Ok(false) => Err(Error::Failed("output is not Annex B H.264".into())),
         Err(_) => Err(p
             .problem()
             .unwrap_or_else(|| Error::Failed("no output".into()))),
@@ -116,7 +102,6 @@ struct Pipeline {
     pipeline: gst::Pipeline,
     input: gst_app::AppSrc,
     encoder: gst::Element,
-    /// Size and format of the pictures going in.
     caps: Option<(u32, u32, Format)>,
 }
 
@@ -139,7 +124,6 @@ impl Pipeline {
         let part = |n: &str| pipeline.by_name(n).ok_or_else(|| failed(format!("no {n}")));
         let encoder = part("enc")?;
         for (key, value) in properties {
-            // Drivers and versions differ in what they offer.
             if encoder.find_property(key).is_some() {
                 encoder.set_property_from_str(key, value);
             }
@@ -161,7 +145,6 @@ impl Pipeline {
                 .new_sample(move |sink| {
                     let sample = sink.pull_sample().map_err(|_| gst::FlowError::Eos)?;
                     let buffer = sample.buffer().ok_or(gst::FlowError::Error)?;
-                    // Encoders shift the timestamps and say so in the segment.
                     let time = sample
                         .segment()
                         .and_then(|s| s.downcast_ref::<gst::ClockTime>())
@@ -186,7 +169,6 @@ impl Pipeline {
         Ok(p)
     }
 
-    /// An error GStreamer reported.
     fn problem(&self) -> Option<Error> {
         let bus = self.pipeline.bus()?;
         let message = bus.pop_filtered(&[gst::MessageType::Error])?;
@@ -259,7 +241,7 @@ mod tests {
     use std::sync::Mutex;
 
     #[test]
-    fn every_graphics_chip_gets_its_own_scaler() {
+    fn scaler_matches_the_encoder_device() {
         assert!(chain("vah264enc").unwrap().0.starts_with("vapostproc "));
         let second = chain("varenderD129h264enc").unwrap().0;
         assert!(second.starts_with("varenderD129postproc "));
@@ -270,10 +252,6 @@ mod tests {
         }
     }
 
-    /// Encodes on this computer's graphics chip and checks the H.264. Needs
-    /// one, so it only runs when asked for:
-    /// `cargo test -p cordless-encode -- --ignored`. With `CORDLESS_DUMP`
-    /// set, it writes the video to that file.
     #[test]
     #[ignore]
     fn encodes_on_real_hardware() {
@@ -291,7 +269,6 @@ mod tests {
         let mut e = open(&settings, output).unwrap();
         println!("{}", e.name());
         for i in 0..60u64 {
-            // The size changes half way, and a keyframe is asked for.
             let (w, h) = if i < 30 { (800, 600) } else { (1920, 1080) };
             let red_and_blue: Vec<u8> = (0..w * h)
                 .flat_map(|n| {

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/*", "vendor/*"]
+members = ["crates/*", "tools/*", "vendor/*"]
 
 [workspace.package]
 version = "0.1.0"
@@ -8,7 +8,18 @@ edition = "2021"
 rust-version = "1.85"
 license = "GPL-3.0-or-later"
 
-# The FairPlay math and encryption are slow without optimizations.
+[workspace.lints.rust]
+missing_docs = "deny"
+unreachable_pub = "deny"
+unsafe_code = "deny"
+unused = { level = "deny", priority = -1 }
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+dbg_macro = "deny"
+todo = "deny"
+unwrap_used = "deny"
+
 [profile.dev.package.tvpipe-fairplay]
 opt-level = 3
 [profile.dev.package.ring]

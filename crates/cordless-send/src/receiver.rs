@@ -1,5 +1,3 @@
-//! Finding receivers.
-
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
@@ -8,15 +6,14 @@ use crate::tvpipe::airplay::pair::{Target, DEFAULT_PORT};
 use crate::tvpipe::airplay::policy::{self, bit};
 use crate::tvpipe::net::discover;
 
-/// Something that can show video: an Apple TV, a TV or a Mac.
+/// An AirPlay receiver that supports screen mirroring.
 #[derive(Debug, Clone)]
 pub struct Receiver {
     pub(crate) target: Target,
 }
 
 impl Receiver {
-    /// A receiver at a known address, for networks where searching does not
-    /// work. `address` is `192.168.1.20` or `192.168.1.20:7000`.
+    /// Creates a receiver from `ip` or `ip:port`. The default port is 7000.
     pub fn at(address: &str) -> Result<Receiver> {
         let addr = address
             .parse::<IpAddr>()
@@ -25,7 +22,7 @@ impl Receiver {
             .map_err(|_| {
                 Error::new(
                     ErrorKind::InvalidInput,
-                    format!("{address:?} is not an address like 192.168.1.20"),
+                    format!("{address:?} is not an IP address or ip:port"),
                 )
             })?;
         Ok(Receiver {
@@ -33,24 +30,25 @@ impl Receiver {
         })
     }
 
-    /// Its name, or its address when it was not found by searching.
+    /// Advertised name, or the address if created with [`Receiver::at`].
     pub fn name(&self) -> String {
         self.target.label()
     }
 
-    /// Its model, such as `AppleTV11,1`, if it says.
+    /// Model identifier, e.g. `AppleTV11,1`.
     pub fn model(&self) -> Option<&str> {
         self.target.txt()?.model.as_deref()
     }
 
+    /// Control connection address.
     pub fn address(&self) -> SocketAddr {
         self.target.addr
     }
 }
 
-/// Looks for one receiver by name (upper and lower case are the same) and
-/// returns as soon as it answers. A dozing device can take a while, so give
-/// it about ten seconds.
+/// Searches for a receiver by name, case-insensitively, for up to `time`.
+///
+/// Returns on the first match. Allow about 10 s: sleeping devices answer late.
 pub fn find(name: &str, time: Duration) -> Result<Receiver> {
     let missing = || Error::new(ErrorKind::NotFound, format!("no receiver named {name:?}"));
     let device = discover::resolve(name, time, &[])?.ok_or_else(missing)?;
@@ -63,8 +61,10 @@ pub fn find(name: &str, time: Duration) -> Result<Receiver> {
     })
 }
 
-/// Looks for receivers for `time` (three seconds find most).
-/// Speakers and other devices without a screen are left out.
+/// Lists the receivers that answer within `time`, sorted by name.
+///
+/// Uses mDNS on every default-route interface, from an ephemeral port and from
+/// port 5353.
 pub fn discover(time: Duration) -> Result<Vec<Receiver>> {
     let mut found: Vec<Receiver> = discover::discover(time, &[])?
         .into_iter()

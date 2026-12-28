@@ -134,8 +134,6 @@ pub fn open(addr: SocketAddr) -> Result<RtspClient<TcpStream>> {
 }
 
 std::thread_local! {
-    /// Cordless: called on this thread whenever a receiver takes a control
-    /// connection.
     pub(crate) static ON_OPEN: std::cell::RefCell<Option<Box<dyn Fn()>>> =
         const { std::cell::RefCell::new(None) };
 }

@@ -1,6 +1,3 @@
-//! A running session: takes the app's H.264 and sound, watches the
-//! receiver and the network, and reconnects when the receiver is lost.
-
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError};
@@ -13,79 +10,80 @@ use crate::error::{Error, ErrorKind, Result};
 use crate::sound::{Converter, SoundFormat, FRAME, RATE};
 use crate::tvpipe::error::Result as InnerResult;
 use crate::tvpipe::media::abr::Abr;
-use crate::tvpipe::media::h264::{
-    annexb_nals, annexb_to_avcc, nal_unit_type, parse_sps, AvcConfig,
-};
 use crate::tvpipe::types::{
     AudioCodec, AudioFamily, AudioInfo, EncodedFrame, Sink, SinkStatus, TrackKind, VideoCodec,
     VideoInfo, VIDEO_CLOCK_RATE,
 };
 use crate::tvpipe::util::{ratio::Ratio, timer};
+use crate::wire::h264::{self, NalType};
 
-/// Makes a new connection after the receiver was lost.
 pub(crate) type Connector = Box<dyn FnMut() -> InnerResult<Box<dyn Sink>> + Send>;
 
-/// Pictures and pieces of sound waiting for the worker.
 const QUEUE: usize = 64;
-/// How often the receiver and the network are looked at.
 const TICK: Duration = Duration::from_millis(100);
-/// How long a lost receiver is looked for, and how often.
 const RECONNECT_FOR: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 60 });
 const RECONNECT_EVERY: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 2000 });
-/// An ignored request for a keyframe is repeated after this.
 const ASK_AGAIN: Duration = Duration::from_secs(1);
-/// Messages kept for an app that does not read them.
 const MAX_MESSAGES: usize = 256;
 
-/// What the receiver takes. Encode at this size or smaller.
+/// Video limits of a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VideoFormat {
+    /// Maximum width.
     pub width: u32,
+    /// Maximum height.
     pub height: u32,
+    /// Maximum frame rate.
     pub max_fps: u32,
-    /// The bitrate to start with. [`Request::Bitrate`] adjusts it.
+    /// Initial bitrate. Changed by [`Request::Bitrate`].
     pub bitrate_kbps: u32,
-    /// Send a keyframe at least this often.
+    /// Maximum keyframe interval.
     pub keyframe_every: Duration,
 }
 
+/// Session state change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Event {
-    /// The receiver has the first picture.
+    /// The first frame was sent. Emitted again after a reconnect.
     Live,
-    /// The receiver was lost and is being looked for. Keep sending.
+    /// Connection lost. Reconnects for up to 60 s; keep sending.
     Reconnecting,
-    /// The session is over.
+    /// The session ended. No more events follow.
     Stopped(StopReason),
 }
 
-/// What a session wants from whoever encodes its video.
+/// Request to the video encoder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Request {
-    /// Make the next picture a keyframe. Pictures before it are dropped.
+    /// Encode the next frame as an IDR frame. Other frames are dropped until then.
     Keyframe,
-    /// Encode at this bitrate from now on: the network got worse or better.
-    Bitrate { kbps: u32 },
+    /// Change the target bitrate.
+    Bitrate {
+        /// Bitrate in kbit/s.
+        kbps: u32,
+    },
 }
 
+/// Why a session ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum StopReason {
-    /// The app stopped it.
+    /// [`Session::stop`] was called.
     Requested,
-    /// Someone ended it on the receiver, or something else took it over.
+    /// The receiver closed the session.
     EndedByReceiver,
-    /// The receiver was lost and did not come back. Says why.
+    /// Reconnecting failed. Contains the last error.
     Lost(String),
 }
 
-/// What happened to a picture.
+/// Result of [`Session::send_h264`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sent {
+    /// Queued for sending.
     Queued,
-    /// Skipped: waiting for a keyframe, or the network is behind.
+    /// Dropped: a keyframe is required or the queue is full.
     Dropped,
 }
 
@@ -95,15 +93,12 @@ enum Item {
 }
 
 struct Picture {
-    /// NAL units with 4-byte lengths.
     data: Arc<[u8]>,
     pts: u64,
     keyframe: bool,
-    /// SPS and PPS, when it carries both.
     config: Option<(Vec<u8>, Vec<u8>)>,
 }
 
-/// Messages for someone who may not be reading.
 struct Mailbox<T> {
     messages: Mutex<VecDeque<T>>,
     arrived: Condvar,
@@ -147,7 +142,6 @@ struct Shared {
     gate: Mutex<Gate>,
 }
 
-/// Decides which pictures get through.
 struct Gate {
     needs_keyframe: bool,
     asked: Option<Instant>,
@@ -178,8 +172,9 @@ impl Shared {
     }
 }
 
-/// A connected receiver. All methods can be called from any thread, and
-/// sending never waits for the network. Dropping it ends the session.
+/// Connection to a receiver. Dropping it ends the session.
+///
+/// All methods take `&self` and can be called from any thread.
 pub struct Session {
     shared: Arc<Shared>,
     queue: SyncSender<Item>,
@@ -197,7 +192,7 @@ impl Session {
         if let Some(s) = options.sound.filter(|s| !s.is_valid()) {
             return Err(Error::new(
                 ErrorKind::InvalidInput,
-                format!("cannot use sound as {s:?}"),
+                format!("unsupported sound format: {s:?}"),
             ));
         }
         timer::raise_resolution();
@@ -235,18 +230,24 @@ impl Session {
         })
     }
 
+    /// Returns the receiver's video limits.
     pub fn video_format(&self) -> VideoFormat {
         self.format
     }
 
-    /// Sends one encoded picture: H.264 with start codes (Annex B), without
-    /// B-frames, and with SPS and PPS in every keyframe. `time` counts from
-    /// any start, on the same clock as [`Session::send_sound`], and always
-    /// goes up. It has to keep pace with real time: use when the picture was
-    /// made, not a count of pictures from a source with a clock of its own.
+    /// Queues one H.264 access unit. Never blocks.
     ///
-    /// Receivers need a steady stream: when the picture stands still, keep
-    /// sending it, at least five times a second.
+    /// - Annex B, with SPS and PPS in every keyframe.
+    /// - No B-frames.
+    /// - `time` is the capture time, strictly increasing, on the same clock as
+    ///   [`Session::send_sound`].
+    ///
+    /// Receivers need at least 5 frames per second. Repeat the last frame if the
+    /// picture is static.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::InvalidInput`] or [`ErrorKind::Ended`].
     pub fn send_h264(&self, picture: &[u8], time: Duration) -> Result<Sent> {
         self.check_open()?;
         let picture = Picture::parse(picture, time)?;
@@ -254,7 +255,7 @@ impl Session {
         if gate.last_time.is_some_and(|t| time <= t) {
             return Err(Error::new(
                 ErrorKind::InvalidInput,
-                "a picture's time must be later than the one before (are there B-frames?)",
+                "frame times must increase; B-frames are not supported",
             ));
         }
         gate.last_time = Some(time);
@@ -279,41 +280,42 @@ impl Session {
         }
     }
 
-    /// Sends sound in the format given in [`Options::sound`]. `time` is
-    /// when its first sample plays. Sound before the first picture is
-    /// dropped.
+    /// Queues interleaved 16-bit PCM in the format of
+    /// [`Options::sound`](crate::Options::sound). Never blocks.
+    ///
+    /// `time` is the capture time of the first sample. Audio sent before the first
+    /// video frame is dropped.
     pub fn send_sound(&self, samples: &[i16], time: Duration) -> Result<()> {
         self.check_open()?;
         let Some(format) = self.sound else {
             return Err(Error::new(
                 ErrorKind::InvalidInput,
-                "this session has no sound",
+                "sound is disabled for this session",
             ));
         };
         if samples.len() % format.channels as usize != 0 {
             return Err(Error::new(
                 ErrorKind::InvalidInput,
-                "sound must hold whole samples",
+                "sample count is not a multiple of the channel count",
             ));
         }
-        // A full queue means that the session is stuck or reconnecting.
         let _ = self.queue.try_send(Item::Sound(samples.to_vec(), time));
         Ok(())
     }
 
-    /// The next event, waiting up to `wait` for one.
+    /// Returns the next event, waiting up to `wait`.
     pub fn next_event(&self, wait: Duration) -> Option<Event> {
         self.shared.events.take(wait)
     }
 
-    /// The next thing the encoder has to do, waiting up to `wait` for it.
-    /// `cordless-encode` reads these; without it, the app does.
+    /// Returns the next encoder request, waiting up to `wait`.
+    ///
+    /// `cordless-encode` consumes these.
     pub fn next_request(&self, wait: Duration) -> Option<Request> {
         self.shared.requests.take(wait)
     }
 
-    /// Ends the session, tells the receiver and waits until that is done.
-    /// Also happens on drop.
+    /// Ends the session and waits for the teardown.
     pub fn stop(&self) {
         self.shared.stop.store(true, Ordering::Release);
         if let Some(w) = lock(&self.worker).take() {
@@ -336,30 +338,30 @@ impl Drop for Session {
 }
 
 fn ended() -> Error {
-    Error::new(ErrorKind::Ended, "the session has ended")
+    Error::new(ErrorKind::Ended, "session ended")
 }
 
 impl Picture {
     fn parse(data: &[u8], time: Duration) -> Result<Picture> {
         let bad = |why: &str| Err(Error::new(ErrorKind::InvalidInput, why));
         if !(data.starts_with(&[0, 0, 1]) || data.starts_with(&[0, 0, 0, 1])) {
-            return bad("H.264 must start with a start code (Annex B)");
+            return bad("H.264 data is not in Annex B format");
         }
         let (mut sps, mut pps, mut keyframe, mut has_picture) = (None, None, false, false);
-        for nal in annexb_nals(data) {
-            match nal_unit_type(nal) {
-                Some(5) => (keyframe, has_picture) = (true, true),
-                Some(1..=4) => has_picture = true,
-                Some(7) if sps.is_none() => sps = Some(nal.to_vec()),
-                Some(8) if pps.is_none() => pps = Some(nal.to_vec()),
+        for unit in h264::nal_units(data) {
+            match NalType::of(unit) {
+                NalType::Keyframe => (keyframe, has_picture) = (true, true),
+                NalType::Slice => has_picture = true,
+                NalType::Sps if sps.is_none() => sps = Some(unit.to_vec()),
+                NalType::Pps if pps.is_none() => pps = Some(unit.to_vec()),
                 _ => {}
             }
         }
         if !has_picture {
-            return bad("this H.264 data holds no picture");
+            return bad("H.264 data contains no slice");
         }
         Ok(Picture {
-            data: annexb_to_avcc(data).into(),
+            data: h264::with_lengths(h264::nal_units(data)).into(),
             pts: (time.as_nanos() * VIDEO_CLOCK_RATE as u128 / 1_000_000_000) as u64,
             keyframe,
             config: sps.zip(pps),
@@ -384,7 +386,7 @@ impl Worker {
             match self.serve(&inbox) {
                 Ok(reason) => break reason,
                 Err(e) => {
-                    warn!("lost the receiver: {e}");
+                    warn!("connection lost: {e}");
                     self.shared.events.put(Event::Reconnecting);
                     if let Err(reason) = self.reconnect(&inbox) {
                         break reason;
@@ -403,7 +405,6 @@ impl Worker {
         self.shared.stop.load(Ordering::Acquire)
     }
 
-    /// Sends until the session ends (`Ok`) or the receiver is lost.
     fn serve(&mut self, inbox: &mpsc::Receiver<Item>) -> InnerResult<StopReason> {
         let mut next_look = Instant::now() + TICK;
         loop {
@@ -435,13 +436,14 @@ impl Worker {
             let Some((sps, pps)) = p.config.filter(|_| p.keyframe) else {
                 return Ok(SinkStatus::Dropped);
             };
-            let size = parse_sps(&sps)?;
+            let (width, height) = h264::picture_size(&sps)?;
             let video = VideoInfo {
                 codec: VideoCodec::H264,
-                width: size.width,
-                height: size.height,
+                width,
+                height,
                 fps: Ratio::integer(self.fps),
-                avcc: AvcConfig::from_parameter_sets(vec![sps], vec![pps])?.to_bytes()?,
+                sps,
+                pps,
             };
             let sound = self.sound.is_some().then(|| AudioInfo {
                 codec: AudioCodec::PcmS16le,
@@ -498,7 +500,6 @@ impl Worker {
         }
     }
 
-    /// Looks for the lost receiver. What the app sends meanwhile is dropped.
     fn reconnect(&mut self, inbox: &mpsc::Receiver<Item>) -> std::result::Result<(), StopReason> {
         let _ = self.sink.stop();
         let give_up = Instant::now() + RECONNECT_FOR;
@@ -537,7 +538,6 @@ mod tests {
     use crate::tvpipe::error::Error as InnerError;
     use crate::tvpipe::types::{Backlog, Capabilities};
 
-    /// SPS and PPS of a 1280x720 stream, then an IDR picture.
     fn keyframe() -> Vec<u8> {
         let mut d = vec![0, 0, 0, 1];
         d.extend(
@@ -550,7 +550,6 @@ mod tests {
     }
     const PICTURE: [u8; 7] = [0, 0, 0, 1, 0x41, 0x9a, 3];
 
-    /// What a pretend receiver got, and how it behaves.
     #[derive(Default)]
     struct Log {
         size: Option<(u32, u32)>,
@@ -688,7 +687,7 @@ mod tests {
     }
 
     #[test]
-    fn refuses_what_it_cannot_send() {
+    fn rejects_invalid_input() {
         let s = session(&Arc::default(), None);
         let kind = |r: Result<Sent>| r.unwrap_err().kind();
         assert_eq!(
@@ -706,20 +705,19 @@ mod tests {
     }
 
     #[test]
-    fn a_receiver_that_ends_it_stops_the_session() {
+    fn stops_when_the_receiver_ends_the_session() {
         let log: Arc<Mutex<Log>> = Arc::default();
         let s = session(&log, None);
         s.send_h264(&keyframe(), ms(1)).unwrap();
         wait_for(&s, Event::Live);
         lock(&log).finished = true;
-        // Noticed without another picture.
         wait_for(&s, Event::Stopped(StopReason::EndedByReceiver));
         let e = s.send_h264(&keyframe(), ms(2)).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Ended);
     }
 
     #[test]
-    fn reconnects_and_starts_again_at_a_keyframe() {
+    fn resumes_at_a_keyframe_after_reconnecting() {
         let (first, second): (Arc<Mutex<Log>>, Arc<Mutex<Log>>) = Default::default();
         let s = session(&first, Some(second.clone()));
         s.send_h264(&keyframe(), ms(1)).unwrap();
@@ -735,7 +733,7 @@ mod tests {
     }
 
     #[test]
-    fn gives_up_on_a_receiver_that_stays_lost() {
+    fn stops_when_reconnecting_fails() {
         let log: Arc<Mutex<Log>> = Arc::default();
         let s = session(&log, None);
         lock(&log).lost = true;
@@ -743,7 +741,7 @@ mod tests {
     }
 
     #[test]
-    fn asks_for_a_lower_bitrate_when_the_network_is_behind() {
+    fn requests_a_lower_bitrate_on_congestion() {
         let log: Arc<Mutex<Log>> = Arc::default();
         let s = session(&log, None);
         s.send_h264(&keyframe(), ms(1)).unwrap();

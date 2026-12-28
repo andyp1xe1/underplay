@@ -1,11 +1,10 @@
-//! Shows a moving test picture on a real receiver, encoded here:
+//! Encodes a test pattern and sends it to a receiver, with a test tone.
 //!
 //! ```sh
 //! cargo run --release -p cordless-encode --example slides -- "Living Room" 30
 //! ```
 //!
-//! The picture moves for the first two thirds of the given seconds and then
-//! stands still, like a slide.
+//! The pattern moves for the first two thirds of the duration, then stops.
 
 use std::io::Write;
 use std::sync::Arc;
@@ -74,9 +73,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("Pushed {frames} pictures in {:.1?}", begin.elapsed());
     Ok(())
 }
-
-/// Color bars with a white block that crosses the picture every 4 seconds,
-/// and jumps to the top row for the length of each beep.
 fn draw(picture: &mut [u8], time: Duration) {
     const BARS: [[u8; 4]; 6] = [
         [90, 40, 30, 0],
@@ -97,8 +93,6 @@ fn draw(picture: &mut [u8], time: Duration) {
         }
     }
 }
-
-/// The `n`th 10 ms of a tone that sounds for 100 ms every second.
 fn beep(n: u32) -> Vec<i16> {
     (0..480)
         .flat_map(|i| {

@@ -1,26 +1,16 @@
-//! Code copied from tvpipe (Apache-2.0), trimmed to what sending needs.
-//! Where it came from and what changed: `README.md` in this folder.
+// Copied from tvpipe (Apache-2.0). See README.md.
+
 #![allow(dead_code)]
 
 pub mod airplay;
+pub mod crypto;
 pub mod error;
 pub mod storage;
 pub mod types;
 
 pub mod codec {
     pub mod bplist;
-    #[cfg(test)]
-    mod fuzz;
-    #[cfg(test)]
-    pub mod json;
     pub mod tlv8;
-}
-pub mod crypto {
-    pub mod aes;
-    pub mod bigint;
-    pub mod modes;
-    pub mod ring;
-    pub mod srp;
 }
 pub mod media {
     pub mod abr;

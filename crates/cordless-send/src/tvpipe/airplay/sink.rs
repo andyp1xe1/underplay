@@ -56,7 +56,6 @@ use crate::tvpipe::airplay::timing::{
 };
 use crate::tvpipe::error::{Error, Result};
 use crate::tvpipe::media::clock::{SessionClock, SinkClock, Tolerance};
-use crate::tvpipe::media::h264::{self, AvcConfig};
 use crate::tvpipe::types::{
     AudioCodec, AudioFamily, AudioFormat, AudioInfo, Backlog, Capabilities, EncodedFrame, Sink,
     SinkStatus, TrackKind, VideoCodec, VideoInfo, VIDEO_CLOCK_RATE,
@@ -559,37 +558,23 @@ impl VideoState {
                 "airplay: only H.264 mirroring is implemented",
             ));
         }
-        let cfg = AvcConfig::parse(&video.avcc)?;
-        let sps = cfg
-            .sps
-            .first()
-            .cloned()
-            .ok_or_else(|| Error::malformed("airplay: avcC without SPS"))?;
-        let pps = cfg
-            .pps
-            .first()
-            .cloned()
-            .ok_or_else(|| Error::malformed("airplay: avcC without PPS"))?;
         let mut v = VideoState {
-            length_size: cfg.length_size as usize,
+            length_size: 4,
             sps: Vec::new(),
-            pps,
+            pps: video.pps.clone(),
             width: video.width,
             height: video.height,
             need_codec: true,
             last_ts: None,
             lead: fp_from_duration(Duration::from_millis(lead_ms as u64)),
         };
-        v.set_sps(sps);
+        v.set_sps(video.sps.clone());
         Ok(v)
     }
 
     fn set_sps(&mut self, sps: Vec<u8>) {
-        if let Ok(s) = h264::parse_sps(&sps) {
-            if s.width > 0 && s.height > 0 {
-                self.width = s.width;
-                self.height = s.height;
-            }
+        if let Ok(size) = crate::wire::h264::picture_size(&sps) {
+            (self.width, self.height) = size;
         }
         self.sps = sps;
     }
@@ -1479,19 +1464,12 @@ mod tests {
         timeout: Duration::from_millis(400),
     };
 
-    fn avcc() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    fn parameters() -> (Vec<u8>, Vec<u8>) {
         let b = vectors::load("airplay-mirror/video.txt")
             .into_iter()
             .find(|b| b.name() == "avcC record for codec packet")
             .unwrap();
-        let (sps, pps) = (b.hex("sps"), b.hex("pps"));
-        let mut rec = vec![1, sps[1], sps[2], sps[3], 0xff, 0xe1];
-        rec.extend_from_slice(&(sps.len() as u16).to_be_bytes());
-        rec.extend_from_slice(&sps);
-        rec.push(1);
-        rec.extend_from_slice(&(pps.len() as u16).to_be_bytes());
-        rec.extend_from_slice(&pps);
-        (rec, sps, pps)
+        (b.hex("sps"), b.hex("pps"))
     }
 
     fn nal(bytes: &[u8]) -> Vec<u8> {
@@ -1504,7 +1482,8 @@ mod tests {
             width: 1920,
             height: 1080,
             fps: Ratio::integer(30),
-            avcc: avcc().0,
+            sps: parameters().0,
+            pps: parameters().1,
         }
     }
 
@@ -1591,7 +1570,7 @@ mod tests {
         frames: u64,
         stall: Option<(u64, Duration)>,
     ) -> Streamed {
-        let (_, sps, pps) = avcc();
+        let (sps, pps) = parameters();
         let t0 = Instant::now();
         // The clock's origin, read through a pts far after the anchor.
         const PROBE: u64 = 3600 * VIDEO_CLOCK_RATE as u64;
@@ -1702,7 +1681,7 @@ mod tests {
 
         // Video: codec packet, then IDR at the same timestamp; strictly
         // increasing timestamps; SPS/PPS/AUD stripped; heartbeat.
-        let (_, sps, pps) = avcc();
+        let (sps, pps) = parameters();
         let v = &r.video;
         assert_eq!(v[0].kind, 1);
         assert_eq!(v[0].payload, avcc_record(&sps, &pps).unwrap());
@@ -1787,7 +1766,7 @@ mod tests {
         });
         let mut sink = connect(&fake, &MirrorOptions::default());
         sink.start(&video_info(), None).unwrap();
-        let (_, sps, pps) = avcc();
+        let (sps, pps) = parameters();
         let mut end = None;
         for i in 0..200 {
             match sink.push(&video(i, &sps, &pps)) {
@@ -1806,7 +1785,7 @@ mod tests {
     /// Pushes video until `push` says something other than Accepted or
     /// Dropped.
     fn push_until_end(sink: &mut MirrorSink<TcpStream>) -> Result<SinkStatus> {
-        let (_, sps, pps) = avcc();
+        let (sps, pps) = parameters();
         let until = Instant::now() + Duration::from_secs(15);
         for i in 0.. {
             assert!(Instant::now() < until, "the sink never noticed");
@@ -1884,7 +1863,7 @@ mod tests {
         });
         let mut sink = connect(&fake, &MirrorOptions::default());
         sink.start(&video_info(), None).unwrap();
-        let (_, sps, pps) = avcc();
+        let (sps, pps) = parameters();
         assert!(sink.push(&video(0, &sps, &pps)).unwrap() == SinkStatus::Accepted);
         wait_for("forceKeyFrame", || sink.wants_keyframe());
         // A non-IDR leaves the request pending; the next IDR serves it.
@@ -1966,10 +1945,8 @@ mod tests {
         assert!(r.video.iter().any(|p| p.kind == 0));
     }
 
-    /// Cordless: nobody accepting is not a clock failure. It asks once and
-    /// remembers nothing.
     #[test]
-    fn nobody_accepting_is_not_a_ptp_failure() {
+    fn unaccepted_session_is_not_a_ptp_failure() {
         let fake = FakeMirror::start(Behaviour {
             refuse_session_setup: Some(400),
             refuse_after: crate::tvpipe::airplay::session::APPROVAL_PAUSE,
@@ -2108,7 +2085,7 @@ mod tests {
         let idle = sink.backlog().unwrap();
         assert_eq!((idle.delay, idle.dropped), (Duration::ZERO, 0));
         assert!(idle.limit >= MIN_BACKLOG_LIMIT);
-        let (_, sps, pps) = avcc();
+        let (sps, pps) = parameters();
         let big = |i: u64| {
             let mut f = video(i, &sps, &pps);
             let mut d = f.data.to_vec();

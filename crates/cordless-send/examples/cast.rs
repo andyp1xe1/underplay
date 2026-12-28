@@ -1,14 +1,13 @@
-//! Tries the library on a real receiver:
+//! Sends H.264 from standard input to a receiver, with a test tone.
 //!
 //! ```sh
-//! cargo run --release --example cast                      # list receivers
+//! cargo run --release --example cast    # list receivers
 //! ffmpeg -f lavfi -i testsrc2=size=1920x1080:rate=30 \
 //!     -c:v libx264 -bf 0 -g 15 -tune zerolatency -f h264 - |
 //!     cargo run --release --example cast -- "Living Room" 30
 //! ```
 //!
-//! H.264 is read from standard input and sent at the given frame rate, and a
-//! short beep plays every second.
+//! Set `CORDLESS_LOG` to print log messages.
 
 use std::io::{BufRead, Read, Write};
 use std::time::{Duration, Instant};
@@ -16,8 +15,6 @@ use std::time::{Duration, Instant};
 use cordless_send::{connect, discover, find, Code, Event, Options, Prompts, Receiver, Sent};
 
 struct Terminal;
-
-/// Prints the library's log when CORDLESS_LOG is set.
 struct Log;
 
 impl log::Log for Log {
@@ -41,7 +38,6 @@ impl Prompts for Terminal {
             Code::Password => print!("AirPlay password: "),
         }
         std::io::stdout().flush().ok()?;
-        // Standard input carries the video, so ask the terminal itself.
         let tty = if cfg!(windows) { "CONIN$" } else { "/dev/tty" };
         let mut line = String::new();
         std::io::BufReader::new(std::fs::File::open(tty).ok()?)
@@ -99,7 +95,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Sent::Queued => sent += 1,
             Sent::Dropped => dropped += 1,
         }
-        // Keep the sound level with the picture.
         while Duration::from_millis(10) * heard <= time {
             session.send_sound(&beep(heard), Duration::from_millis(10) * heard)?;
             heard += 1;
@@ -118,8 +113,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     );
     Ok(())
 }
-
-/// The `n`th 10 ms of a tone that sounds for 100 ms every second.
 fn beep(n: u32) -> Vec<i16> {
     (0..480)
         .flat_map(|i| {
@@ -134,8 +127,6 @@ fn beep(n: u32) -> Vec<i16> {
         })
         .collect()
 }
-
-/// Splits a raw H.264 stream into pictures.
 struct Pictures<R> {
     input: R,
     buffer: Vec<u8>,
@@ -166,8 +157,6 @@ impl<R: Read> Pictures<R> {
             self.buffer.extend_from_slice(&chunk[..n]);
         }
     }
-
-    /// Where the second picture starts, once all of the first is here.
     fn end_of_first(&self) -> Option<usize> {
         let b = &self.buffer;
         let mut seen_picture = false;
@@ -176,8 +165,6 @@ impl<R: Read> Pictures<R> {
                 continue;
             }
             let slice = matches!(b[i + 3] & 0x1f, 1..=5);
-            // A slice whose first bit is set starts a new picture; so does
-            // anything else that follows a slice.
             if seen_picture && (!slice || b[i + 4] & 0x80 != 0) {
                 return Some(if i > 0 && b[i - 1] == 0 { i - 1 } else { i });
             }

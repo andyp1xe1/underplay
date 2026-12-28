@@ -1,6 +1,3 @@
-//! The part that is the same everywhere: takes the app's pictures, keeps
-//! the stream steady, and does what the session asks for.
-
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -11,17 +8,16 @@ use cordless_send::{Request, Session};
 use crate::frame::{Frame, Picture};
 use crate::{platform, Error, Result};
 
-/// A still picture is sent again after this. Receivers need a steady stream.
+// Receivers expect a continuous stream.
 const REPEAT_AFTER: Duration = Duration::from_millis(200);
-/// How often the session's requests are looked at while nothing happens.
 const TICK: Duration = Duration::from_millis(20);
 
-/// Optional settings.
+/// Encoder options.
 #[derive(Debug, Clone)]
 pub struct Options {
-    /// Pictures that arrive faster than this are skipped.
+    /// Frames above this rate are dropped.
     pub max_fps: u32,
-    /// The largest picture to send, even when the receiver takes more.
+    /// Maximum output size. The receiver's limit also applies.
     pub max_size: (u32, u32),
 }
 
@@ -34,32 +30,25 @@ impl Default for Options {
     }
 }
 
-/// What an encoder is set up with. Pictures of any size, but always about
-/// this shape, are scaled to `width` x `height`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Settings {
     pub width: u32,
     pub height: u32,
     pub fps: u32,
     pub bitrate_kbps: u32,
-    /// Pictures from one keyframe to the next, at most.
     pub keyframe_every: u32,
 }
 
-/// Where encoded pictures go: H.264 with start codes, and its time.
 pub(crate) type Output = Arc<dyn Fn(&[u8], Duration) + Send + Sync>;
 
-/// A hardware encoder.
 pub(crate) trait Backend: Send {
     fn name(&self) -> &str;
-    /// Encodes one picture. The result reaches the [`Output`] a little later.
     fn encode(&mut self, picture: &Picture, time: Duration, keyframe: bool) -> Result<()>;
     fn set_bitrate(&mut self, kbps: u32);
 }
 
 pub(crate) type Open = fn(&Settings, Output) -> Result<Box<dyn Backend>>;
 
-/// Where the pictures go and the requests come from: a session, or a test.
 pub(crate) trait Target: Send + Sync + 'static {
     fn send(&self, h264: &[u8], time: Duration);
     fn request(&self) -> Option<Request>;
@@ -85,14 +74,12 @@ struct Shared {
 
 #[derive(Default)]
 struct Slot {
-    /// The newest picture nobody has encoded yet.
     picture: Option<(Picture, Duration)>,
-    /// When the last accepted picture was made.
     last: Option<Duration>,
     failed: Option<Error>,
 }
 
-/// A running encoder. Dropping it stops encoding; the session goes on.
+/// Running encoder. Dropping it stops encoding and leaves the session open.
 pub struct Encoder {
     shared: Arc<Shared>,
     worker: Option<JoinHandle<()>>,
@@ -101,13 +88,14 @@ pub struct Encoder {
     screen: (u32, u32),
 }
 
-/// Starts encoding for `session`. Tries every hardware encoder until one
-/// really produces video, which takes a moment.
+/// Starts a hardware encoder for `session`.
+///
+/// Test-encodes with each available encoder and uses the first that works.
+/// Consumes [`Session::next_request`].
 pub fn start(session: &Arc<Session>, options: Options) -> Result<Encoder> {
     let format = session.video_format();
     let fps = options.max_fps.clamp(1, format.max_fps.max(1));
     let settings = Settings {
-        // Encoders need even sizes.
         width: format.width.min(options.max_size.0).max(64) & !1,
         height: format.height.min(options.max_size.1).max(64) & !1,
         fps,
@@ -153,10 +141,12 @@ fn start_with(target: Arc<dyn Target>, settings: Settings, open: Open) -> Result
 }
 
 impl Encoder {
-    /// Hands over the next picture, made at `time` on the same clock as the
-    /// session's sound. Copies it and returns at once. When encoding is
-    /// behind, only the newest picture is kept. A picture that stands still
-    /// does not have to be pushed again.
+    /// Submits a frame captured at `time`, on the same clock as
+    /// [`Session::send_sound`]. Copies the frame and does not wait for encoding.
+    ///
+    /// - The frame is scaled to the output size and letterboxed if needed.
+    /// - Only the latest frame is kept if the encoder is busy.
+    /// - The last frame is repeated every 200 ms if no new one arrives.
     pub fn push(&self, frame: &Frame<'_>, time: Duration) -> Result<()> {
         {
             let mut slot = lock(&self.shared.next);
@@ -174,7 +164,7 @@ impl Encoder {
         Ok(())
     }
 
-    /// The encoder in use, for logs.
+    /// Name of the encoder in use, e.g. `vah264enc`.
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -203,7 +193,6 @@ struct Worker {
     backend: Box<dyn Backend>,
 }
 
-/// The picture on screen: when it was last sent, on both clocks.
 struct Current {
     picture: Picture,
     time: Duration,
@@ -241,7 +230,6 @@ impl Worker {
             let due = match (new, current.take()) {
                 (Some((picture, time)), old) => Current {
                     picture,
-                    // A repeated picture may have run ahead of the app.
                     time: old.map_or(time, |o| time.max(o.time + Duration::from_millis(1))),
                     at: now,
                 },
@@ -258,7 +246,7 @@ impl Worker {
             match self.backend.encode(&due.picture, due.time, keyframe) {
                 Ok(()) => keyframe = false,
                 Err(e) => {
-                    warn!("{}: {e}; starting it again", self.backend.name());
+                    warn!("{}: {e}; restarting", self.backend.name());
                     match (self.open)(&self.settings, self.output.clone()) {
                         Ok(b) => self.backend = b,
                         Err(again) => {
@@ -296,8 +284,6 @@ mod tests {
         }
     }
 
-    /// "Encodes" to: keyframe, first byte of the picture, bitrate / 100.
-    /// A picture of 66s breaks it.
     struct FakeBackend(Output, u8);
 
     impl Backend for FakeBackend {
@@ -347,7 +333,7 @@ mod tests {
     }
 
     #[test]
-    fn a_still_picture_keeps_the_stream_going() {
+    fn repeats_the_last_frame() {
         let (target, e) = started();
         push(&e, 1, 1000);
         std::thread::sleep(Duration::from_millis(600));
@@ -358,17 +344,15 @@ mod tests {
             (&[1, 1, 60][..], Duration::from_millis(1000))
         );
         assert!(sent[1..].iter().all(|(d, _)| d == &[0, 1, 60]));
-        // Repeats keep pace with real time.
         let gap = sent[1].1 - sent[0].1;
         assert!((190..300).contains(&gap.as_millis()), "{gap:?}");
         drop(e);
-        // The next picture never goes back in time.
         let times: Vec<_> = lock(&target.sent).iter().map(|s| s.1).collect();
         assert!(times.windows(2).all(|w| w[0] < w[1]));
     }
 
     #[test]
-    fn does_what_the_session_asks_even_when_still() {
+    fn handles_requests_without_new_frames() {
         let (target, e) = started();
         push(&e, 1, 0);
         lock(&target.requests).extend([Request::Bitrate { kbps: 3000 }, Request::Keyframe]);
@@ -378,7 +362,7 @@ mod tests {
     }
 
     #[test]
-    fn too_many_pictures_are_skipped() {
+    fn limits_the_frame_rate() {
         let (target, e) = started();
         push(&e, 1, 0);
         push(&e, 2, 10);
@@ -388,7 +372,7 @@ mod tests {
     }
 
     #[test]
-    fn starts_again_after_a_failure_with_a_keyframe() {
+    fn restarts_with_a_keyframe_after_a_failure() {
         let (target, e) = started();
         push(&e, 1, 0);
         push(&e, 66, 50);

@@ -1,23 +1,15 @@
-//! Where pairings are kept: a text file in a directory, or in memory.
-//!
-//! Files are written to a temporary file and renamed (mode 0600 on unix).
-
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::tvpipe::error::{Error, Result};
-
-/// The item pairings are kept in.
 pub const CREDENTIALS: &str = "credentials";
 
 enum Kind {
     Dir(PathBuf),
     Memory(Mutex<BTreeMap<String, String>>),
 }
-
-/// Where pairings are kept. Cloning shares it.
 #[derive(Clone)]
 pub struct Storage(Arc<Kind>);
 
@@ -25,21 +17,15 @@ impl Storage {
     pub fn dir(path: impl Into<PathBuf>) -> Storage {
         Storage(Arc::new(Kind::Dir(path.into())))
     }
-
-    /// Nothing on disk.
     pub fn memory() -> Storage {
         Storage(Arc::new(Kind::Memory(Mutex::new(BTreeMap::new()))))
     }
-
-    /// The file an item is kept in, for directory storages.
     pub(crate) fn file(&self, item: &str) -> Option<PathBuf> {
         match &*self.0 {
             Kind::Dir(d) => Some(d.join(format!("{item}.txt"))),
             Kind::Memory(_) => None,
         }
     }
-
-    /// Where an item is, for messages.
     pub(crate) fn describe(&self, item: &str) -> String {
         match self.file(item) {
             Some(f) => f.display().to_string(),
@@ -83,9 +69,6 @@ impl std::fmt::Debug for Storage {
         write!(f, "Storage({})", self.describe(CREDENTIALS))
     }
 }
-
-/// Writes `data` to `path` via a temporary file in the same directory and
-/// a rename. The file is created with mode 0600 on unix.
 pub(crate) fn write_private(path: &Path, data: &[u8]) -> Result<()> {
     use std::io::Write;
     let dir = path
@@ -124,8 +107,6 @@ pub(crate) fn write_private(path: &Path, data: &[u8]) -> Result<()> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-
-    /// A fresh directory for one test.
     pub(crate) fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("cordless-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

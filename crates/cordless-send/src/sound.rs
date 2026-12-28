@@ -1,19 +1,15 @@
-//! Turns the app's sound into what AirPlay takes: 44.1 kHz stereo in
-//! frames of 352 samples.
-
 use std::time::Duration;
 
+// AirPlay realtime ALAC: 44.1 kHz, 352 samples per packet.
 pub(crate) const RATE: u32 = 44_100;
-/// Samples (per channel) in one AirPlay sound frame.
 pub(crate) const FRAME: usize = 352;
-/// Filter length per output sample, on the input side.
 const TAPS: usize = 32;
-/// Sound further than this from where it should be starts anew.
 const MAX_SHIFT: f64 = 0.05;
 
-/// The layout of the sound an app sends: signed 16-bit, interleaved.
+/// PCM format: signed 16-bit, interleaved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SoundFormat {
+    /// 8000 to 192000 Hz.
     pub sample_rate: u32,
     /// 1 or 2.
     pub channels: u8,
@@ -34,35 +30,26 @@ impl SoundFormat {
     }
 }
 
-/// One 352-sample frame, ready to send.
 #[derive(Debug, PartialEq)]
 pub(crate) struct SoundFrame {
-    /// Its first sample's position at 44.1 kHz.
     pub pts: u64,
-    /// Little-endian 16-bit stereo.
     pub data: Vec<u8>,
 }
 
 pub(crate) struct Converter {
     format: SoundFormat,
-    /// Output step in input samples is `num / den`.
     num: u64,
     den: u64,
-    /// `den` filters of [`TAPS`] coefficients; empty at 44.1 kHz.
     filters: Vec<[f32; TAPS]>,
-    /// Input not used up yet, stereo.
     input: Vec<[f32; 2]>,
-    /// The next output sample's place in `input`, in `1 / den`.
     at: u64,
     output: Vec<[f32; 2]>,
-    /// Position of `output[0]` at 44.1 kHz; `None` before the first sound.
     pts: Option<u64>,
-    /// When the next input should start, in seconds.
     expected: f64,
 }
 
 impl Converter {
-    pub fn new(format: SoundFormat) -> Converter {
+    pub(crate) fn new(format: SoundFormat) -> Converter {
         let g = gcd(format.sample_rate as u64, RATE as u64);
         let (num, den) = (format.sample_rate as u64 / g, RATE as u64 / g);
         let filters = if num == den {
@@ -70,7 +57,7 @@ impl Converter {
         } else {
             let cutoff = (RATE as f64 / format.sample_rate as f64).min(1.0) * 0.95;
             (0..den)
-                .map(|p| filter(p as f64 / den as f64, cutoff))
+                .map(|p| blackman_sinc(p as f64 / den as f64, cutoff))
                 .collect()
         };
         Converter {
@@ -86,8 +73,7 @@ impl Converter {
         }
     }
 
-    /// Takes sound that starts at `time` and returns the full frames.
-    pub fn push(&mut self, pcm: &[i16], time: Duration) -> Vec<SoundFrame> {
+    pub(crate) fn push(&mut self, pcm: &[i16], time: Duration) -> Vec<SoundFrame> {
         let time = time.as_secs_f64();
         if self.pts.is_none() || (time - self.expected).abs() > MAX_SHIFT {
             self.input = vec![
@@ -151,9 +137,7 @@ impl Converter {
     }
 }
 
-/// A low-pass filter for an output sample `frac` of the way between two
-/// input samples (Blackman-windowed sinc, normalized).
-fn filter(frac: f64, cutoff: f64) -> [f32; TAPS] {
+fn blackman_sinc(frac: f64, cutoff: f64) -> [f32; TAPS] {
     use std::f64::consts::PI;
     let half = TAPS as f64 / 2.0;
     let mut k = [0.0f64; TAPS];
@@ -221,10 +205,8 @@ mod tests {
         assert_eq!(samples(&frames).concat(), pcm[..12 * FRAME * 2]);
     }
 
-    /// The same tone comes out, on time, with the channels apart, whatever
-    /// the size of the pieces it goes in with.
     #[test]
-    fn converts_48_khz_cleanly() {
+    fn resamples_48_khz() {
         let pcm = sine(48_000, 1.0);
         for piece in [480 * 2, 1023 * 2] {
             let mut c = Converter::new(SoundFormat::default());
@@ -251,7 +233,7 @@ mod tests {
     }
 
     #[test]
-    fn mono_plays_on_both_sides_and_gaps_restart() {
+    fn duplicates_mono_and_restarts_after_gaps() {
         let mut c = Converter::new(SoundFormat {
             sample_rate: RATE,
             channels: 1,

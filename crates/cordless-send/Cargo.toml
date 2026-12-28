@@ -1,13 +1,20 @@
 [package]
 name = "cordless-send"
-description = "Sends H.264 video and sound to AirPlay receivers"
+description = "AirPlay sender for H.264 video and PCM audio"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+aes = "0.9"
+cbc = "0.2"
+crypto-bigint = { version = "0.7", default-features = false }
+ctr = "0.10"
 log = "0.4"
 ring = "0.17"
 socket2 = { version = "0.6", features = ["all"] }
 tvpipe-fairplay = { path = "../../vendor/tvpipe-fairplay" }
+
+[lints]
+workspace = true

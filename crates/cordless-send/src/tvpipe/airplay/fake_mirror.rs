@@ -68,7 +68,6 @@ pub struct Recorded {
 pub struct Behaviour {
     /// Refuse the control-first SETUP with this status (media-first).
     pub refuse_session_setup: Option<u16>,
-    /// Cordless: wait this long before refusing, like someone declining.
     pub refuse_after: Duration,
     /// Close the data connection after this many video packets.
     pub close_after_packets: Option<usize>,

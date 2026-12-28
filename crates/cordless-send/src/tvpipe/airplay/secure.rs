@@ -90,7 +90,7 @@ impl Direction {
         }
     }
 
-    fn next_nonce(&mut self) -> io::Result<[u8; 12]> {
+    fn next_nonce(&mut self) -> io::Result<[u8; 8]> {
         let n = nonce_counter(self.counter);
         self.counter = self
             .counter

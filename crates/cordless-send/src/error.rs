@@ -1,39 +1,39 @@
-//! What can go wrong, in terms an app can show or act on.
-
 use crate::tvpipe::error as inner;
 
-/// The kind of failure. [`Error`]'s text says more, in English.
+/// Error category.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ErrorKind {
-    /// No receiver with that name or address.
+    /// No receiver matched.
     NotFound,
-    /// The receiver did not answer, or the network is down.
+    /// Connection failed or timed out.
     Unreachable,
-    /// Nobody accepted the request on the receiver in time.
+    /// The session was declined, or not accepted in time.
     NotAccepted,
-    /// The PIN or password was wrong.
+    /// PIN or password rejected.
     WrongCode,
-    /// The person did not enter a PIN or password.
+    /// [`Prompts::enter_code`](crate::Prompts::enter_code) returned `None`.
     Cancelled,
-    /// A setting on the receiver keeps this computer out.
+    /// Blocked by the receiver's access settings.
     NotAllowed,
-    /// The receiver lacks something we need, or we lack support for it.
+    /// Feature missing on either side.
     Unsupported,
-    /// The app passed something unusable.
+    /// Invalid argument.
     InvalidInput,
-    /// The session has already ended.
+    /// The session has ended.
     Ended,
-    /// Anything else.
+    /// Protocol or internal error.
     Other,
 }
 
+/// Error returned by this crate.
 #[derive(Debug, Clone)]
 pub struct Error {
     kind: ErrorKind,
     message: String,
 }
 
+/// Result with this crate's [`Error`].
 pub type Result<T> = std::result::Result<T, Error>;
 
 impl Error {
@@ -44,6 +44,7 @@ impl Error {
         }
     }
 
+    /// Returns the category.
     pub fn kind(&self) -> ErrorKind {
         self.kind
     }

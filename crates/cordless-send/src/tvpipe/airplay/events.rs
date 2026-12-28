@@ -18,7 +18,7 @@ use crate::tvpipe::airplay::secure::{Keys, SecureStream};
 use crate::tvpipe::airplay::setup::bits64;
 use crate::tvpipe::codec::bplist::Plist;
 use crate::tvpipe::error::{Error, Result};
-use crate::tvpipe::net::http::{Conn, Limits, Response, Version};
+use crate::tvpipe::net::http::{Conn, Response, Version};
 
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long `close` waits for the reader thread after the shutdown.
@@ -56,14 +56,6 @@ pub fn parse_command(body: &[u8]) -> Result<Event> {
     })
 }
 
-fn limits() -> Limits {
-    Limits {
-        max_head: 16 * 1024,
-        max_body: 1 << 20,
-        ..Limits::default()
-    }
-}
-
 /// Serves requests on `conn` until EOF or a malformed message, answering
 /// each with `200 OK` and handing its command to `on_event`.
 pub fn serve<S: Read + Write>(conn: &mut Conn<S>, mut on_event: impl FnMut(Event)) -> Result<()> {
@@ -78,7 +70,7 @@ pub fn serve<S: Read + Write>(conn: &mut Conn<S>, mut on_event: impl FnMut(Event
         };
         let mut resp = Response::new(Version::Rtsp10, 200, "OK");
         if let Some(cseq) = req.headers.get("cseq") {
-            resp.headers.add("CSeq", cseq.trim());
+            resp.headers.set("CSeq", cseq.trim());
         }
         conn.send_response(&resp)?;
         if req.body.is_empty() {
@@ -121,11 +113,8 @@ impl EventChannel {
             .name("airplay-events".into())
             .spawn(move || {
                 let r = match keys {
-                    Some(k) => serve(
-                        &mut Conn::with_limits(SecureStream::new(stream, &k), limits()),
-                        on_event,
-                    ),
-                    None => serve(&mut Conn::with_limits(stream, limits()), on_event),
+                    Some(k) => serve(&mut Conn::new(SecureStream::new(stream, &k)), on_event),
+                    None => serve(&mut Conn::new(stream), on_event),
                 };
                 if let Err(e) = r {
                     warn!("airplay event channel: {e}");

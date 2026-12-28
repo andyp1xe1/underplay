@@ -43,9 +43,7 @@ const TEXT_PARAMETERS: &str = "text/parameters";
 
 /// Response timeouts (§3).
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
-/// Cordless: how long someone has to accept the session on the receiver.
 pub const APPROVAL_TIMEOUT: Duration = Duration::from_secs(60);
-/// Cordless: receivers that refuse on their own do so well within this.
 pub const APPROVAL_PAUSE: Duration = Duration::from_millis(1500);
 pub const INFO_TIMEOUT: Duration = Duration::from_secs(3);
 pub const VOLUME_TIMEOUT: Duration = Duration::from_secs(3);
@@ -616,15 +614,13 @@ impl<S: ControlStream> Session<S> {
         let asked = Instant::now();
         let resp = self.request("SETUP", &uri, &[], Some((BPLIST, body)), APPROVAL_TIMEOUT);
         let t0 = Instant::now();
-        // Cordless: a receiver that took its time to say no was asking
-        // someone. Another ordering or clock would only make it ask again.
         let resp = match resp {
             Ok(r) if r.is_success() || t0 - asked < APPROVAL_PAUSE => r,
             Err(e) if e.kind() != crate::tvpipe::error::ErrorKind::Timeout => return Err(e.into()),
             _ => {
                 let name = self.info.name.as_deref().unwrap_or("the receiver");
                 return Err(SetupError::Fatal(
-                    Error::timeout(format!("nobody accepted the request on {name}"))
+                    Error::timeout(format!("session not accepted on {name}"))
                         .with_code("not-approved"),
                 ));
             }

@@ -1,5 +1,10 @@
-//! Encodes pictures to H.264 on the graphics chip and sends them through a
-//! [`cordless_send::Session`].
+//! Hardware H.264 encoding for [`cordless_send`].
+//!
+//! | Platform | Backend |
+//! |---|---|
+//! | Linux | GStreamer: VA-API (AMD, Intel), NVENC (NVIDIA) |
+//!
+//! Other platforms return [`Error::NoEncoder`]. There is no software fallback.
 //!
 //! ```no_run
 //! # use std::{sync::Arc, time::{Duration, Instant}};
@@ -11,14 +16,12 @@
 //! encoder.push(&Frame::new(&pixels, 1280, 720, Format::Bgra), start.elapsed())?;
 //! # Ok(()) }
 //! ```
-//!
-//! There is no encoding on the processor: without a working hardware
-//! encoder, [`start`] fails with [`Error::NoEncoder`].
 
 #[macro_use]
 extern crate log;
 
 mod encoder;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod frame;
 #[cfg(target_os = "linux")]
 #[path = "gstreamer.rs"]
@@ -30,17 +33,19 @@ mod platform;
 pub use encoder::{start, Encoder, Options};
 pub use frame::{Format, Frame};
 
+/// Error returned by this crate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Error {
-    /// No hardware encoder works here. Says what was tried.
+    /// No working hardware encoder. Lists what was tried.
     NoEncoder(String),
-    /// The encoder stopped working and could not be started again.
+    /// The encoder failed and could not be restarted.
     Failed(String),
-    /// The app passed something unusable.
+    /// Invalid argument.
     InvalidInput(String),
 }
 
+/// Result with this crate's [`Error`].
 pub type Result<T> = std::result::Result<T, Error>;
 
 impl std::fmt::Display for Error {

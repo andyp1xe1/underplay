@@ -254,10 +254,10 @@ mod tests {
         assert_eq!(fp_to_ns(0x0012_562b_72b0_20c4), 1_201_707_447_999_999);
         assert_eq!(fp_to_ns(0x0012_562c_72b0_20c4), 1_201_708_447_999_999);
         assert_eq!(fp_from_duration(Duration::from_millis(1500)), 0x1_8000_0000);
-        let mut h = Headers::new();
-        h.add("X-Apple-RequestReceivedTimestamp", "1201707321");
+        let mut h = Headers::default();
+        h.set("X-Apple-RequestReceivedTimestamp", "1201707321");
         assert_eq!(anchor_from_headers(&h), None);
-        h.add("X-Apple-ProcessingTime", "127");
+        h.set("X-Apple-ProcessingTime", "127");
         assert_eq!(anchor_from_headers(&h), Some(0x0012_562b_72b0_20c4));
         h.set("X-Apple-ProcessingTime", "x");
         assert_eq!(anchor_from_headers(&h), None);

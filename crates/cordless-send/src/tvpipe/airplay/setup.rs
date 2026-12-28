@@ -447,7 +447,12 @@ pub(crate) mod tests {
             .map(|b| Plist::from_bytes(&b).unwrap())
             .collect();
         let keys = |p: &Plist| -> Vec<String> {
-            let mut k: Vec<String> = p.as_dict().unwrap().keys().map(str::to_owned).collect();
+            let mut k: Vec<String> = p
+                .as_dict()
+                .unwrap()
+                .iter()
+                .map(|(k, _)| k.to_owned())
+                .collect();
             k.sort();
             k
         };
@@ -456,7 +461,7 @@ pub(crate) mod tests {
             address: "y".into(),
         });
         assert_eq!(keys(&reqs[0]), keys(&ptp.to_plist(true)));
-        let sent_audio = &reqs[1].get("streams").unwrap()[0];
+        let sent_audio = &reqs[1].get("streams").unwrap().as_array().unwrap()[0];
         let mut ours = AudioRequest {
             stream_id: 1,
             codec: AudioCodecId::Alac,
@@ -487,7 +492,7 @@ pub(crate) mod tests {
             sent_audio.as_dict_mut().unwrap().remove(k);
         }
         assert_eq!(canon(&sent_audio), canon(&ours));
-        let sent_video = &reqs[2].get("streams").unwrap()[0];
+        let sent_video = &reqs[2].get("streams").unwrap().as_array().unwrap()[0];
         let v = VideoRequest {
             stream_id: 1,
             latency_ms: 75,

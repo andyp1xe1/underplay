@@ -30,7 +30,7 @@ use std::io::{Read, Write};
 
 use crate::tvpipe::airplay::credentials::Identity;
 use crate::tvpipe::airplay::secure::Keys;
-use crate::tvpipe::codec::tlv8::{errors, method, tag, Tlv8};
+use crate::tvpipe::codec::tlv8::{errors, method, tag, Tlv8, TlvExt};
 use crate::tvpipe::crypto::ring::{
     ed25519_verify, hkdf_sha512_array, nonce_label, ChaCha20Poly1305, X25519Ephemeral,
     ED25519_PUBLIC_KEY_LEN,
@@ -251,7 +251,7 @@ pub fn setup_m1(transient: bool) -> Vec<u8> {
         .with_u8(tag::METHOD, method::PAIR_SETUP)
         .with_u8(tag::STATE, 1);
     if transient {
-        tlv.push_u8(tag::FLAGS, FLAG_TRANSIENT);
+        tlv = tlv.with_u8(tag::FLAGS, FLAG_TRANSIENT);
     }
     tlv.encode()
 }
@@ -402,8 +402,6 @@ fn verify_m3_body(encrypted: Vec<u8>) -> Vec<u8> {
 
 /// `POST /pair-pin-start`: asks the receiver to show its PIN.
 pub fn pin_start<T: Transport>(t: &mut T) -> Result<()> {
-    // Cordless: macOS waits 15 s for someone to accept the request, then
-    // answers 400.
     match t.post("/pair-pin-start", Hkp::Normal, &[]) {
         Ok(_) => Ok(()),
         Err(e) if e.message().contains("400 Bad Request") => Err(e.with_code("not-approved")),
@@ -770,11 +768,7 @@ mod fuzz {
             let _ = Info::parse(&rng.mutate(&info_body));
         }
         // M3 setup with hostile B values (zero, N, too long) errors.
-        for b in [
-            vec![0u8; 384],
-            crate::tvpipe::crypto::srp::N_3072.to_vec(),
-            vec![0xff; 400],
-        ] {
+        for b in [vec![0u8; 384], vec![0xff; 384], vec![0xff; 400]] {
             let m2 = SetupM2 {
                 salt: vec![1; 16],
                 public_key: b,

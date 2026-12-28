@@ -17,7 +17,7 @@ use crate::tvpipe::airplay::pairing::{
 };
 use crate::tvpipe::airplay::secure::{Keys, SecureStream};
 use crate::tvpipe::codec::bplist::Plist;
-use crate::tvpipe::codec::tlv8::{errors, tag, Tlv8};
+use crate::tvpipe::codec::tlv8::{errors, tag, Tlv8, TlvExt};
 use crate::tvpipe::crypto::ring::{
     ed25519_verify, hkdf_sha512_array, nonce_label, ChaCha20Poly1305, Ed25519KeyPair,
     X25519Ephemeral,

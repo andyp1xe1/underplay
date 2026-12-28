@@ -1,29 +1,34 @@
-//! Pictures as apps hand them over.
+// Letterboxing runs on the CPU: AMD's vapostproc leaves borders uninitialized.
 
 use crate::{Error, Result};
 
-/// How a pixel is stored: 8 bits per color, in this order in memory.
-/// Transparency is ignored.
+/// Pixel format, 8 bits per channel in memory order. Alpha is ignored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Format {
+    /// Blue, green, red, alpha.
     Bgra,
+    /// Red, green, blue, alpha.
     Rgba,
 }
 
-/// One picture in memory, top row first.
+/// Frame in memory, top row first.
 #[derive(Debug, Clone, Copy)]
 pub struct Frame<'a> {
+    /// Pixel data.
     pub data: &'a [u8],
+    /// Width in pixels.
     pub width: u32,
+    /// Height in pixels.
     pub height: u32,
-    /// Bytes from one row to the next.
+    /// Bytes per row, including padding.
     pub stride: usize,
+    /// Pixel format.
     pub format: Format,
 }
 
 impl<'a> Frame<'a> {
-    /// A picture without gaps between its rows.
+    /// Creates a frame without row padding.
     pub fn new(data: &'a [u8], width: u32, height: u32, format: Format) -> Frame<'a> {
         Frame {
             data,
@@ -34,13 +39,10 @@ impl<'a> Frame<'a> {
         }
     }
 
-    /// Copies it, with black borders that give it the shape of `screen`.
-    /// The encoder then only scales: graphics chips do not all paint their
-    /// borders black.
     pub(crate) fn to_picture(self, screen: (u32, u32)) -> Result<Picture> {
         if !(16..=8192).contains(&self.width) || !(16..=8192).contains(&self.height) {
             return Err(Error::InvalidInput(format!(
-                "cannot encode a picture of {}x{}",
+                "unsupported frame size {}x{}",
                 self.width, self.height
             )));
         }
@@ -48,11 +50,9 @@ impl<'a> Frame<'a> {
         let row = w * 4;
         if self.stride < row || self.data.len() < self.stride * (h - 1) + row {
             return Err(Error::InvalidInput(
-                "the picture's data is too short".into(),
+                "frame data is shorter than stride * height".into(),
             ));
         }
-        // The smallest size of the screen's shape that holds it, but no
-        // borders for a difference nobody can see.
         let (sw, sh) = (screen.0 as usize, screen.1 as usize);
         let (mut full_w, mut full_h) = (w.max(h * sw / sh), h.max(w * sh / sw));
         if full_w - w <= w / 200 && full_h - h <= h / 200 {
@@ -78,7 +78,6 @@ impl<'a> Frame<'a> {
     }
 }
 
-/// A picture of our own, cheap to clone.
 #[derive(Clone)]
 pub(crate) struct Picture {
     pub data: std::sync::Arc<[u8]>,
@@ -88,7 +87,7 @@ pub(crate) struct Picture {
 }
 
 impl Picture {
-    pub fn black(width: u32, height: u32) -> Picture {
+    pub(crate) fn black(width: u32, height: u32) -> Picture {
         Picture {
             data: vec![0; width as usize * height as usize * 4].into(),
             width,
@@ -103,7 +102,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rows_are_packed() {
+    fn removes_row_padding() {
         let mut data = vec![9u8; 80 * 16];
         for r in data.chunks_mut(80) {
             r[64..].fill(1);
@@ -116,7 +115,7 @@ mod tests {
     }
 
     #[test]
-    fn other_shapes_get_black_borders() {
+    fn letterboxes_to_the_output_aspect_ratio() {
         let white = |w: u32, h: u32| {
             let data = vec![255u8; (w * h * 4) as usize];
             Frame::new(&data, w, h, Format::Bgra)
@@ -136,7 +135,6 @@ mod tests {
             [0, 30, 31, 530, 531, 561].map(|y| at(&p, 500, y)),
             [0, 0, 255, 255, 0, 0]
         );
-        // The same shape, or as good as.
         let p = white(1280, 720);
         assert_eq!((p.width, p.height), (1280, 720));
         let p = white(1366, 768);
@@ -144,7 +142,7 @@ mod tests {
     }
 
     #[test]
-    fn unusable_pictures_are_refused() {
+    fn rejects_invalid_frames() {
         let data = vec![0u8; 16 * 16 * 4];
         assert!(Frame::new(&data, 16, 16, Format::Bgra)
             .to_picture((1920, 1080))

@@ -270,8 +270,6 @@ pub fn browse(opts: &BrowseOptions, mut done: impl FnMut(&Cache) -> bool) -> Res
                 .map_or(local.to_string(), |a| a.to_string())
         );
         sockets.push(sock);
-        // Cordless: also ask from port 5353, joined to the group. Firewalls
-        // commonly let mDNS in on that port and drop the replies to ours.
         if opts.target == BrowseOptions::MDNS {
             match open_mdns_socket(local).and_then(|s| Ok((s.try_clone()?, s))) {
                 Ok((reader, sock)) => {
@@ -381,8 +379,6 @@ fn open_socket(local: Ipv4Addr) -> Result<UdpSocket> {
     Ok(sock)
 }
 
-/// Cordless: port 5353 on `local`'s interface, shared with the system's
-/// own responder.
 fn open_mdns_socket(local: Ipv4Addr) -> std::io::Result<UdpSocket> {
     use socket2::{Domain, Protocol, Socket, Type};
     let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;

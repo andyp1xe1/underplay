@@ -1,6 +1,3 @@
-//! Connecting: pairing when needed, and asking the person for what the
-//! receiver wants, never for something it did not ask for.
-
 use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::time::Duration;
@@ -17,23 +14,23 @@ use crate::tvpipe::error::{Error as InnerError, ErrorKind as InnerKind, Result a
 use crate::tvpipe::storage::Storage;
 use crate::tvpipe::types::Sink;
 
-/// A receiver that has not answered for this long is probably asking
-/// someone to accept. Without that, setup takes well under a second.
+// macOS holds the session SETUP open until the user accepts it.
 const APPROVAL_AFTER: Duration = Duration::from_millis(1500);
-/// Receivers refuse a new pairing for a second after a failed one.
+// Receivers answer kTLVError_Backoff for 1 s after a failed pair-setup.
 const PAIRING_BACK_OFF: Duration = Duration::from_millis(1200);
 
-/// Optional settings of a session.
+/// Session options.
 #[derive(Debug, Clone)]
 pub struct Options {
-    /// The name the receiver shows for this computer.
+    /// Sender name reported to the receiver.
     pub name: String,
-    /// Where pairings are remembered. `None` forgets them, so receivers
-    /// with a PIN ask for it every time.
+    /// Directory for pairing credentials. `None` keeps them in memory only.
+    ///
+    /// Default: `cordless` in the user's configuration directory.
     pub pairings: Option<PathBuf>,
-    /// The sound the app will send; `None` for a session without sound.
+    /// Format passed to [`Session::send_sound`]. `None` disables audio.
     pub sound: Option<SoundFormat>,
-    /// The bitrate to start with, and the highest one asked for.
+    /// Initial and maximum video bitrate.
     pub bitrate_kbps: u32,
 }
 
@@ -48,7 +45,6 @@ impl Default for Options {
     }
 }
 
-/// `cordless` in the user's configuration folder.
 fn default_pairings() -> Option<PathBuf> {
     let var = |name| {
         std::env::var_os(name)
@@ -65,37 +61,41 @@ fn default_pairings() -> Option<PathBuf> {
     base.map(|b| b.join("cordless"))
 }
 
-/// What the receiver wants typed in.
+/// Credential requested by a receiver.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Code {
-    /// The PIN it is showing on its screen right now.
+    /// PIN currently shown on the receiver.
     Pin,
-    /// The password set on it. Nothing is shown on its screen.
+    /// Configured AirPlay password.
     Password,
 }
 
-/// What the person has to do while connecting. Called on the thread that
-/// called [`connect`].
+/// User interaction during [`connect`]. Called on the thread that called it.
 pub trait Prompts {
-    /// The receiver has not answered yet, most likely because it is asking
-    /// someone to accept. Show "If the TV or Mac asks, choose Accept". Slow
-    /// receivers can cause this too, so do not claim that it is asking.
+    /// The receiver accepted the connection but has not answered for 1.5 s.
+    ///
+    /// Usually it is waiting for the user to accept the session. macOS rejects
+    /// it after 15 s.
     fn awaiting_approval(&mut self);
 
-    /// The receiver wants a code. `None` cancels.
+    /// Returns the requested code, or `None` to cancel.
     fn enter_code(&mut self, code: Code) -> Option<String>;
 }
 
 enum Step {
-    /// The receiver took a connection: from here on it is thinking.
     Reached,
     Code(Code, SyncSender<Option<String>>),
     Done(InnerResult<Box<dyn Sink>>),
 }
 
-/// Connects to `receiver`, pairing first when it wants that. Blocks until
-/// the receiver is ready for video, which can take as long as the person
-/// needs.
+/// Connects to a receiver, pairing first if required.
+///
+/// Blocks until the receiver is ready for video.
+///
+/// # Errors
+///
+/// See [`ErrorKind`]. [`ErrorKind::NotAccepted`], [`ErrorKind::WrongCode`] and
+/// [`ErrorKind::Unreachable`] can be retried.
 pub fn connect(
     receiver: &Receiver,
     options: Options,
@@ -144,9 +144,7 @@ pub fn connect(
     Session::start(sink, again, options)
 }
 
-/// Shows the person what `inbox` asks for until connecting is over.
 fn attend(inbox: &mpsc::Receiver<Step>, prompts: &mut dyn Prompts) -> Result<Box<dyn Sink>> {
-    // Some while a silent receiver would mean that it is asking someone.
     let mut patience: Option<Duration> = None;
     let mut cancelled = false;
     loop {
@@ -164,7 +162,7 @@ fn attend(inbox: &mpsc::Receiver<Step>, prompts: &mut dyn Prompts) -> Result<Box
             }
             Ok(Step::Done(Ok(sink))) => return Ok(sink),
             Ok(Step::Done(Err(_))) if cancelled => {
-                return Err(Error::new(ErrorKind::Cancelled, "no code was entered"))
+                return Err(Error::new(ErrorKind::Cancelled, "code entry cancelled"))
             }
             Ok(Step::Done(Err(e))) => return Err(e.into()),
             Err(RecvTimeoutError::Timeout) => {
@@ -172,10 +170,7 @@ fn attend(inbox: &mpsc::Receiver<Step>, prompts: &mut dyn Prompts) -> Result<Box
                 patience = None;
             }
             Err(RecvTimeoutError::Disconnected) => {
-                return Err(Error::new(
-                    ErrorKind::Other,
-                    "connecting failed unexpectedly",
-                ))
+                return Err(Error::new(ErrorKind::Other, "connection thread panicked"))
             }
         }
     }
@@ -192,8 +187,6 @@ fn establish(
     if !known {
         legacy_pair::refused_unpaired(target)?;
     }
-    // It says that it wants a PIN: trying without one first would only make
-    // it refuse the pairing that follows.
     let wants_pin = !known && target.txt().is_some_and(|t| t.pin_required());
     if !wants_pin {
         match sink::connect_mirror(target, mirror, storage) {
@@ -210,7 +203,7 @@ fn establish(
         } else {
             Code::Pin
         };
-        ask(code).ok_or_else(|| InnerError::new(InnerKind::Closed, "no code was entered"))
+        ask(code).ok_or_else(|| InnerError::new(InnerKind::Closed, "code entry cancelled"))
     })?;
     Ok(Box::new(sink::connect_mirror(target, mirror, storage)?))
 }
@@ -251,7 +244,7 @@ mod tests {
     }
 
     #[test]
-    fn a_quick_receiver_asks_for_nothing() {
+    fn no_prompt_when_connected_quickly() {
         let mut p = Person::default();
         run(&mut p, |tx| {
             tx.send(Step::Reached).unwrap();
@@ -261,7 +254,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unreachable_receiver_is_not_an_approval() {
+    fn no_approval_prompt_when_unreachable() {
         let mut p = Person::default();
         run(&mut p, |tx| {
             std::thread::sleep(APPROVAL_AFTER + Duration::from_millis(300));
@@ -271,7 +264,7 @@ mod tests {
     }
 
     #[test]
-    fn a_silent_receiver_is_an_approval_once() {
+    fn one_approval_prompt_when_setup_is_slow() {
         let mut p = Person::default();
         run(&mut p, |tx| {
             tx.send(Step::Reached).unwrap();
@@ -282,7 +275,7 @@ mod tests {
     }
 
     #[test]
-    fn a_code_is_asked_for_only_when_wanted_and_can_be_cancelled() {
+    fn code_prompt_only_on_request_and_cancellable() {
         let mut p = Person {
             answer: Some("1234".into()),
             ..Person::default()

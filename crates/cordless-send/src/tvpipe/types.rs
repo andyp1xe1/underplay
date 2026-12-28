@@ -66,8 +66,8 @@ pub struct VideoInfo {
     pub width: u32,
     pub height: u32,
     pub fps: Ratio,
-    /// The `avcC` (AVCDecoderConfigurationRecord) or `hvcC` record.
-    pub avcc: Vec<u8>,
+    pub sps: Vec<u8>,
+    pub pps: Vec<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -328,8 +328,6 @@ pub trait Sink: Send {
 
     /// True when the receiver asked for a keyframe (PLI, loss, join). The
     /// fanout then drops video for this sink until the next keyframe.
-    /// Cordless: whether the receiver is still there, without a frame to
-    /// push: `Finished` when it ended the session, an error when it is lost.
     fn check(&self) -> Result<SinkStatus>;
     fn wants_keyframe(&self) -> bool;
 
