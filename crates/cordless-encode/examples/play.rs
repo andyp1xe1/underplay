@@ -3,16 +3,20 @@
 //! ```sh
 //! cargo run --release -p cordless-encode --example play -- video.mkv "Living Room"
 //! ```
+//!
+//! Skips frames if the computer is too slow, so that they stay in step with the sound.
 
 #![allow(clippy::disallowed_methods)]
 
 use std::io::{Read, Write};
-use std::process::{ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::mpsc::{sync_channel, SyncSender};
 use std::time::{Duration, Instant};
 
 use cordless_encode::{start, Encoded, Format, Frame, Options};
-use cordless_send::{connect, find, Code, Event, Prompts, Receiver, Sent, Sound, Video};
-use cordless_sound::Converter;
+use cordless_send::{
+    connect, find, Code, Event, Prompts, Receiver, Sent, Sound, Video, VideoFormat,
+};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -30,33 +34,18 @@ impl Prompts for Terminal {
     }
 }
 
-const SOUND: cordless_sound::Format = cordless_sound::Format {
-    sample_rate: 48_000,
-    channels: 2,
-};
+const FRAMES_AHEAD: usize = 8;
+const MAX_SKIP: Duration = Duration::from_millis(200);
 const SOUND_CHUNK: Duration = Duration::from_millis(10);
-const SOUND_CHUNK_BYTES: usize = 480 * 2 * 2;
-
-struct Picture {
-    width: u32,
-    height: u32,
-    every: Duration,
-}
+const SOUND_CHUNK_BYTES: usize = 441 * 2 * 2;
+// The receiver plays the last sound this long after it is sent.
+const ENDING: Duration = Duration::from_millis(300);
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let file = args.next().ok_or("give a video file")?;
     let name = args.next().ok_or("give the receiver's name or address")?;
-    let Picture {
-        width,
-        height,
-        every,
-    } = probe(&file)?;
-    let mut pictures = decode(&file, "-map 0:v:0 -f rawvideo -pix_fmt bgra")?;
-    let pcm = decode(&file, "-map 0:a:0 -f s16le -ar 48000 -ac 2")?;
-    let mut pixels = vec![0; width as usize * height as usize * 4];
-    pictures.read_exact(&mut pixels)?;
-
+    let source = Picture::of(&file)?;
     let receiver = match Receiver::at(&name) {
         Ok(r) => r,
         Err(_) => find(&name, Duration::from_secs(10))?,
@@ -67,102 +56,189 @@ fn main() -> Result<()> {
     };
     let (session, video, sound) = connect(&receiver, options, &mut Terminal)?;
     let format = video.format();
+    let picture = source.within(format);
     let (mut encoder, control, encoded) = start(Options {
         width: format.width.min(1920),
         height: format.height.min(1080),
-        fps: (1.0 / every.as_secs_f64()).ceil().min(60.0) as u32,
+        fps: picture.fps().ceil() as u32,
         bitrate_kbps: format.bitrate_kbps,
         keyframe_every: format.keyframe_every,
     })?;
 
-    let begin = Instant::now();
-    let sender = std::thread::spawn(move || send(encoded, video));
-    let speaker = std::thread::spawn(move || play_sound(pcm, sound, begin));
-    let (mut count, mut late) = (0, 0);
-    loop {
-        let time = every * count;
-        sleep_until(begin + time);
-        late += u32::from(begin.elapsed() > time + every);
-        encoder.push(&Frame::new(&pixels, width, height, Format::Bgra), time)?;
-        count += 1;
-        while let Some(event) = session.next_event(Duration::ZERO) {
-            println!("{:6.1?}  {event:?}", begin.elapsed());
-            match event {
-                Event::Keyframe => control.request_keyframe(),
-                Event::Bitrate { kbps } => control.set_bitrate(kbps),
-                Event::Stopped(_) => return Ok(()),
-                _ => {}
+    let pictures = Decoder::start(&file, &picture.decoder_options())?;
+    let pcm = Decoder::start(&file, "-map 0:a:0 -f s16le -ar 44100 -ac 2")?;
+    let (frames, decoded) = sync_channel(FRAMES_AHEAD);
+    std::thread::scope(|threads| {
+        let session = session;
+        threads.spawn(move || read_frames(pictures, picture.bytes(), &frames));
+        let sender = threads.spawn(move || send(encoded, video));
+        let mut decoded = decoded.into_iter().peekable();
+        decoded.peek().ok_or("the file has no pictures")?;
+
+        let begin = Instant::now();
+        let speaker = threads.spawn(move || play_sound(pcm, sound, begin));
+        let (mut skipped, mut last) = (0, None);
+        for (pixels, time) in decoded.zip(picture.times()) {
+            sleep_until(begin + time);
+            let is_late = begin.elapsed() > time + picture.every;
+            if is_late && last.is_some_and(|last| time - last < MAX_SKIP) {
+                skipped += 1;
+            } else {
+                let frame = Frame::new(&pixels, picture.width, picture.height, Format::Bgra);
+                encoder.push(&frame, time)?;
+                last = Some(time);
+            }
+            while let Some(event) = session.next_event(Duration::ZERO) {
+                println!("{:6.1?}  {event:?}", begin.elapsed());
+                match event {
+                    Event::Keyframe => control.request_keyframe(),
+                    Event::Bitrate { kbps } => control.set_bitrate(kbps),
+                    Event::Stopped(_) => return Ok(()),
+                    _ => {}
+                }
             }
         }
-        if pictures.read_exact(&mut pixels).is_err() {
-            break;
+        speaker.join().map_err(|_| "the sound thread panicked")?;
+        std::thread::sleep(ENDING);
+        drop(encoder);
+        let dropped = sender.join().map_err(|_| "the video thread panicked")?;
+        println!(
+            "Played {:.1?}: {skipped} frames skipped, {dropped} dropped",
+            begin.elapsed()
+        );
+        Ok(())
+    })
+}
+
+fn read_frames(mut decoder: Decoder, bytes: usize, frames: &SyncSender<Vec<u8>>) {
+    while let Some(pixels) = decoder.read(bytes) {
+        if frames.send(pixels).is_err() {
+            return;
         }
     }
-    speaker.join().map_err(|_| "the sound thread panicked")??;
-    drop(encoder);
-    let dropped = sender.join().map_err(|_| "the video thread panicked")??;
-    session.stop();
-    println!(
-        "Played {count} pictures in {:.1?}: {late} late, {dropped} dropped",
-        begin.elapsed()
-    );
-    Ok(())
 }
 
-fn send(encoded: Encoded, mut video: Video) -> Result<u32> {
+fn send(encoded: Encoded, mut video: Video) -> u32 {
     let mut dropped = 0;
     for (h264, time) in encoded {
-        dropped += u32::from(video.send(&h264, time)? == Sent::Dropped);
+        match video.send(&h264, time) {
+            Ok(Sent::Queued) => {}
+            Ok(Sent::Dropped) => dropped += 1,
+            Err(_) => break,
+        }
     }
-    Ok(dropped)
+    dropped
 }
 
-fn play_sound(mut pcm: ChildStdout, mut sound: Sound, begin: Instant) -> Result<()> {
-    let mut converter = Converter::new(SOUND)?;
-    let mut chunk = [0; SOUND_CHUNK_BYTES];
+fn play_sound(mut decoder: Decoder, mut sound: Sound, begin: Instant) {
     let mut time = Duration::ZERO;
-    while pcm.read_exact(&mut chunk).is_ok() {
+    while let Some(chunk) = decoder.read(SOUND_CHUNK_BYTES) {
         let samples = chunk.chunks_exact(2);
         let samples: Vec<i16> = samples.map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
-        let converted = converter.convert(&samples, time);
         sleep_until(begin + time);
-        sound.send(&converted.samples, converted.time)?;
+        if sound.send(&samples, time).is_err() {
+            return;
+        }
         time += SOUND_CHUNK;
     }
-    Ok(())
 }
 
 fn sleep_until(at: Instant) {
     std::thread::sleep(at.saturating_duration_since(Instant::now()));
 }
 
-fn probe(file: &str) -> Result<Picture> {
-    let wanted = "-v error -select_streams v:0 -of csv=p=0 \
-                  -show_entries stream=width,height,r_frame_rate";
-    let output = Command::new("ffprobe")
-        .args(wanted.split_whitespace())
-        .arg(file)
-        .output()?;
-    let text = String::from_utf8(output.stdout)?;
-    let numbers = text.trim().split([',', '/']).map(str::parse);
-    let numbers = numbers.collect::<std::result::Result<Vec<u32>, _>>()?;
-    let [width, height, frames, seconds] = numbers[..] else {
-        return Err("the file has no video".into());
-    };
-    Ok(Picture {
-        width,
-        height,
-        every: Duration::from_secs(1) * seconds / frames.max(1),
-    })
+#[derive(Clone, Copy)]
+struct Picture {
+    width: u32,
+    height: u32,
+    every: Duration,
 }
 
-fn decode(file: &str, output: &str) -> Result<ChildStdout> {
-    let mut decoder = Command::new("ffmpeg")
-        .args(["-v", "error", "-i", file])
-        .args(output.split_whitespace())
-        .arg("-")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    Ok(decoder.stdout.take().ok_or("ffmpeg has no output")?)
+impl Picture {
+    fn of(file: &str) -> Result<Picture> {
+        let wanted = "-v error -select_streams v:0 -of csv=p=0 \
+                      -show_entries stream=width,height,r_frame_rate";
+        let output = Command::new("ffprobe")
+            .args(wanted.split_whitespace())
+            .arg(file)
+            .output()?;
+        let text = String::from_utf8(output.stdout)?;
+        let numbers = text.trim().split([',', '/']).map(str::parse);
+        let numbers = numbers.collect::<std::result::Result<Vec<u32>, _>>();
+        let Ok([width, height, frames, seconds]) = numbers.as_deref() else {
+            return Err("the file has no video".into());
+        };
+        Ok(Picture {
+            width: *width,
+            height: *height,
+            every: Duration::from_secs(1) * *seconds / (*frames).max(1),
+        })
+    }
+
+    fn within(self, format: VideoFormat) -> Picture {
+        let (width, height) = (f64::from(self.width), f64::from(self.height));
+        let across = f64::from(format.width.min(1920)) / width;
+        let down = f64::from(format.height.min(1080)) / height;
+        let scale = across.min(down).min(1.0);
+        let even = |size: f64| ((size * scale / 2.0).round() as u32 * 2).max(2);
+        Picture {
+            width: even(width),
+            height: even(height),
+            every: self.every.max(Duration::from_secs(1) / format.max_fps),
+        }
+    }
+
+    fn fps(self) -> f64 {
+        1.0 / self.every.as_secs_f64()
+    }
+
+    fn bytes(self) -> usize {
+        self.width as usize * self.height as usize * 4
+    }
+
+    fn times(self) -> impl Iterator<Item = Duration> {
+        (0..).map(move |n| self.every * n)
+    }
+
+    fn decoder_options(self) -> String {
+        let Picture { width, height, .. } = self;
+        let nanos = self.every.as_nanos();
+        format!(
+            "-map 0:v:0 -vf fps=1000000000/{nanos},scale={width}:{height}:flags=bilinear \
+             -f rawvideo -pix_fmt bgra"
+        )
+    }
+}
+
+struct Decoder {
+    process: Child,
+    output: ChildStdout,
+}
+
+impl Decoder {
+    fn start(file: &str, options: &str) -> Result<Decoder> {
+        let mut process = Command::new("ffmpeg")
+            .args(["-v", "error", "-i", file])
+            .args(options.split_whitespace())
+            .arg("-")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let output = process.stdout.take().ok_or("ffmpeg has no output")?;
+        Ok(Decoder { process, output })
+    }
+
+    fn read(&mut self, bytes: usize) -> Option<Vec<u8>> {
+        let mut data = Vec::with_capacity(bytes);
+        let read = self.output.by_ref().take(bytes as u64);
+        let read = { read }.read_to_end(&mut data).ok()?;
+        (read == bytes).then_some(data)
+    }
+}
+
+impl Drop for Decoder {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
 }

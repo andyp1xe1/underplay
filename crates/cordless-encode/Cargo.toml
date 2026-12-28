@@ -31,7 +31,6 @@ features = [
 
 [dev-dependencies]
 cordless-send = { path = "../cordless-send" }
-cordless-sound = { path = "../cordless-sound" }
 
 [lints]
 workspace = true
