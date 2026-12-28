@@ -9,7 +9,7 @@ from Linux and Windows.
 | [`cordless-encode`](crates/cordless-encode) | Hardware H.264 encoding | yes | yes |
 | [`cordless-sound`](crates/cordless-sound) | PCM conversion to 44.1 kHz stereo | yes | yes |
 | [`cordless-storage`](crates/cordless-storage) | Storage of saved data: directory, memory or custom | yes | yes |
-| `cordless-capture` | Screen, window and audio capture | planned | planned |
+| `cordless-source` | Extra screens and speakers, screen and sound capture | planned | planned |
 | `cordless-play` | URL playback on the receiver | planned | planned |
 
 The API is unstable.

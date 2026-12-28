@@ -3,11 +3,17 @@
 ## Crates
 
 ```
+ application, or
  ┌──────────┐ frames ┌──────────┐ H.264 ┌──────────┐
- │ capture  │ ─────► │  encode  │ ────► │   send   │ ──► receiver
- └──────────┘        └──────────┘ ◄──── └──────────┘
-                        keyframe and bitrate requests
+ │  source  │ ─────► │  encode  │ ────► │          │
+ │ (create, │        └──────────┘ ◄──── │   send   │ ──► receiver
+ │ capture) │ sound  ┌──────────┐  PCM  │          │
+ │          │ ─────► │  sound   │ ────► │          │
+ └──────────┘        └──────────┘       └──────────┘
 ```
+
+The application passes the data on, including the keyframe and bitrate requests from `send` to
+`encode`. The crates do not depend on each other, except `send` on `storage`.
 
 | Crate | Input | Depends on | Status |
 |---|---|---|---|
@@ -15,7 +21,7 @@
 | `cordless-encode` | BGRA or RGBA frames | | Linux, Windows |
 | `cordless-sound` | PCM | | Linux, Windows |
 | `cordless-storage` | Bytes | | Linux, Windows |
-| `cordless-capture` | Screen, window, virtual display, audio | `encode`, `send` | Planned |
+| `cordless-source` | New or existing screens, windows and sound | | Planned |
 | `cordless-play` | Media file | `send` (discovery, pairing) | Planned |
 
 `send` has no dependency on frames, GPUs or encoders. Applications with their own encoder use
@@ -137,16 +143,32 @@ trait Backend {
 - The last frame is repeated every 200 ms when the input is static.
 - Frames are copied through system memory. GPU buffer input is planned.
 
-## cordless-capture (planned)
+## cordless-source (planned)
 
-| Source | Linux | Windows |
+Pictures and sound for applications that do not have their own. An application that draws its own
+pictures passes them to `encode` and does not need this crate.
+
+| | Create: the receiver is an extra output | Capture: a copy of an existing output |
 |---|---|---|
-| Screen, window | Desktop portal, PipeWire | Windows.Graphics.Capture |
-| Virtual display | Desktop portal | Virtual Display Driver |
-| Audio | PipeWire | WASAPI |
+| Functions | `create_screen`, `create_speaker` | `capture_screen`, `capture_window`, `capture_sound` |
+| Contents | Only what the user puts there | Everything visible or audible, including notifications |
+| Size | Set by the application | Set by the screen or window |
+| Computer's speakers | Silent | Keep playing |
 
-Windows reduces the capture rate to 3-4 fps while the display is asleep, so capture must keep it
-awake.
+Creating is preferred. Capturing is for systems where it is not possible.
+
+| Function | Linux | Windows |
+|---|---|---|
+| `create_screen` | Desktop portal, virtual source. The compositor draws the screen and delivers its frames | Virtual Display Driver. The driver does not deliver frames, so the new screen is captured |
+| `create_speaker` | PipeWire sink. No driver, removed when the process ends | Requires an audio driver |
+| `capture_screen`, `capture_window` | Desktop portal, PipeWire | Windows.Graphics.Capture |
+| `capture_sound` | PipeWire | WASAPI loopback |
+
+- All functions return the same types, so an application can use whichever works.
+- Pictures and sound work without each other.
+- The portal shows a dialog for screens and windows. A `CancellationToken` closes it.
+- Windows reduces the capture rate to 3-4 fps while the display is asleep, so capturing must keep
+  it awake.
 
 ## cordless-play (planned)
 
@@ -157,8 +179,8 @@ re-encoded. Codec support depends on the receiver.
 
 Enforced by `cargo clippy` and `cargo test`:
 
-- Clippy `all`, `missing_docs`, `unreachable_pub` and `unused` are errors. `unsafe`, and `unwrap`
-  outside tests, are not allowed. Lint levels are in the workspace `Cargo.toml`.
+- Clippy `all`, `missing_docs`, `unreachable_pub` and `unused` are errors. `unwrap` is not
+  allowed outside tests. `unsafe` is allowed only in the Windows encoder. Lint levels are in the workspace `Cargo.toml`.
 - Clock, thread, sleep, file, environment and random number functions are disallowed in
   `clippy.toml`. Exceptions are marked with `allow` at the function or module.
 - Doc comments are allowed on public items and crate roots only. Other comments are allowed only
