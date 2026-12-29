@@ -33,7 +33,7 @@ impl Plan {
             actions.push(Action::CancelOpening);
         }
         match self.current {
-            Some((_, current)) if current == kind && kind != Kind::App => {
+            Some((_, Kind::Virtual)) if kind == Kind::Virtual => {
                 actions.push(Action::Report(kind));
                 return actions;
             }
@@ -154,9 +154,19 @@ mod tests {
     }
 
     #[test]
-    fn nothing_happens_if_it_is_already_shown() {
+    fn the_virtual_screen_is_not_replaced_by_itself() {
+        let mut plan = showing(Kind::Virtual);
+        assert_eq!(plan.change(Kind::Virtual), [Report(Kind::Virtual)]);
+    }
+
+    #[test]
+    fn the_user_can_choose_another_window() {
         let mut plan = showing(Kind::Window);
-        assert_eq!(plan.change(Kind::Window), [Report(Kind::Window)]);
+        assert_eq!(plan.change(Kind::Window), [Open(2, Kind::Window)]);
+        assert_eq!(plan.opened(2, false), [Report(Kind::Window)]);
+        plan.change(Kind::Window);
+        let swapped = [EndCurrent, Start(3, Kind::Window), Report(Kind::Window)];
+        assert_eq!(plan.opened(3, true), swapped);
     }
 
     #[test]

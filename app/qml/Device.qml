@@ -76,6 +76,7 @@ Item {
         width: parent.width - 36
         model: [["second", "Second screen", "second"], ["this", "This screen", "this"], ["window", "One window", "window"]]
         chosen: App.mode
+        hint: page.isShowing && App.mode !== "second" ? "Choose another" : ""
         onPicked: mode => App.choose(mode)
     }
     Push {

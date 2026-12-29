@@ -76,7 +76,7 @@ pub struct Tv {
 }
 
 impl Tv {
-    /// Shows something else, without connecting again.
+    /// Shows something else, without connecting again. The same kind lets the user choose again.
     ///
     /// If the user has to choose, the old source is shown until then. A virtual screen ends before,
     /// so that it cannot be chosen, and returns if the user refuses. Can be used at any time, also
