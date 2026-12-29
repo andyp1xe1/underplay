@@ -17,6 +17,7 @@ cordless-storage = { path = "../cordless-storage" }
 log = "0.4"
 
 [dev-dependencies]
+cordless-send = { path = "../cordless-send", features = ["fake"] }
 ctrlc = { version = "3", features = ["termination"] }
 
 [lints]

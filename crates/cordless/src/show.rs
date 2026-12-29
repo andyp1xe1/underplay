@@ -71,7 +71,7 @@ enum Signal {
 pub struct Tv {
     signals: Sender<Signal>,
     size: Arc<OnceLock<(u32, u32)>>,
-    cancel: CancellationToken,
+    stopped: CancellationToken,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -97,7 +97,7 @@ impl Tv {
 
     /// Ends the show without waiting. [`Step::Ended`] follows.
     pub fn stop(&self) {
-        self.cancel.cancel();
+        self.stopped.cancel();
     }
 }
 
@@ -129,7 +129,8 @@ impl Iterator for Steps {
 ///
 /// If the saved pairings cannot be read. All other errors are a [`Step::Ended`].
 pub fn show(receiver: &Receiver, source: Source, options: Options) -> Result<(Tv, Steps)> {
-    let cancel = options.cancel.child_token();
+    let stopped = options.cancel.child_token();
+    let ended = stopped.child_token();
     let steps = connect(
         receiver,
         cordless_send::Options {
@@ -137,7 +138,7 @@ pub fn show(receiver: &Receiver, source: Source, options: Options) -> Result<(Tv
             storage: options.storage.clone(),
             delay: options.delay,
             bitrate_kbps: options.bitrate_kbps,
-            cancel: cancel.clone(),
+            cancel: ended.clone(),
             ..Default::default()
         },
     )?;
@@ -151,7 +152,8 @@ pub fn show(receiver: &Receiver, source: Source, options: Options) -> Result<(Tv
         fit: options.fit,
         pointer: options.pointer,
         size: size.clone(),
-        cancel: cancel.clone(),
+        stopped: stopped.clone(),
+        ended,
         signals: signals.clone(),
         output,
     };
@@ -159,7 +161,7 @@ pub fn show(receiver: &Receiver, source: Source, options: Options) -> Result<(Tv
     let tv = Tv {
         signals,
         size,
-        cancel,
+        stopped,
         thread: Some(thread),
     };
     Ok((tv, Steps(shown)))
@@ -181,7 +183,8 @@ struct Run {
     fit: Fit,
     pointer: bool,
     size: Arc<OnceLock<(u32, u32)>>,
-    cancel: CancellationToken,
+    stopped: CancellationToken,
+    ended: CancellationToken,
     signals: Sender<Signal>,
     output: Sender<Step>,
 }
@@ -193,12 +196,11 @@ impl Run {
 
     fn all(self, steps: cordless_send::Connecting, signals: Queue<Signal>) {
         let output = self.output.clone();
-        let cancel = self.cancel.clone();
+        let (stopped, ended) = (self.stopped.clone(), self.ended.clone());
         let end = self.connected(steps, signals);
-        let is_stopped = cancel.is_cancelled();
-        cancel.cancel();
+        ended.cancel();
         let _ = output.send(Step::Ended(match end {
-            Err(_) if is_stopped => End::Stopped,
+            _ if stopped.is_cancelled() => End::Stopped,
             Err(error) => End::Failed(error),
             Ok(end) => end,
         }));
@@ -247,7 +249,7 @@ impl Run {
                 None
             }
         };
-        let cancel = self.cancel.clone();
+        let ended = self.ended.clone();
         let events = self.signals.clone();
         let settings = control.clone();
         let threads = [
@@ -271,7 +273,7 @@ impl Run {
             live: None,
         };
         let end = stage.run(signals);
-        cancel.cancel();
+        ended.cancel();
         drop(speaker);
         for thread in threads {
             let _ = thread.join();
@@ -470,7 +472,7 @@ impl Stage {
     }
 
     fn open(&mut self, id: u32, screen: source::Screen) {
-        let cancel = self.run.cancel.child_token();
+        let cancel = self.run.ended.child_token();
         self.opening = Some(cancel.clone());
         let is_virtual = matches!(screen, source::Screen::Virtual { .. });
         let storage = self.run.storage.clone();
@@ -534,7 +536,38 @@ fn is_problem(error: &source::Error) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use cordless_send::{fake::Fake, ErrorKind};
+
     use super::*;
+    use crate::from_app;
+
+    fn show_app(fake: Fake, stops: bool) -> End {
+        let black = [0; 64 * 36 * 4];
+        let (app, _video, _sound) = from_app(&Frame::new(&black, 64, 36, Format::Bgra));
+        let options = Options {
+            storage: Arc::new(Memory::default()),
+            ..Options::default()
+        };
+        let (tv, steps) = show(&fake.start().unwrap(), Source::App(app), options).unwrap();
+        for step in steps {
+            match step {
+                Step::Showing(_) if stops => tv.stop(),
+                Step::Ended(end) => return end,
+                _ => {}
+            }
+        }
+        unreachable!("the last step is `Ended`")
+    }
+
+    #[test]
+    #[ignore = "needs an encoder"]
+    fn tells_who_ended_it() {
+        assert!(matches!(show_app(Fake::Accepts, true), End::Stopped));
+        assert!(matches!(show_app(Fake::Ends, false), End::ByReceiver));
+        let end = show_app(Fake::Declines, false);
+        let refused = |e: &cordless_send::Error| e.kind() == ErrorKind::NotAccepted;
+        assert!(matches!(end, End::Failed(Error::Send(e)) if refused(&e)));
+    }
 
     #[test]
     fn keeps_the_shape_of_the_receiver() {
