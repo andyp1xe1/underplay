@@ -1,7 +1,7 @@
 // The dialog of Windows shows screens and windows together. It belongs to a window of this process,
-// but Explorer draws it, and cancelling the operation or ending the process leaves it open. Our window
-// owns only its `ProxyModalWindow`. The dialog is the new `ApplicationFrameWindow` of Explorer; those
-// of applications belong to another process.
+// but Explorer draws it, and cancelling the operation or ending the process leaves it open. It is the
+// new `ApplicationFrameWindow` of the process of the desktop; those of applications belong to another
+// process.
 
 use std::future::IntoFuture;
 use std::pin::pin;
@@ -16,15 +16,14 @@ use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::UI::Shell::IInitializeWithWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetDesktopWindow, GetForegroundWindow, GetWindow, GetWindowThreadProcessId,
-    IsWindowVisible, PostMessageW, GW_OWNER, WM_CLOSE,
+    FindWindowExW, GetDesktopWindow, GetForegroundWindow, GetShellWindow, GetWindowThreadProcessId,
+    IsWindowVisible, PostMessageW, WM_CLOSE,
 };
 
 use super::driver::failed;
 use crate::{Error, Result};
 
-const PROXY: PCWSTR = w!("ProxyModalWindow");
-const FRAME: PCWSTR = w!("ApplicationFrameWindow");
+const DIALOG: PCWSTR = w!("ApplicationFrameWindow");
 const CLOSE_TRIES: u32 = 20;
 const CLOSE_PAUSE: Duration = Duration::from_millis(100);
 
@@ -50,7 +49,7 @@ pub(super) async fn window(cancel: &CancellationToken) -> Result<GraphicsCapture
         }
     };
     unsafe { parent.Initialize(owner) }.map_err(failed)?;
-    let others: Vec<HWND> = windows(FRAME).collect();
+    let others: Vec<HWND> = dialogs().collect();
     let choice = dialog.PickSingleItemAsync().map_err(failed)?;
     let mut choice = pin!(choice.into_future());
     if let Some(chosen) = cancel.run_until_cancelled(&mut choice).await {
@@ -60,7 +59,7 @@ pub(super) async fn window(cancel: &CancellationToken) -> Result<GraphicsCapture
         });
     }
     for _ in 0..CLOSE_TRIES {
-        close(owner, &others);
+        close(&others);
         if timeout(CLOSE_PAUSE, &mut choice).await.is_ok() {
             break;
         }
@@ -68,14 +67,9 @@ pub(super) async fn window(cancel: &CancellationToken) -> Result<GraphicsCapture
     Err(Error::Cancelled)
 }
 
-fn close(owner: HWND, others: &[HWND]) {
-    let is_ours = |w: &HWND| unsafe { GetWindow(*w, GW_OWNER) }.is_ok_and(|o| o == owner);
-    let Some(proxy) = windows(PROXY).find(is_ours) else {
-        return;
-    };
-    let explorer = process(proxy);
-    let is_dialog = |w: &HWND| process(*w) == explorer && !others.contains(w);
-    let dialog = windows(FRAME).find(is_dialog);
+fn close(others: &[HWND]) {
+    let desktop = process(unsafe { GetShellWindow() });
+    let dialog = dialogs().find(|w| process(*w) == desktop && !others.contains(w));
     if dialog.is_some() {
         let _ = unsafe { PostMessageW(dialog, WM_CLOSE, WPARAM(0), LPARAM(0)) };
     }
@@ -87,8 +81,8 @@ fn process(window: HWND) -> u32 {
     process
 }
 
-fn windows(class: PCWSTR) -> impl Iterator<Item = HWND> {
-    let next = move |last| unsafe { FindWindowExW(None, last, class, PCWSTR::null()) }.ok();
+fn dialogs() -> impl Iterator<Item = HWND> {
+    let next = |last| unsafe { FindWindowExW(None, last, DIALOG, PCWSTR::null()) }.ok();
     std::iter::successors(next(None), move |last| next(Some(*last)))
         .filter(|w| unsafe { IsWindowVisible(*w) }.as_bool())
 }

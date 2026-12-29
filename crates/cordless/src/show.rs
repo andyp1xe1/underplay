@@ -369,13 +369,21 @@ impl Live {
 }
 
 struct Opening {
-    cancel: CancellationToken,
+    cancel: Option<CancellationToken>,
     thread: Option<JoinHandle<()>>,
+}
+
+impl Opening {
+    fn finish(mut self) {
+        self.cancel = None;
+    }
 }
 
 impl Drop for Opening {
     fn drop(&mut self) {
-        self.cancel.cancel();
+        if let Some(cancel) = self.cancel.take() {
+            cancel.cancel();
+        }
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -519,13 +527,15 @@ impl Stage {
             let _ = signals.send(Signal::Opened(id, result));
         });
         self.opening = Some(Opening {
-            cancel,
+            cancel: Some(cancel),
             thread: Some(thread),
         });
     }
 
     fn start(&mut self, id: u32, kind: Kind) -> Result<()> {
-        self.opening = None;
+        if let Some(opening) = self.opening.take() {
+            opening.finish();
+        }
         let failed = || cordless_encode::Error::Failed("the encoder ended".into());
         let mut encoder = self.encoder.take().ok_or_else(failed)?;
         if kind == Kind::App {
@@ -595,6 +605,23 @@ mod tests {
         let end = show_app(Fake::Declines, false);
         let refused = |e: &cordless_send::Error| e.kind() == ErrorKind::NotAccepted;
         assert!(matches!(end, End::Failed(Error::Send(e)) if refused(&e)));
+    }
+
+    #[test]
+    fn a_finished_opening_does_not_end_its_pictures() {
+        for finishes in [true, false] {
+            let cancel = CancellationToken::new();
+            let opening = Opening {
+                cancel: Some(cancel.clone()),
+                thread: None,
+            };
+            if finishes {
+                opening.finish();
+            } else {
+                drop(opening);
+            }
+            assert_eq!(cancel.is_cancelled(), !finishes);
+        }
     }
 
     #[test]

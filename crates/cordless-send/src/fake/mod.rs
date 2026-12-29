@@ -85,6 +85,9 @@ impl Fake {
             forgets: true,
             ..accepts()
         };
+        let number = self as u8 + 1;
+        behaviour.pairing.id = format!("AA:BB:CC:00:01:{number:02X}").into_bytes();
+        behaviour.pairing.seed = [number; 32];
         match self {
             Fake::Accepts | Fake::LosesConnection | Fake::Leaves => {}
             Fake::AsksForCode => {
@@ -159,6 +162,7 @@ fn start<F: Future<Output = ()>>(
     behaviour: Behaviour,
     act: impl FnOnce(FakeReceiver) -> F + Send + 'static,
 ) -> Result<Receiver> {
+    let id = String::from_utf8_lossy(&behaviour.pairing.id).into_owned();
     let runtime = runtime()?;
     let (output, started) = mpsc::channel();
     let thread = std::thread::Builder::new().name("cordless-fake".into());
@@ -175,7 +179,7 @@ fn start<F: Future<Output = ()>>(
         name: name.into(),
         addr,
         model: Some("AppleTV11,1".into()),
-        device_id: None,
+        device_id: Some(id),
         public_key: None,
         features: None,
         status: 0,
@@ -202,8 +206,12 @@ mod tests {
     use crate::{connect, Options, Step};
 
     fn steps(fake: Fake, codes: &[&str]) -> (Vec<&'static str>, Step) {
+        steps_with(Arc::new(Memory::default()), fake, codes)
+    }
+
+    fn steps_with(storage: Arc<Memory>, fake: Fake, codes: &[&str]) -> (Vec<&'static str>, Step) {
         let options = Options {
-            storage: Arc::new(Memory::default()),
+            storage,
             ..Options::default()
         };
         let mut codes = codes.iter();
@@ -233,6 +241,14 @@ mod tests {
         let (asked, last) = steps(Fake::AsksForCode, &["0000", CODE]);
         assert_eq!(asked, ["code", "wrong", "code"]);
         assert!(matches!(last, Step::Connected(..)));
+    }
+
+    #[test]
+    fn are_different_receivers() {
+        let storage = Arc::new(Memory::default());
+        steps_with(storage.clone(), Fake::AsksForCode, &[CODE]);
+        let (asked, _) = steps_with(storage, Fake::Accepts, &[]);
+        assert!(asked.is_empty());
     }
 
     #[test]

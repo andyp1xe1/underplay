@@ -94,7 +94,7 @@ Item {
         anchors.horizontalCenter: parent.horizontalCenter
         implicitHeight: 36
         text: App.mode === "this" ? "Choose another screen" : "Choose another window"
-        visible: page.isShowing && App.mode !== "second"
+        visible: page.isShowing && (App.mode === "window" || App.mode === "this" && Application.screens.length > 1)
         onClicked: App.choose(App.mode)
     }
 }
