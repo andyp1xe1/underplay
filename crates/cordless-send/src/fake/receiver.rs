@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell, RefMut};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -27,6 +27,7 @@ pub(crate) struct VideoPacket {
     pub(crate) ts: u64,
     pub(crate) timeline: u64,
     pub(crate) payload: Vec<u8>,
+    pub(crate) arrived: Duration,
     pub(crate) session: usize,
 }
 
@@ -44,6 +45,7 @@ pub(crate) struct Recorded {
 }
 #[derive(Debug, Clone)]
 pub(crate) struct Behaviour {
+    pub(crate) address: IpAddr,
     pub(crate) refuse_session_setup: Option<u16>,
     pub(crate) answer_after: Duration,
     pub(crate) close_after_packets: Option<usize>,
@@ -85,6 +87,7 @@ impl Default for Display {
 impl Default for Behaviour {
     fn default() -> Behaviour {
         Behaviour {
+            address: LOCALHOST,
             refuse_session_setup: None,
             answer_after: Duration::ZERO,
             pairing: Config::default(),
@@ -115,6 +118,7 @@ pub(crate) struct FakeReceiver {
 }
 
 struct Ctx {
+    started: Instant,
     host: Rc<dyn Host>,
     rec: RefCell<Recorded>,
     secret: RefCell<Vec<u8>>,
@@ -140,8 +144,10 @@ impl Ctx {
 
 impl FakeReceiver {
     pub(crate) fn start(host: Rc<dyn Host>, behaviour: Behaviour) -> FakeReceiver {
-        let (port, mut accepted) = host.listen();
+        let (port, mut accepted) = host.listen(behaviour.address);
+        let address = behaviour.address;
         let ctx = Rc::new(Ctx {
+            started: Instant::now(),
             host,
             rec: RefCell::default(),
             secret: RefCell::default(),
@@ -174,7 +180,7 @@ impl FakeReceiver {
             }
         });
         FakeReceiver {
-            addr: SocketAddr::new(LOCALHOST, port),
+            addr: SocketAddr::new(address, port),
             ctx,
         }
     }
@@ -449,7 +455,7 @@ async fn handle(req: &Request, ctx: &Rc<Ctx>) -> Response {
 }
 
 fn event_server(ctx: &Rc<Ctx>) -> u16 {
-    let (port, mut accepted) = ctx.host.listen();
+    let (port, mut accepted) = ctx.host.listen(ctx.behaviour.address);
     let ctx = ctx.clone();
     spawn_local(async move {
         let Some(connection) = accepted.recv().await else {
@@ -491,7 +497,7 @@ async fn send_event(link: &mut Link, ctx: &Ctx, event: Plist, sequence: &str) ->
 }
 
 fn data_server(ctx: &Rc<Ctx>, stream_id: u64, shk: [u8; 16]) -> u16 {
-    let (port, mut accepted) = ctx.host.listen();
+    let (port, mut accepted) = ctx.host.listen(ctx.behaviour.address);
     let ctx = ctx.clone();
     spawn_local(async move {
         let Some(mut connection) = accepted.recv().await else {
@@ -563,6 +569,7 @@ async fn receive_video(
             ts: u64::from_le_bytes(header[8..16].try_into().unwrap()),
             timeline: u64::from_le_bytes(header[40..48].try_into().unwrap()),
             payload,
+            arrived: ctx.started.elapsed(),
             session,
         });
         ctx.video_arrived.send_modify(|n| *n += 1);
@@ -570,18 +577,17 @@ async fn receive_video(
 }
 
 fn audio_server(ctx: &Rc<Ctx>, sender_control: u16) -> (u16, u16) {
-    let bind = || ctx.host.bind(LOCALHOST, 0).unwrap();
+    let bind = || ctx.host.bind(ctx.behaviour.address, 0).unwrap();
     let (rtp, rtcp) = (bind(), bind());
     let ports = (rtp.port(), rtcp.port());
     let key = ctx.audio_key.get();
     assert_eq!(key.is_none(), ctx.behaviour.legacy);
     let cipher = key.map(|k| ChaCha20Poly1305::new(&k));
     let (ctx, control) = (ctx.clone(), ctx.clone());
-    let sender = SocketAddr::new(LOCALHOST, sender_control);
     let requests = rtcp.clone();
     spawn_local(async move {
         let mut buffer = [0; 2048];
-        while let Ok((len, _)) = rtp.receive(&mut buffer).await {
+        while let Ok((len, from)) = rtp.receive(&mut buffer).await {
             let (header, body) = buffer[..len].split_at(12);
             let sequence = u16::from_be_bytes([header[2], header[3]]);
             let time = u32::from_be_bytes(header[4..8].try_into().unwrap());
@@ -608,6 +614,7 @@ fn audio_server(ctx: &Rc<Ctx>, sender_control: u16) -> (u16, u16) {
             };
             if ctx.behaviour.nack_after == Some(received) {
                 let request = [0x80, 0xd5, 0, 9, 0, 1, 0, 2];
+                let sender = SocketAddr::new(from.ip(), sender_control);
                 requests.send(&request, sender).await.unwrap();
             }
         }

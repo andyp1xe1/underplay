@@ -8,6 +8,7 @@ pub(crate) mod receiver;
 mod recording;
 
 use std::future::{pending, Future};
+use std::net::IpAddr;
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -15,7 +16,7 @@ use std::time::Duration;
 use tokio::task::LocalSet;
 use tokio::time::sleep;
 
-pub use self::recording::{Received, Recording};
+pub use self::recording::{Picture, Received, Recording};
 
 use self::receiver::{Behaviour, Display, FakeReceiver};
 use crate::airplay::discovery::Advertisement;
@@ -115,9 +116,15 @@ impl Fake {
 }
 
 /// Starts a simulated receiver that accepts, and records its first session.
-pub fn record() -> Result<(Receiver, Recording)> {
+///
+/// It listens on `address` of this computer, and is not announced on the network.
+pub fn record(address: IpAddr) -> Result<(Receiver, Recording)> {
     let (output, received) = mpsc::channel();
-    let receiver = start(Fake::Accepts.name(), accepts(), |fake| async move {
+    let behaviour = Behaviour {
+        address,
+        ..accepts()
+    };
+    let receiver = start(Fake::Accepts.name(), behaviour, |fake| async move {
         fake.session_ends().await;
         let _ = output.send(Received::new(&std::mem::take(&mut *fake.rec())));
         pending().await
@@ -224,7 +231,7 @@ mod tests {
 
     #[test]
     fn records_a_session() {
-        let (receiver, recording) = record().unwrap();
+        let (receiver, recording) = record(network::LOCALHOST).unwrap();
         let options = Options {
             storage: Arc::new(Memory::default()),
             ..Options::default()
@@ -237,7 +244,7 @@ mod tests {
         std::thread::sleep(Duration::from_secs(1));
         session.stop();
         let received = recording.wait();
-        assert_eq!(received.pictures, 1);
+        assert_eq!(received.pictures.len(), 1);
         assert!(received.video.starts_with(&[0, 0, 0, 1]));
     }
 }

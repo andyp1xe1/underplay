@@ -81,7 +81,9 @@ cd app && cargo run --release --features fake    # with simulated receivers in t
 
 Without a receiver, `cargo fake-tv` starts a simulated one on this computer and prints its address,
 which the examples accept instead of a name. It saves the received video and sound to
-`target/fake-tv`. It does not check everything that a real receiver does.
+`target/fake-tv`, and prints how late pictures arrived. `cargo fake-tv 192.168.1.2` listens on that
+address of this computer, for senders on others. It does not check everything that a real receiver
+does.
 
 The design is described in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 

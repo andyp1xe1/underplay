@@ -7,12 +7,12 @@ use crate::engine::network::{Connection, Network, SystemNetwork};
 pub(crate) const LOCALHOST: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 
 pub(crate) trait Host: Network {
-    fn listen(&self) -> (u16, UnboundedReceiver<Connection>);
+    fn listen(&self, address: IpAddr) -> (u16, UnboundedReceiver<Connection>);
 }
 
 impl Host for SystemNetwork {
-    fn listen(&self) -> (u16, UnboundedReceiver<Connection>) {
-        let listener = std::net::TcpListener::bind((LOCALHOST, 0)).unwrap();
+    fn listen(&self, address: IpAddr) -> (u16, UnboundedReceiver<Connection>) {
+        let listener = std::net::TcpListener::bind((address, 0)).unwrap();
         listener.set_nonblocking(true).unwrap();
         let port = listener.local_addr().unwrap().port();
         let listener = tokio::net::TcpListener::from_std(listener).unwrap();

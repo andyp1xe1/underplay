@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::sync::mpsc;
+use std::time::Duration;
 
 use super::receiver::{Recorded, VideoPacket};
 use crate::airplay::audio::FRAME_SAMPLES;
@@ -14,12 +15,22 @@ const ALAC_HEADER_BITS: usize = 55;
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct Received {
-    /// Number of pictures in `video`.
-    pub pictures: usize,
+    /// Pictures in `video`.
+    pub pictures: Vec<Picture>,
     /// H.264 with start codes.
     pub video: Vec<u8>,
     /// Stereo at 44.1 kHz, from the first packet to the last. Missing packets are silent.
     pub sound: Vec<[i16; 2]>,
+}
+
+/// Times of a received picture, both since those of the first one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Picture {
+    /// When it is due on the screen.
+    pub due: Duration,
+    /// When it arrived.
+    pub arrived: Duration,
 }
 
 /// Session that a simulated receiver records. See [`record`](super::record).
@@ -39,11 +50,27 @@ impl Received {
     pub(super) fn new(recorded: &Recorded) -> Received {
         let video = &recorded.video;
         Received {
-            pictures: video.iter().filter(|p| p.kind == PICTURE).count(),
+            pictures: times(video),
             video: video.iter().flat_map(annex_b).collect(),
             sound: in_order(&recorded.audio),
         }
     }
+}
+
+fn times(video: &[VideoPacket]) -> Vec<Picture> {
+    let mut pictures = video.iter().filter(|p| p.kind == PICTURE).peekable();
+    let Some((first, arrived)) = pictures.peek().map(|p| (p.ts, p.arrived)) else {
+        return Vec::new();
+    };
+    let times = pictures.map(|p| Picture {
+        due: fixed_point(p.ts.saturating_sub(first)),
+        arrived: p.arrived - arrived,
+    });
+    times.collect()
+}
+
+fn fixed_point(time: u64) -> Duration {
+    Duration::from_nanos(((u128::from(time) * 1_000_000_000) >> 32) as u64)
 }
 
 fn unit<'a>(data: &mut &'a [u8], length_bytes: usize) -> &'a [u8] {
@@ -120,6 +147,11 @@ mod tests {
             .flat_map(|s| s.to_le_bytes())
             .collect();
         assert_eq!(pcm(&alac_frame(&bytes)), sound);
+    }
+
+    #[test]
+    fn reads_fixed_point_times() {
+        assert_eq!(fixed_point(5 << 31), Duration::from_millis(2500));
     }
 
     #[test]

@@ -73,7 +73,7 @@ impl Network for Memory {
 }
 
 impl Host for Memory {
-    fn listen(&self) -> (u16, UnboundedReceiver<Connection>) {
+    fn listen(&self, _: IpAddr) -> (u16, UnboundedReceiver<Connection>) {
         let port = self.0.next().port();
         let (sender, accepted) = unbounded_channel();
         self.0.listeners.borrow_mut().insert(port, sender);
