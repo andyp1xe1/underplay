@@ -14,6 +14,8 @@ Item {
         connecting: "Connecting",
         approval: "Choose Accept if it asks",
         code: "Waiting for the code",
+        checking: "Waiting for the code",
+        wrong: "Waiting for the code",
         choosing: App.mode === "second" ? "Opening the screen" : App.mode === "this" ? "Choose the screen" : "Choose the window",
         interrupted: "Connection lost. Trying again",
         stopping: "Stopping",
@@ -76,8 +78,7 @@ Item {
         width: parent.width - 36
         model: [["second", "Second screen", "second"], ["this", "This screen", "this"], ["window", "One window", "window"]]
         chosen: App.mode
-        hint: page.isShowing && App.mode !== "second" ? "Choose another" : ""
-        onPicked: mode => App.choose(mode)
+        onPicked: mode => { if (mode !== App.mode) App.choose(mode) }
     }
     Push {
         y: 336
@@ -87,5 +88,13 @@ Item {
         text: "Cancel"
         visible: page.isBusy && page.phase !== "stopping"
         onClicked: App.turn(false)
+    }
+    Push {
+        y: 336
+        anchors.horizontalCenter: parent.horizontalCenter
+        implicitHeight: 36
+        text: App.mode === "this" ? "Choose another screen" : "Choose another window"
+        visible: page.isShowing && App.mode !== "second"
+        onClicked: App.choose(App.mode)
     }
 }

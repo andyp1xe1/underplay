@@ -47,6 +47,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     answer.send(line);
                 }
             }
+            Step::WrongCode => println!("Wrong code."),
             Step::Opening(kind) => println!("Opening {kind:?}. The desktop may ask."),
             Step::Showing(kind) => {
                 println!("Showing {kind:?}. The speaker is {:?}.", receiver.name());

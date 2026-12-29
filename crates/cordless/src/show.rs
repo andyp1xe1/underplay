@@ -215,6 +215,7 @@ impl Run {
             match step {
                 cordless_send::Step::AwaitingApproval => self.step(Step::AwaitingApproval),
                 cordless_send::Step::Code(code, answer) => self.step(Step::Code(code, answer)),
+                cordless_send::Step::WrongCode => self.step(Step::WrongCode),
                 cordless_send::Step::Failed(error) => return Err(error.into()),
                 cordless_send::Step::Connected(session, video, sound) => {
                     return self.stream(session, video, sound, signals);

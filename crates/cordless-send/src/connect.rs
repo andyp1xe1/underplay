@@ -68,6 +68,8 @@ pub enum Step {
     AwaitingApproval,
     /// The receiver requires a code. It waits until [`Answer::send`] is used.
     Code(Code, Answer),
+    /// The code was wrong. [`Step::Code`] follows when the receiver takes another one.
+    WrongCode,
     /// The receiver is ready for video. Last step.
     Connected(Session, Video, Sound),
     /// Last step. [`ErrorKind::NotAccepted`], [`ErrorKind::WrongCode`] and
@@ -108,6 +110,7 @@ impl Iterator for Connecting {
         let result = match self.progress.recv() {
             Ok(Progress::AwaitingApproval) => return Some(Step::AwaitingApproval),
             Ok(Progress::Code(code, answer)) => return Some(Step::Code(code, Answer(answer))),
+            Ok(Progress::WrongCode) => return Some(Step::WrongCode),
             Ok(Progress::Done(result)) => result,
             Err(_) => Err(Error::new(ErrorKind::Other, "connection thread panicked")),
         };

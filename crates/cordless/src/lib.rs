@@ -113,6 +113,8 @@ pub enum Step {
     AwaitingApproval,
     /// The receiver requires a code. It waits until [`Answer::send`] is used.
     Code(Code, Answer),
+    /// The code was wrong. [`Step::Code`] follows when the receiver takes another one.
+    WrongCode,
     /// The source is being opened. The desktop may ask the user to choose or to permit it.
     Opening(Kind),
     /// The source is shown. Also after a refused [`Tv::change`], with the source that is still shown.

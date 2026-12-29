@@ -64,6 +64,8 @@ const IDLE: &str = "idle";
 const CONNECTING: &str = "connecting";
 const APPROVAL: &str = "approval";
 const CODE: &str = "code";
+const CHECKING: &str = "checking";
+const WRONG: &str = "wrong";
 const CHOOSING: &str = "choosing";
 const SHOWING: &str = "showing";
 const INTERRUPTED: &str = "interrupted";
@@ -106,6 +108,7 @@ pub struct AppState {
     watching: CancellationToken,
     tv: Option<Tv>,
     answer: Option<Answer>,
+    entered: Option<String>,
     next: Option<String>,
 }
 
@@ -128,6 +131,7 @@ impl Default for AppState {
             watching: CancellationToken::new(),
             tv: None,
             answer: None,
+            entered: None,
             next: None,
         }
     }
@@ -210,9 +214,20 @@ impl bridge::App {
     }
 
     fn enter(mut self: Pin<&mut Self>, code: &QString) {
-        if let Some(answer) = self.as_mut().rust_mut().answer.take() {
-            answer.send(code.to_string());
-            self.set_phase(CONNECTING.into());
+        self.as_mut().rust_mut().entered = Some(code.to_string());
+        self.as_mut().set_phase(CHECKING.into());
+        self.answer();
+    }
+
+    fn answer(self: Pin<&mut Self>) {
+        let mut state = self.rust_mut();
+        if state.answer.is_none() {
+            return;
+        }
+        if let Some(code) = state.entered.take() {
+            if let Some(answer) = state.answer.take() {
+                answer.send(code);
+            }
         }
     }
 
@@ -270,8 +285,12 @@ impl bridge::App {
             Step::Code(code, answer) => {
                 self.as_mut().set_is_pin(code == Code::Pin);
                 self.as_mut().rust_mut().answer = Some(answer);
+                if self.entered.is_some() {
+                    return self.answer();
+                }
                 CODE
             }
+            Step::WrongCode => WRONG,
             Step::Opening(_) => CHOOSING,
             Step::Interrupted => INTERRUPTED,
             Step::Showing(kind) => {
@@ -289,7 +308,7 @@ impl bridge::App {
             self.as_mut().report(problem);
         }
         let mut state = self.as_mut().rust_mut();
-        (state.tv, state.answer) = (None, None);
+        (state.tv, state.answer, state.entered) = (None, None, None);
         let next = state.next.take();
         self.as_mut().set_target(QString::default());
         self.as_mut().set_phase(IDLE.into());
@@ -312,7 +331,7 @@ fn explain(error: &Error) -> Problem {
     match error {
         Error::Send(error) => match error.kind() {
             ErrorKind::NotAccepted => ("Not accepted", "Choose Accept on {tv} when it asks."),
-            ErrorKind::WrongCode => ("Wrong code", "Turn it on again to get a new code."),
+            ErrorKind::WrongCode => ("Wrong code", "Wait a minute, then turn it on again."),
             ErrorKind::Unreachable | ErrorKind::NotFound => NO_ANSWER,
             ErrorKind::NotAllowed => (NOT_ALLOWED, "Check the AirPlay settings of {tv}."),
             ErrorKind::HomeMembersOnly => (NOT_ALLOWED, "{tv} is only for members of its home."),

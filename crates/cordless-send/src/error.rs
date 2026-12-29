@@ -12,7 +12,7 @@ pub enum ErrorKind {
     Unreachable,
     /// The session was declined, or not accepted in time.
     NotAccepted,
-    /// PIN or password rejected.
+    /// The receiver refuses pairing, usually after too many wrong codes.
     WrongCode,
     /// Cancelled with a [`CancellationToken`](crate::CancellationToken), or
     /// [`Prompts::enter_code`](crate::Prompts::enter_code) returned `None`.

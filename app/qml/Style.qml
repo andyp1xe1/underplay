@@ -19,6 +19,7 @@ QtObject {
     readonly property color line: isDark ? "#3e3e44" : "#e2e2e6"
     readonly property color ink: isDark ? "#f4f4f5" : "#1c1c1e"
     readonly property color quiet: isDark ? "#a5a5ab" : "#66666c"
+    readonly property color bad: isDark ? "#ff7a70" : "#c4281c"
     readonly property color warn: isDark ? "#f0b45a" : "#9a5a00"
     readonly property SystemPalette palette: SystemPalette {}
 

@@ -7,7 +7,6 @@ ListView {
     id: list
     property string chosen
     property string active
-    property string hint
     property int rowHeight: 50
     signal picked(string id)
 
@@ -69,15 +68,6 @@ ListView {
                     color: row.isActive ? Style.accent : Style.quiet
                     font.pixelSize: 13
                 }
-            }
-            Text {
-                visible: row.isChosen && list.hint !== ""
-                anchors.right: parent.right
-                anchors.rightMargin: 42
-                anchors.verticalCenter: parent.verticalCenter
-                text: list.hint
-                color: Style.quiet
-                font.pixelSize: 13
             }
             Canvas {
                 property color ink: Style.accent

@@ -201,42 +201,43 @@ mod tests {
     use crate::testing::h264::keyframe;
     use crate::{connect, Options, Step};
 
-    fn last_step(fake: Fake, code: &str) -> (bool, Step) {
+    fn steps(fake: Fake, codes: &[&str]) -> (Vec<&'static str>, Step) {
         let options = Options {
             storage: Arc::new(Memory::default()),
             ..Options::default()
         };
-        let mut was_asked = false;
+        let mut codes = codes.iter();
+        let mut asked = Vec::new();
         let mut last = None;
         for step in connect(&fake.start().unwrap(), options).unwrap() {
             match step {
                 Step::Code(_, answer) => {
-                    was_asked = true;
-                    answer.send(code);
+                    asked.push("code");
+                    answer.send(*codes.next().unwrap());
                 }
+                Step::WrongCode => asked.push("wrong"),
                 step => last = Some(step),
             }
         }
-        (was_asked, last.unwrap())
+        (asked, last.unwrap())
     }
 
     #[test]
     fn accepts() {
-        let last = last_step(Fake::Accepts, "");
-        assert!(matches!(last, (false, Step::Connected(..))));
+        let (asked, last) = steps(Fake::Accepts, &[]);
+        assert!(asked.is_empty() && matches!(last, Step::Connected(..)));
     }
 
     #[test]
-    fn asks_for_the_code() {
-        let last = last_step(Fake::AsksForCode, CODE);
-        assert!(matches!(last, (true, Step::Connected(..))));
-        let (_, last) = last_step(Fake::AsksForCode, "0000");
-        assert!(matches!(last, Step::Failed(e) if e.kind() == ErrorKind::WrongCode));
+    fn asks_for_the_code_until_it_is_right() {
+        let (asked, last) = steps(Fake::AsksForCode, &["0000", CODE]);
+        assert_eq!(asked, ["code", "wrong", "code"]);
+        assert!(matches!(last, Step::Connected(..)));
     }
 
     #[test]
     fn declines() {
-        let (_, last) = last_step(Fake::Declines, "");
+        let (_, last) = steps(Fake::Declines, &[]);
         assert!(matches!(last, Step::Failed(e) if e.kind() == ErrorKind::NotAccepted));
     }
 

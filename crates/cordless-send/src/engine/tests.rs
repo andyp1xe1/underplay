@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::future::Future;
 use std::ops::Range;
 use std::rc::Rc;
@@ -47,7 +48,7 @@ fn ms(n: u64) -> Duration {
 #[derive(Default)]
 struct Person {
     seen: Vec<String>,
-    answer: Option<&'static str>,
+    answers: VecDeque<&'static str>,
     is_slow: bool,
 }
 
@@ -58,7 +59,7 @@ impl Person {
 
     fn enter_code(&mut self, code: Code) -> Option<String> {
         self.seen.push(format!("{code:?}"));
-        self.answer.map(str::to_owned)
+        self.answers.pop_front().map(str::to_owned)
     }
 }
 
@@ -156,6 +157,7 @@ impl World {
                     unanswered = Some(answer);
                 }
                 Ok(Progress::Code(code, answer)) => answer.send(person.enter_code(code)).unwrap(),
+                Ok(Progress::WrongCode) => person.seen.push("wrong".into()),
                 Ok(Progress::Done(format)) => {
                     drop(unanswered);
                     let (session, video, sound) = parts.open(format?, true, None);
@@ -260,7 +262,7 @@ fn slice() -> Vec<u8> {
 
 fn person(answer: &'static str) -> Person {
     Person {
-        answer: Some(answer),
+        answers: [answer].into(),
         ..Person::default()
     }
 }
@@ -857,19 +859,29 @@ fn asks_for_the_password_if_it_is_the_pin() {
 }
 
 #[test]
-fn wrong_and_cancelled_codes() {
+fn asks_again_after_a_wrong_code() {
     simulate(async {
-        for (answer, kind) in [
-            (Some("0000"), ErrorKind::WrongCode),
-            (Some(" "), ErrorKind::Cancelled),
-            (None, ErrorKind::Cancelled),
-        ] {
+        let world = needs_pairing(|_| {});
+        let mut person = Person {
+            answers: ["0000", "4321", "1234"].into(),
+            ..Person::default()
+        };
+        world.connect_as(&mut person).await.unwrap();
+        assert_eq!(person.seen, ["Pin", "wrong", "Pin", "wrong", "Pin"]);
+        assert_eq!(world.fake.peers().pin_starts, 3);
+    });
+}
+
+#[test]
+fn cancelled_codes() {
+    simulate(async {
+        for answers in [vec![], vec![" "], vec!["0000"]] {
             let mut person = Person {
-                answer,
+                answers: answers.into(),
                 ..Person::default()
             };
             let result = needs_pairing(|_| {}).connect_as(&mut person).await;
-            assert_eq!(result.err().unwrap().kind(), kind);
+            assert_eq!(result.err().unwrap().kind(), ErrorKind::Cancelled);
         }
     });
 }

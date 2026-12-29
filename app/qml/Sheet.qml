@@ -6,6 +6,7 @@ Rectangle {
     property bool isShown: false
     property string title
     property string line
+    property bool isWrong: false
     default property alias extra: content.data
     signal closed()
 
@@ -51,7 +52,7 @@ Rectangle {
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
                     text: sheet.line
-                    color: Style.quiet
+                    color: sheet.isWrong ? Style.bad : Style.quiet
                     font.pixelSize: 13
                 }
             }

@@ -45,6 +45,7 @@ fn wait(steps: Connecting) -> cordless_send::Result<(Session, Video, Sound)> {
                     answer.send(line);
                 }
             }
+            Step::WrongCode => say(format_args!("Wrong code.")),
             Step::Connected(session, video, sound) => return Ok((session, video, sound)),
             Step::Failed(error) => return Err(error),
             _ => {}

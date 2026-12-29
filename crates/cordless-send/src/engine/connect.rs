@@ -33,6 +33,7 @@ const RETRY_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) enum Progress {
     AwaitingApproval,
     Code(Code, oneshot::Sender<Option<String>>),
+    WrongCode,
     Done(Result<VideoFormat>),
 }
 
@@ -248,7 +249,13 @@ impl Connector {
             debug!("pairing required: {e}");
             sleep(PAIRING_BACK_OFF).await;
         }
-        let receiver = self.pair(network, prompt).await?;
+        let receiver = loop {
+            if let Some(receiver) = self.pair(network, prompt).await? {
+                break receiver;
+            }
+            let _ = prompt.steps.send(Progress::WrongCode);
+            sleep(PAIRING_BACK_OFF).await;
+        };
         self.without_code(network, Some(&receiver), Some(prompt))
             .await
     }
@@ -311,7 +318,7 @@ impl Connector {
         })
     }
 
-    async fn pair(&mut self, network: &dyn Network, prompt: &Prompt) -> Result<Pairing> {
+    async fn pair(&mut self, network: &dyn Network, prompt: &Prompt) -> Result<Option<Pairing>> {
         let mut control = self.open(network, Some(prompt)).await?;
         let info = match pairing::info(&mut control).await {
             Err(e) if e.kind() == ErrorKind::Unreachable => return Err(e),
@@ -342,11 +349,15 @@ impl Connector {
         let random = &mut *self.random;
         let identity = &self.identity;
         let peer =
-            pairing::finish_with_code(&mut control, &challenge, &text, identity, random).await?;
+            pairing::finish_with_code(&mut control, &challenge, &text, identity, random).await;
+        let peer = match peer {
+            Err(e) if e.kind() == ErrorKind::WrongCode => return Ok(None),
+            peer => peer?,
+        };
         let pairing = self.pairing(peer, info.and_then(|i| i.device_id), false);
         self.pairings.insert(pairing.clone());
         self.save()?;
-        Ok(pairing)
+        Ok(Some(pairing))
     }
 
     fn pairing(&self, peer: Peer, device_id: Option<String>, legacy: bool) -> Pairing {
