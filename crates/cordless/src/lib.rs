@@ -151,8 +151,10 @@ pub enum Error {
     Lost(String),
     /// The video encoder.
     Encode(cordless_encode::Error),
-    /// The screen or the speaker.
-    Source(cordless_source::Error),
+    /// The screen or the window.
+    Screen(cordless_source::Error),
+    /// The speaker.
+    Speaker(cordless_source::Error),
     /// The application's pictures or sound are not shown.
     NotShown,
 }
@@ -166,7 +168,7 @@ impl std::fmt::Display for Error {
             Error::Send(e) => e.fmt(f),
             Error::Lost(why) => write!(f, "the connection was lost: {why}"),
             Error::Encode(e) => e.fmt(f),
-            Error::Source(e) => e.fmt(f),
+            Error::Screen(e) | Error::Speaker(e) => e.fmt(f),
             Error::NotShown => f.write_str("not shown"),
         }
     }
@@ -183,11 +185,5 @@ impl From<cordless_send::Error> for Error {
 impl From<cordless_encode::Error> for Error {
     fn from(e: cordless_encode::Error) -> Error {
         Error::Encode(e)
-    }
-}
-
-impl From<cordless_source::Error> for Error {
-    fn from(e: cordless_source::Error) -> Error {
-        Error::Source(e)
     }
 }

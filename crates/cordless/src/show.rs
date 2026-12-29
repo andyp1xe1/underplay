@@ -36,6 +36,8 @@ pub struct Options {
     /// Time from capture until the receiver plays it, from 50 ms to 2 s. `None` uses what is known to
     /// work. More helps on a bad network, less makes gaps in the sound more likely.
     pub delay: Option<Duration>,
+    /// How long a lost connection is tried again.
+    pub reconnect_for: Duration,
     /// Initial and maximum video bitrate.
     pub bitrate_kbps: u32,
     /// Ends the show, like dropping [`Tv`].
@@ -53,6 +55,7 @@ impl Default for Options {
             fit: Fit::Whole,
             pointer: true,
             delay: None,
+            reconnect_for: Duration::from_secs(60),
             bitrate_kbps: 10_000,
             cancel: CancellationToken::new(),
         }
@@ -137,6 +140,7 @@ pub fn show(receiver: &Receiver, source: Source, options: Options) -> Result<(Tv
             name: options.name,
             storage: options.storage.clone(),
             delay: options.delay,
+            reconnect_for: options.reconnect_for,
             bitrate_kbps: options.bitrate_kbps,
             cancel: ended.clone(),
             ..Default::default()
@@ -245,7 +249,7 @@ impl Run {
         let speaker = match self.open_speaker(heard.clone()) {
             Ok(speaker) => Some(speaker),
             Err(error) => {
-                self.step(Step::Problem(error.into()));
+                self.step(Step::Problem(Error::Speaker(error)));
                 None
             }
         };
@@ -455,14 +459,14 @@ impl Stage {
                 }
                 Action::Report(kind) => {
                     if let Some(error) = self.refusal.take().filter(is_problem) {
-                        self.run.step(Step::Problem(error.into()));
+                        self.run.step(Step::Problem(Error::Screen(error)));
                     }
                     self.run.step(Step::Showing(kind));
                 }
                 Action::Finish(Finish::ByDesktop) => return Ok(Some(End::ByDesktop)),
                 Action::Finish(Finish::Refused) => {
                     return match self.refusal.take().filter(is_problem) {
-                        Some(error) => Err(error.into()),
+                        Some(error) => Err(Error::Screen(error)),
                         None => Ok(Some(End::Refused)),
                     };
                 }
@@ -546,6 +550,7 @@ mod tests {
         let (app, _video, _sound) = from_app(&Frame::new(&black, 64, 36, Format::Bgra));
         let options = Options {
             storage: Arc::new(Memory::default()),
+            reconnect_for: Duration::from_secs(3),
             ..Options::default()
         };
         let (tv, steps) = show(&fake.start().unwrap(), Source::App(app), options).unwrap();
@@ -564,6 +569,8 @@ mod tests {
     fn tells_who_ended_it() {
         assert!(matches!(show_app(Fake::Accepts, true), End::Stopped));
         assert!(matches!(show_app(Fake::Ends, false), End::ByReceiver));
+        let end = show_app(Fake::Leaves, false);
+        assert!(matches!(end, End::Failed(Error::Lost(_))));
         let end = show_app(Fake::Declines, false);
         let refused = |e: &cordless_send::Error| e.kind() == ErrorKind::NotAccepted;
         assert!(matches!(end, End::Failed(Error::Send(e)) if refused(&e)));

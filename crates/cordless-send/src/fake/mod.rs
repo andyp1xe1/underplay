@@ -31,6 +31,8 @@ pub const CODE: &str = "1234";
 const ENDS_AFTER: Duration = Duration::from_secs(10);
 const LOSES_CONNECTION_EVERY: Duration = Duration::from_secs(12);
 const RETURNS_AFTER: Duration = Duration::from_secs(4);
+const LEAVES_AFTER: Duration = Duration::from_secs(5);
+const LEAVES_FOR: Duration = Duration::from_secs(75);
 const DECLINES_AFTER: Duration = Duration::from_secs(3);
 const REFUSED: u16 = 403;
 
@@ -48,18 +50,21 @@ pub enum Fake {
     Ends,
     /// Loses the connection every 12 s and is reachable again after 4 s.
     LosesConnection,
+    /// Loses the connection after 5 s and is not reachable for 75 s.
+    Leaves,
     /// Never answers.
     DoesNotAnswer,
 }
 
 impl Fake {
     /// Every behaviour.
-    pub const ALL: [Fake; 6] = [
+    pub const ALL: [Fake; 7] = [
         Fake::Accepts,
         Fake::AsksForCode,
         Fake::Declines,
         Fake::Ends,
         Fake::LosesConnection,
+        Fake::Leaves,
         Fake::DoesNotAnswer,
     ];
 
@@ -70,6 +75,7 @@ impl Fake {
             Fake::Declines => "Fake TV that declines",
             Fake::Ends => "Fake TV that ends",
             Fake::LosesConnection => "Fake TV that drops",
+            Fake::Leaves => "Fake TV that leaves",
             Fake::DoesNotAnswer => "Fake TV that is silent",
         }
     }
@@ -80,7 +86,7 @@ impl Fake {
             ..accepts()
         };
         match self {
-            Fake::Accepts | Fake::LosesConnection => {}
+            Fake::Accepts | Fake::LosesConnection | Fake::Leaves => {}
             Fake::AsksForCode => {
                 behaviour.pairing.allow_transient = false;
                 behaviour.pairing.pin = CODE.into();
@@ -101,14 +107,19 @@ impl Fake {
     }
 
     async fn act(self, fake: FakeReceiver) {
+        let absence = match self {
+            Fake::LosesConnection => Some((LOSES_CONNECTION_EVERY, RETURNS_AFTER)),
+            Fake::Leaves => Some((LEAVES_AFTER, LEAVES_FOR)),
+            _ => None,
+        };
         loop {
             fake.video_arrives().await;
             fake.peers().pairings.clear();
-            if self == Fake::LosesConnection {
-                sleep(LOSES_CONNECTION_EVERY).await;
+            if let Some((after, time)) = absence {
+                sleep(after).await;
                 fake.set_refusing(true);
                 fake.vanish();
-                sleep(RETURNS_AFTER).await;
+                sleep(time).await;
                 fake.set_refusing(false);
             }
         }
