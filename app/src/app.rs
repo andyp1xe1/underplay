@@ -16,7 +16,9 @@ mod bridge {
         #[qproperty(QString, target)]
         #[qproperty(QString, mode)]
         #[qproperty(QString, phase)]
-        #[qproperty(QString, note)]
+        #[qproperty(bool, has_problem, cxx_name = "hasProblem")]
+        #[qproperty(QString, problem)]
+        #[qproperty(QString, advice)]
         #[qproperty(bool, is_on, cxx_name = "isOn")]
         #[qproperty(bool, is_pin, cxx_name = "isPin")]
         #[qproperty(bool, is_dark, cxx_name = "isDark")]
@@ -37,6 +39,9 @@ mod bridge {
 
         #[qinvokable]
         fn turn(self: Pin<&mut App>, on: bool);
+
+        #[qinvokable]
+        fn dismiss(self: Pin<&mut App>);
 
         #[qinvokable]
         fn enter(self: Pin<&mut App>, code: &QString);
@@ -69,6 +74,16 @@ const THIS: &str = "this";
 const WINDOW: &str = "window";
 const SAVED_MODE: &str = "mode";
 
+type Problem = (&'static str, &'static str);
+
+const TV: &str = "{tv}";
+const NOT_ALLOWED: &str = "Not allowed";
+const NO_ANSWER: Problem = (
+    "No answer",
+    "Check that {tv} is on, and on the same network.",
+);
+const OTHER: Problem = ("Something went wrong", "Turn it on again.");
+
 pub struct Look {
     pub is_dark: Option<bool>,
     pub accent: Option<String>,
@@ -80,7 +95,9 @@ pub struct AppState {
     target: QString,
     mode: QString,
     phase: QString,
-    note: QString,
+    has_problem: bool,
+    problem: QString,
+    advice: QString,
     is_on: bool,
     is_pin: bool,
     is_dark: bool,
@@ -100,7 +117,9 @@ impl Default for AppState {
             target: QString::default(),
             mode: name(saved_mode().kind()).into(),
             phase: IDLE.into(),
-            note: QString::default(),
+            has_problem: false,
+            problem: QString::default(),
+            advice: QString::default(),
             is_on: false,
             is_pin: true,
             is_dark: false,
@@ -157,7 +176,6 @@ impl bridge::App {
     }
 
     fn open(mut self: Pin<&mut Self>, name: &QString) {
-        self.as_mut().set_note(QString::default());
         self.as_mut().set_opened(name.clone());
         if self.is_on && self.target != *name {
             self.act(name.to_string());
@@ -178,7 +196,6 @@ impl bridge::App {
 
     fn turn(mut self: Pin<&mut Self>, on: bool) {
         self.as_mut().set_is_on(on);
-        self.as_mut().set_note(QString::default());
         self.as_mut().rust_mut().next = None;
         let opened = self.opened.to_string();
         if !on {
@@ -186,6 +203,10 @@ impl bridge::App {
         } else if !opened.is_empty() {
             self.act(opened);
         }
+    }
+
+    fn dismiss(self: Pin<&mut Self>) {
+        self.set_has_problem(false);
     }
 
     fn enter(mut self: Pin<&mut Self>, code: &QString) {
@@ -211,9 +232,10 @@ impl bridge::App {
         }
         let receiver = self.found.iter().find(|r| r.name() == name).cloned();
         let Some(receiver) = receiver else {
-            return self.ended("Not found");
+            return self.ended(Some(NO_ANSWER));
         };
         self.as_mut().set_target(name.into());
+        self.as_mut().set_has_problem(false);
         self.as_mut().set_phase(CONNECTING.into());
         let thread = self.qt_thread();
         match show(
@@ -221,7 +243,7 @@ impl bridge::App {
             source(&self.mode.to_string()),
             devices::options(),
         ) {
-            Err(error) => self.ended(&describe(&error)),
+            Err(error) => self.ended(Some(explain(&error))),
             Ok((tv, steps)) => {
                 self.rust_mut().tv = Some(tv);
                 std::thread::spawn(move || {
@@ -235,11 +257,9 @@ impl bridge::App {
 
     fn step(mut self: Pin<&mut Self>, step: Step) {
         if let Step::Ended(end) = step {
-            return self.ended(&match end {
-                End::ByReceiver => "Ended on the TV".into(),
-                End::Refused => "Nothing was chosen".into(),
-                End::Failed(error) => describe(&error),
-                _ => String::new(),
+            return self.ended(match end {
+                End::Failed(error) => Some(explain(&error)),
+                _ => None,
             });
         }
         if self.phase == STOPPING.into() {
@@ -258,12 +278,16 @@ impl bridge::App {
                 self.as_mut().set_mode(name(kind).into());
                 SHOWING
             }
+            Step::Problem(error) => return self.report(explain(&error)),
             _ => return,
         };
         self.set_phase(phase.into());
     }
 
-    fn ended(mut self: Pin<&mut Self>, note: &str) {
+    fn ended(mut self: Pin<&mut Self>, problem: Option<Problem>) {
+        if let Some(problem) = problem {
+            self.as_mut().report(problem);
+        }
         let mut state = self.as_mut().rust_mut();
         (state.tv, state.answer) = (None, None);
         let next = state.next.take();
@@ -272,25 +296,35 @@ impl bridge::App {
         if let Some(next) = next {
             return self.act(next);
         }
-        self.as_mut().set_note(note.into());
         self.set_is_on(false);
+    }
+
+    fn report(mut self: Pin<&mut Self>, (problem, advice): Problem) {
+        let advice = advice.replace(TV, &self.target.to_string());
+        self.as_mut().set_problem(problem.into());
+        self.as_mut().set_advice(advice.into());
+        self.set_has_problem(true);
     }
 }
 
-fn describe(error: &Error) -> String {
-    let Error::Send(error) = error else {
-        return error.to_string();
-    };
-    let known = match error.kind() {
-        ErrorKind::NotAccepted => "Not accepted",
-        ErrorKind::WrongCode => "Wrong code",
-        ErrorKind::Unreachable | ErrorKind::NotFound => "Does not answer",
-        ErrorKind::NotAllowed => "Does not allow this computer",
-        ErrorKind::HomeMembersOnly => "Allows only members of its Apple Home",
-        ErrorKind::OwnerOnly => "Allows only its own user",
-        _ => return error.to_string(),
-    };
-    known.into()
+fn explain(error: &Error) -> Problem {
+    eprintln!("{error}");
+    match error {
+        Error::Send(error) => match error.kind() {
+            ErrorKind::NotAccepted => ("Not accepted", "Choose Accept on {tv} when it asks."),
+            ErrorKind::WrongCode => ("Wrong code", "Turn it on again to get a new code."),
+            ErrorKind::Unreachable | ErrorKind::NotFound => NO_ANSWER,
+            ErrorKind::NotAllowed => (NOT_ALLOWED, "Check the AirPlay settings of {tv}."),
+            ErrorKind::HomeMembersOnly => (NOT_ALLOWED, "{tv} is only for members of its home."),
+            ErrorKind::OwnerOnly => (NOT_ALLOWED, "{tv} is only for its own user."),
+            _ => OTHER,
+        },
+        Error::Lost(_) => ("Connection lost", "{tv} did not come back."),
+        Error::Encode(_) => ("No picture", "This computer could not make the video."),
+        Error::Screen(_) => ("No picture", "The screen or window could not be shown."),
+        Error::Speaker(_) => ("No sound", "Only the picture is on {tv}."),
+        _ => OTHER,
+    }
 }
 
 fn source(mode: &str) -> Source {

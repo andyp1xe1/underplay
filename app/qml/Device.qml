@@ -10,7 +10,7 @@ Item {
     readonly property color glow: isShowing ? Style.accent : Style.unlit
 
     readonly property var says: ({
-        idle: App.note !== "" ? App.note : "Turn on to show",
+        idle: "Turn on to show",
         connecting: "Connecting",
         approval: "Choose Accept if it asks",
         code: "Waiting for the code",
@@ -67,7 +67,7 @@ Item {
         horizontalAlignment: Text.AlignHCenter
         elide: Text.ElideRight
         text: page.says[page.phase]
-        color: page.phase === "interrupted" || page.phase === "idle" && App.note !== "" ? Style.warn : Style.quiet
+        color: page.phase === "interrupted" ? Style.warn : Style.quiet
         font.pixelSize: 14
     }
     Rows {

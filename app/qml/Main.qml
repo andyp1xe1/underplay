@@ -43,6 +43,15 @@ Window {
             anchors.fill: parent
             radius: 12
         }
+        Sheet {
+            anchors.fill: parent
+            radius: 12
+            isShown: App.hasProblem
+            title: App.problem
+            line: App.advice
+            onIsShownChanged: if (isShown) forceActiveFocus()
+            onClosed: App.dismiss()
+        }
     }
 
     Component.onCompleted: App.begin()
