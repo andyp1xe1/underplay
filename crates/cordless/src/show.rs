@@ -398,6 +398,7 @@ impl Stage {
                     (actions, _) => actions,
                 },
                 Signal::Session(Event::Reconnecting) => {
+                    self.plan.connection_lost();
                     self.run.step(Step::Interrupted);
                     continue;
                 }
@@ -408,12 +409,8 @@ impl Stage {
                         _ => Ok(End::Stopped),
                     };
                 }
-                Signal::Session(_) => {
-                    if let Some(kind) = self.plan.current() {
-                        self.run.step(Step::Showing(kind));
-                    }
-                    continue;
-                }
+                Signal::Session(Event::Live) => self.plan.connected(),
+                Signal::Session(_) => continue,
             };
             if let Some(end) = self.perform(actions)? {
                 return Ok(end);

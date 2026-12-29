@@ -23,6 +23,7 @@ pub(crate) struct Plan {
     current: Option<(u32, Kind)>,
     opening: Option<(u32, Kind)>,
     made_way: bool,
+    is_lost: bool,
     last: u32,
 }
 
@@ -80,8 +81,17 @@ impl Plan {
         finish.into_iter().collect()
     }
 
-    pub(crate) fn current(&self) -> Option<Kind> {
-        self.current.map(|current| current.1)
+    pub(crate) fn connection_lost(&mut self) {
+        self.is_lost = true;
+    }
+
+    pub(crate) fn connected(&mut self) -> Vec<Action> {
+        let was_lost = std::mem::take(&mut self.is_lost);
+        let shown = self.current.filter(|_| was_lost && self.opening.is_none());
+        shown
+            .map(|(_, kind)| Action::Report(kind))
+            .into_iter()
+            .collect()
     }
 }
 
@@ -113,6 +123,24 @@ mod tests {
             let expected = [EndCurrent, ShowBlack, Open(2, kind)];
             assert_eq!(actions, expected);
         }
+    }
+
+    #[test]
+    fn a_connection_is_reported_only_if_it_was_lost() {
+        let mut plan = showing(Kind::Virtual);
+        assert_eq!(plan.connected(), []);
+        plan.connection_lost();
+        assert_eq!(plan.connected(), [Report(Kind::Virtual)]);
+        assert_eq!(plan.connected(), []);
+    }
+
+    #[test]
+    fn a_connection_during_a_question_is_not_reported() {
+        let mut plan = showing(Kind::Existing);
+        plan.change(Kind::Window);
+        plan.connection_lost();
+        assert_eq!(plan.connected(), []);
+        assert_eq!(plan.opened(2, false), [Report(Kind::Existing)]);
     }
 
     #[test]
@@ -150,7 +178,7 @@ mod tests {
         let mut plan = showing(Kind::Existing);
         plan.change(Kind::Window);
         assert_eq!(plan.opened(2, false), [Report(Kind::Existing)]);
-        assert_eq!(plan.current(), Some(Kind::Existing));
+        assert_eq!(plan.current, Some((1, Kind::Existing)));
     }
 
     #[test]
