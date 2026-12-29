@@ -8,6 +8,10 @@ license = "GPL-3.0-or-later"
 
 [workspace]
 
+[features]
+# Adds simulated receivers to the list.
+fake = ["cordless/fake"]
+
 [dependencies]
 cordless = { path = "../crates/cordless" }
 cordless-storage = { path = "../crates/cordless-storage" }

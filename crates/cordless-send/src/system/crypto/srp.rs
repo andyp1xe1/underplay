@@ -159,7 +159,7 @@ fn client_proof(user: &[u8], salt: &[u8], a: &[u8], b: &[u8], secret: &Hash) -> 
     ])
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "fake"))]
 pub(crate) struct SrpServer {
     password: String,
     pub(crate) salt: Vec<u8>,
@@ -168,7 +168,8 @@ pub(crate) struct SrpServer {
     user: Vec<u8>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "fake"))]
+#[allow(clippy::unwrap_used)]
 impl SrpServer {
     pub(crate) fn new(password: &str, random: &mut dyn Random) -> SrpServer {
         SrpServer::with_private(

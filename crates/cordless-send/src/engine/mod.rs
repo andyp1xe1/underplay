@@ -49,7 +49,7 @@ fn now() -> Instant {
     tokio::time::Instant::now().into_std()
 }
 
-fn runtime() -> std::io::Result<Runtime> {
+pub(crate) fn runtime() -> std::io::Result<Runtime> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

@@ -6,6 +6,9 @@ edition.workspace = true
 rust-version = "1.89"
 license.workspace = true
 
+[features]
+fake = ["cordless-send/fake"]
+
 [dependencies]
 cordless-encode = { path = "../cordless-encode" }
 cordless-send = { path = "../cordless-send" }

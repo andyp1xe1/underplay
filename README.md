@@ -76,6 +76,7 @@ The application is a separate workspace, so that the libraries do not require Qt
 
 ```sh
 cd app && cargo run --release
+cd app && cargo run --release --features fake    # with simulated receivers in the list
 ```
 
 Without a receiver, `cargo fake-tv` starts a simulated one on this computer and prints its address,

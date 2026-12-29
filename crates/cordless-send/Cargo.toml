@@ -6,6 +6,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+fake = []
+
 [dependencies]
 aes = "0.9"
 cbc = "0.2"
@@ -23,6 +26,9 @@ x25519-dalek = { version = "3", default-features = false }
 [dev-dependencies]
 ctrlc = { version = "3", features = ["termination"] }
 tokio = { version = "1", features = ["test-util"] }
+
+[package.metadata.docs.rs]
+all-features = true
 
 [lints]
 workspace = true

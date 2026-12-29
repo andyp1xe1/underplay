@@ -48,14 +48,12 @@ mod bridge {
 use std::pin::Pin;
 
 use cordless::{
-    show, watch, Answer, CancellationToken, Code, End, Error, ErrorKind, Kind, Options, Receiver,
-    Source, Step, Tv,
+    show, Answer, CancellationToken, Code, End, Error, ErrorKind, Kind, Receiver, Source, Step, Tv,
 };
-use cordless_storage::{Directory, Storage};
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QList, QString, QStringList, QVariant};
 
-use crate::style;
+use crate::{devices, style};
 
 const IDLE: &str = "idle";
 const CONNECTING: &str = "connecting";
@@ -132,8 +130,7 @@ impl bridge::App {
         let thread = self.qt_thread();
         let watching = self.watching.clone();
         std::thread::spawn(move || {
-            let lists = watch(&watching).into_iter().flatten();
-            for found in lists {
+            for found in devices::lists(&watching) {
                 if thread.queue(move |app| app.list(found)).is_err() {
                     return;
                 }
@@ -176,9 +173,7 @@ impl bridge::App {
         if let Some(tv) = &self.tv {
             tv.change(source(&mode.to_string()));
         }
-        if let Some(storage) = Directory::for_app("cordless") {
-            let _ = storage.save(SAVED_MODE, mode.to_string().as_bytes());
-        }
+        let _ = devices::storage().save(SAVED_MODE, mode.to_string().as_bytes());
     }
 
     fn turn(mut self: Pin<&mut Self>, on: bool) {
@@ -224,7 +219,7 @@ impl bridge::App {
         match show(
             &receiver,
             source(&self.mode.to_string()),
-            Options::default(),
+            devices::options(),
         ) {
             Err(error) => self.ended(&describe(&error)),
             Ok((tv, steps)) => {
@@ -315,8 +310,7 @@ fn name(kind: Kind) -> &'static str {
 }
 
 fn saved_mode() -> Source {
-    let storage = Directory::for_app("cordless");
-    let saved = storage.and_then(|s| s.load(SAVED_MODE).ok().flatten());
+    let saved = devices::storage().load(SAVED_MODE).ok().flatten();
     source(&String::from_utf8_lossy(&saved.unwrap_or_default()))
 }
 

@@ -78,7 +78,7 @@ impl ChannelKeys {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "fake"))]
     pub(crate) fn swapped(&self) -> ChannelKeys {
         ChannelKeys {
             write: self.read,

@@ -27,6 +27,8 @@
 //! Something is shown as long as the show lasts: there is no connection without a source, and a
 //! source ends only when it is replaced. The receiver is a speaker of this computer in the meantime.
 //!
+//! The feature `fake` adds simulated receivers to try an application with.
+//!
 //! The parts can be used without this crate: `cordless-send`, `cordless-encode` and
 //! `cordless-source`.
 
@@ -43,6 +45,8 @@ use cordless_source::Screen;
 
 pub use app::{from_app, App, AppSound, AppVideo};
 pub use cordless_encode::{Fit, Format, Frame, Gpu, GpuPicture, Part};
+#[cfg(feature = "fake")]
+pub use cordless_send::fake;
 pub use cordless_send::{
     discover, find, watch, Answer, CancellationToken, Code, ErrorKind, Receiver, Receivers,
 };

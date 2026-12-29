@@ -25,10 +25,10 @@ impl Random for SystemRandom {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "fake"))]
 pub(crate) struct Seeded(pub(crate) u64);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "fake"))]
 impl Random for Seeded {
     fn fill(&mut self, out: &mut [u8]) -> Result<()> {
         for chunk in out.chunks_mut(64) {

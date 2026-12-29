@@ -62,6 +62,8 @@ pub(crate) struct Behaviour {
     pub(crate) fairplay_bit: bool,
     pub(crate) manufacturer: Option<&'static str>,
     pub(crate) display: Display,
+    pub(crate) ends_after: Option<Duration>,
+    pub(crate) forgets: bool,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Display {
@@ -101,6 +103,8 @@ impl Default for Behaviour {
             fairplay_bit: false,
             manufacturer: None,
             display: Display::default(),
+            ends_after: None,
+            forgets: false,
         }
     }
 }
@@ -126,6 +130,14 @@ struct Ctx {
     generation: watch::Sender<usize>,
     torn_down: watch::Sender<usize>,
     video_arrived: watch::Sender<usize>,
+}
+
+impl Ctx {
+    fn forget(&self) {
+        if self.behaviour.forgets {
+            *self.rec.borrow_mut() = Recorded::default();
+        }
+    }
 }
 
 impl FakeReceiver {
@@ -175,6 +187,11 @@ impl FakeReceiver {
 
     pub(crate) fn rec(&self) -> RefMut<'_, Recorded> {
         self.ctx.rec.borrow_mut()
+    }
+
+    pub(crate) async fn video_arrives(&self) {
+        let mut arrived = self.ctx.video_arrived.subscribe();
+        let _ = arrived.changed().await;
     }
 
     pub(crate) fn vanish(&self) {
@@ -486,10 +503,18 @@ fn data_server(ctx: &Rc<Ctx>, stream_id: u64, shk: [u8; 16]) -> u16 {
             _ = teardown.wait_for(|n| *n != torn_down) => {}
             _ = vanished.wait_for(|g| *g != session) => std::future::pending().await,
             () = receive_video(&mut connection, &ctx, stream_id, shk, session) => {}
+            () = ended(ctx.behaviour.ends_after) => {}
         }
         let _ = connection.stream.shutdown().await;
     });
     port
+}
+
+async fn ended(after: Option<Duration>) {
+    match after {
+        Some(after) => sleep(after).await,
+        None => std::future::pending().await,
+    }
 }
 
 async fn receive_video(
@@ -529,6 +554,7 @@ async fn receive_video(
             frames += 1;
         }
         packets += 1;
+        ctx.forget();
         ctx.rec.borrow_mut().video.push(VideoPacket {
             kind: header[4],
             idr: header[5] == 0x10,
@@ -573,6 +599,7 @@ fn audio_server(ctx: &Rc<Ctx>, sender_control: u16) -> (u16, u16) {
                 }
             };
             let received = {
+                ctx.forget();
                 let mut rec = ctx.rec.borrow_mut();
                 rec.audio.push((sequence, time, payload));
                 rec.audio.len()
