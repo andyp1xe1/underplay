@@ -361,6 +361,20 @@ impl Live {
     }
 }
 
+struct Opening {
+    cancel: CancellationToken,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 struct Stage {
     run: Run,
     gpu: Gpu,
@@ -370,7 +384,7 @@ struct Stage {
     control: Control,
     plan: Plan,
     encoder: Option<Encoder>,
-    opening: Option<CancellationToken>,
+    opening: Option<Opening>,
     opened: Option<Capture>,
     refusal: Option<source::Error>,
     app: Option<App>,
@@ -430,11 +444,7 @@ impl Stage {
         let mut actions = VecDeque::from(actions);
         while let Some(action) = actions.pop_front() {
             match action {
-                Action::CancelOpening => {
-                    if let Some(opening) = self.opening.take() {
-                        opening.cancel();
-                    }
-                }
+                Action::CancelOpening => self.opening = None,
                 Action::Open(id, kind) => {
                     self.run.step(Step::Opening(kind));
                     match kind.screen(self.size) {
@@ -478,17 +488,16 @@ impl Stage {
 
     fn open(&mut self, id: u32, screen: source::Screen) {
         let cancel = self.run.ended.child_token();
-        self.opening = Some(cancel.clone());
         let is_virtual = matches!(screen, source::Screen::Virtual { .. });
         let storage = self.run.storage.clone();
         let signals = self.run.signals.clone();
         let mut options = ScreenOptions {
             fps: self.fps,
             shows_cursor: self.run.pointer,
-            cancel,
+            cancel: cancel.clone(),
             ..ScreenOptions::new(self.gpu.clone())
         };
-        spawn(move || {
+        let thread = spawn(move || {
             if is_virtual {
                 let saved = storage.load(PERMISSION).ok().flatten();
                 options.remembered = saved.and_then(|saved| String::from_utf8(saved).ok());
@@ -501,6 +510,10 @@ impl Stage {
                 }
             }
             let _ = signals.send(Signal::Opened(id, result));
+        });
+        self.opening = Some(Opening {
+            cancel,
+            thread: Some(thread),
         });
     }
 

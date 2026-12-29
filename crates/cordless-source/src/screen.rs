@@ -100,7 +100,9 @@ impl Iterator for Pictures {
 
 /// Opens a screen.
 ///
-/// On Linux, the desktop asks the user for permission. Blocks until the user has answered.
+/// Blocks until the user has answered if the system asks. Linux asks for every kind of screen,
+/// Windows for a window and, if there are several screens, for an existing one. Its dialog belongs to
+/// the window that has the focus.
 ///
 /// # Errors
 ///
@@ -108,7 +110,7 @@ impl Iterator for Pictures {
 ///   [`ScreenOptions::cancel`] was used.
 /// - [`Error::Unavailable`](crate::Error::Unavailable) if the desktop does not support this kind of
 ///   screen, or its pictures cannot be read by the encoder.
-///   On Windows, only [`Screen::Virtual`] is implemented, and it requires the driver SudoVDA.
+///   On Windows, [`Screen::Virtual`] requires the driver SudoVDA.
 #[allow(clippy::disallowed_methods)]
 pub fn screen(screen: Screen, options: ScreenOptions) -> Result<(OpenScreen, Pictures)> {
     let cancel = options.cancel.child_token();

@@ -1,3 +1,6 @@
+#[cfg(feature = "screen")]
+#[allow(unsafe_code)]
+mod choice;
 #[allow(unsafe_code)]
 mod driver;
 #[cfg(feature = "speaker")]

@@ -72,13 +72,21 @@ impl VirtualScreen {
         Ok(VirtualScreen { driver, id, target })
     }
 
-    pub(super) fn keep_alive(&self) {
+    fn keep_alive(&self) {
         if let Err(e) = request(*self.driver, KEEP_ALIVE, &[], &mut []) {
             warn!("virtual screen: {e}");
         }
     }
 
-    pub(super) fn keep_alive_interval(&self) -> Interval {
+    pub(super) async fn stay(&self) {
+        let mut interval = self.keep_alive_interval();
+        loop {
+            interval.tick().await;
+            self.keep_alive();
+        }
+    }
+
+    fn keep_alive_interval(&self) -> Interval {
         let mut answer = [0; 8];
         let known = request(*self.driver, GET_TIMEOUT, &[], &mut answer).is_ok();
         let [a, b, c, d, ..] = answer;

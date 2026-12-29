@@ -7,19 +7,19 @@ use std::sync::mpsc::Sender;
 use std::sync::OnceLock;
 use std::time::Instant;
 
-use cordless_gpu::{Gpu, GpuPicture, Memory};
+use cordless_gpu::{Gpu, GpuPicture, Memory, Part};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 use tokio_util::sync::CancellationToken;
-use windows::core::{factory, Interface};
+use windows::core::Interface;
 use windows::Foundation::TypedEventHandler;
 use windows::Graphics::Capture::{
     Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
 };
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
-use windows::Win32::Graphics::Direct3D11::{ID3D11Texture2D, D3D11_TEXTURE2D_DESC};
+use windows::Graphics::SizeInt32;
+use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
-use windows::Win32::Graphics::Gdi::HMONITOR;
 use windows::Win32::System::Com::CoIncrementMTAUsage;
 use windows::Win32::System::Power::{
     SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
@@ -27,8 +27,8 @@ use windows::Win32::System::Power::{
 use windows::Win32::System::WinRT::Direct3D11::{
     CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
 };
-use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 
+use super::choice;
 use super::driver::failed;
 use super::virtual_screen::VirtualScreen;
 use crate::latest::Latest;
@@ -36,6 +36,7 @@ use crate::screen::{Ready, Screen, ScreenOptions};
 use crate::{Error, Result};
 
 const FRAMES: i32 = 6;
+const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 
 pub(crate) async fn run(
     screen: Screen,
@@ -45,29 +46,49 @@ pub(crate) async fn run(
     output: Sender<GpuPicture>,
     ready: &Ready,
 ) -> Result<()> {
-    let Screen::Virtual { width, height } = screen else {
-        let message = "existing screens and windows are not implemented on Windows";
-        return Err(Error::Unavailable(message.into()));
-    };
     start_com().map_err(failed)?;
     let _awake = Awake::start();
-    let added = VirtualScreen::add((width, height), options.fps)?;
-    let monitor = cancel.run_until_cancelled(added.monitor()).await;
-    let monitor = monitor.ok_or(Error::Cancelled)??;
-    let capture = Capture::start(monitor, &options).map_err(failed)?;
+    let added = match screen {
+        Screen::Virtual { width, height } => {
+            Some(VirtualScreen::add((width, height), options.fps)?)
+        }
+        _ => None,
+    };
+    let item = item(screen, added.as_ref(), cancel).await?;
+    let capture = Capture::start(item, &options).map_err(failed)?;
     let _ = ready.send(Ok(None));
-    let pictures = deliver(capture, &added, wanted, output);
-    cancel.run_until_cancelled(pictures).await;
+    let pictures = deliver(capture, wanted, output);
+    match &added {
+        Some(added) => tokio::select! {
+            () = pictures => {}
+            () = added.stay() => {}
+            () = cancel.cancelled() => {}
+        },
+        None => drop(cancel.run_until_cancelled(pictures).await),
+    }
     Ok(())
+}
+
+async fn item(
+    screen: Screen,
+    added: Option<&VirtualScreen>,
+    cancel: &CancellationToken,
+) -> Result<GraphicsCaptureItem> {
+    match (screen, added) {
+        (_, Some(added)) => {
+            let monitor = cancel.run_until_cancelled(added.monitor()).await;
+            choice::monitor(monitor.ok_or(Error::Cancelled)??).map_err(failed)
+        }
+        (Screen::Window, None) => choice::window(cancel).await,
+        (_, None) => choice::existing_screen(cancel).await,
+    }
 }
 
 async fn deliver(
     mut capture: Capture,
-    added: &VirtualScreen,
     mut wanted: UnboundedReceiver<()>,
     output: Sender<GpuPicture>,
 ) {
-    let mut keep_alive = added.keep_alive_interval();
     let mut latest = Latest::default();
     loop {
         let next = tokio::select! {
@@ -79,10 +100,6 @@ async fn deliver(
                 None | Some(Event::Closed) => return,
                 Some(Event::Arrived) => capture.newest().and_then(|picture| latest.put(picture)),
             },
-            _ = keep_alive.tick() => {
-                added.keep_alive();
-                None
-            }
         };
         if let Some(picture) = next {
             let _ = output.send(picture);
@@ -124,30 +141,29 @@ struct Capture {
     events: UnboundedReceiver<Event>,
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
-    _screen: GraphicsCaptureItem,
+    device: IDirect3DDevice,
+    size: SizeInt32,
+    _item: GraphicsCaptureItem,
 }
 
 impl Capture {
-    fn start(monitor: HMONITOR, options: &ScreenOptions) -> windows::core::Result<Capture> {
-        let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
-        let screen: GraphicsCaptureItem = unsafe { interop.CreateForMonitor(monitor)? };
+    fn start(item: GraphicsCaptureItem, options: &ScreenOptions) -> windows::core::Result<Capture> {
         let device = device(&options.gpu)?;
-        let format = DirectXPixelFormat::B8G8R8A8UIntNormalized;
-        let size = screen.Size()?;
-        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&device, format, FRAMES, size)?;
+        let size = item.Size()?;
+        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&device, FORMAT, FRAMES, size)?;
         let (on_arrival, events) = unbounded_channel();
         let on_close = on_arrival.clone();
         pool.FrameArrived(&TypedEventHandler::new(move |_, _| {
             let _ = on_arrival.send(Event::Arrived);
             Ok(())
         }))?;
-        screen.Closed(&TypedEventHandler::new(move |_, _| {
+        item.Closed(&TypedEventHandler::new(move |_, _| {
             let _ = on_close.send(Event::Closed);
             Ok(())
         }))?;
-        let session = pool.CreateCaptureSession(&screen)?;
+        let session = pool.CreateCaptureSession(&item)?;
         if let Err(e) = session.SetIsBorderRequired(false) {
-            debug!("the captured screen has a border: {e}");
+            debug!("the capture has a border: {e}");
         }
         session.SetIsCursorCaptureEnabled(options.shows_cursor)?;
         session.StartCapture()?;
@@ -155,7 +171,9 @@ impl Capture {
             events,
             pool,
             session,
-            _screen: screen,
+            device,
+            size,
+            _item: item,
         })
     }
 
@@ -163,13 +181,33 @@ impl Capture {
     fn newest(&mut self) -> Option<GpuPicture> {
         let frames = std::iter::from_fn(|| self.pool.TryGetNextFrame().ok().map(Frame));
         let newest = frames.last()?;
-        match picture(newest, Instant::now()) {
+        match self.picture(newest, Instant::now()) {
             Ok(picture) => Some(picture),
             Err(e) => {
                 warn!("screen capture: {e}");
                 None
             }
         }
+    }
+
+    fn picture(&mut self, frame: Frame, time: Instant) -> windows::core::Result<GpuPicture> {
+        let surface: IDirect3DDxgiInterfaceAccess = frame.0.Surface()?.cast()?;
+        let texture: ID3D11Texture2D = unsafe { surface.GetInterface()? };
+        let (full, shown) = (self.size, frame.0.ContentSize()?);
+        if shown != full && shown.Width > 0 && shown.Height > 0 {
+            self.size = shown;
+            self.pool.Recreate(&self.device, FORMAT, FRAMES, shown)?;
+        }
+        let size = (full.Width as u32, full.Height as u32);
+        let part = Part {
+            x: 0,
+            y: 0,
+            width: size.0.min(shown.Width.max(1) as u32),
+            height: size.1.min(shown.Height.max(1) as u32),
+        };
+        let mut picture = GpuPicture::new(Memory { texture }, size, time, frame);
+        picture.part = part;
+        Ok(picture)
     }
 }
 
@@ -191,16 +229,4 @@ impl Drop for Frame {
     fn drop(&mut self) {
         let _ = self.0.Close();
     }
-}
-
-fn picture(frame: Frame, time: Instant) -> windows::core::Result<GpuPicture> {
-    let surface: IDirect3DDxgiInterfaceAccess = frame.0.Surface()?.cast()?;
-    let mut about = D3D11_TEXTURE2D_DESC::default();
-    let texture: ID3D11Texture2D = unsafe {
-        let texture: ID3D11Texture2D = surface.GetInterface()?;
-        texture.GetDesc(&mut about);
-        texture
-    };
-    let size = (about.Width, about.Height);
-    Ok(GpuPicture::new(Memory { texture }, size, time, frame))
 }
