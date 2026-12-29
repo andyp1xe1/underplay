@@ -27,6 +27,10 @@ x25519-dalek = { version = "3", default-features = false }
 ctrlc = { version = "3", features = ["termination"] }
 tokio = { version = "1", features = ["test-util"] }
 
+[[example]]
+name = "fake_tv"
+required-features = ["fake"]
+
 [package.metadata.docs.rs]
 all-features = true
 

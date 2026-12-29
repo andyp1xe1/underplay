@@ -57,15 +57,15 @@ mod engine;
 mod error;
 /// Simulated receivers on this computer, to try an application without a real one.
 ///
-/// They use the real protocol over the local network interface and discard what they receive.
-#[cfg(feature = "fake")]
+/// They use the real protocol over the local network interface.
+#[cfg(any(test, feature = "fake"))]
+#[cfg_attr(not(test), allow(dead_code))]
+#[allow(clippy::disallowed_methods, clippy::unwrap_used)]
 pub mod fake;
 mod receiver;
 mod session;
 mod system;
-#[cfg(any(test, feature = "fake"))]
-#[cfg_attr(not(all(test, feature = "fake")), allow(dead_code))]
-#[allow(clippy::disallowed_methods, clippy::unwrap_used)]
+#[cfg(test)]
 mod testing;
 mod types;
 mod wire;

@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell, RefMut};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -9,7 +9,7 @@ use tokio::task::spawn_local;
 use tokio::time::{sleep, Instant};
 
 use super::legacy::RawReceiver;
-use super::network::Host;
+use super::network::{Host, LOCALHOST};
 use super::pairing::{self, Config, ConnState, State};
 use crate::airplay::keys::{self, ChannelKeys};
 use crate::engine::link::Link;
@@ -109,8 +109,6 @@ impl Default for Behaviour {
     }
 }
 
-const LOCALHOST: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
-
 pub(crate) struct FakeReceiver {
     pub(crate) addr: SocketAddr,
     ctx: Rc<Ctx>,
@@ -192,6 +190,10 @@ impl FakeReceiver {
     pub(crate) async fn video_arrives(&self) {
         let mut arrived = self.ctx.video_arrived.subscribe();
         let _ = arrived.changed().await;
+    }
+
+    pub(crate) async fn session_ends(&self) {
+        let _ = self.ctx.torn_down.subscribe().changed().await;
     }
 
     pub(crate) fn vanish(&self) {

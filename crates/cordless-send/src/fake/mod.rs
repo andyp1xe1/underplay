@@ -1,3 +1,13 @@
+// The receiver is adapted from tvpipe (Apache-2.0), commit 22111c0: `airplay/fake_mirror.rs`,
+// `airplay/pairing/fake.rs`, `airplay/legacy_pair.rs`.
+
+pub(crate) mod legacy;
+pub(crate) mod network;
+pub(crate) mod pairing;
+pub(crate) mod receiver;
+mod recording;
+
+use std::future::{pending, Future};
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -5,12 +15,14 @@ use std::time::Duration;
 use tokio::task::LocalSet;
 use tokio::time::sleep;
 
+pub use self::recording::{Received, Recording};
+
+use self::receiver::{Behaviour, Display, FakeReceiver};
 use crate::airplay::discovery::Advertisement;
 use crate::engine::network::SystemNetwork;
 use crate::engine::{runtime, target::Target};
 use crate::error::{Error, ErrorKind, Result};
 use crate::receiver::Receiver;
-use crate::testing::receiver::{Behaviour, Display, FakeReceiver};
 
 /// Code of [`Fake::AsksForCode`].
 pub const CODE: &str = "1234";
@@ -63,13 +75,8 @@ impl Fake {
 
     fn behaviour(self) -> Behaviour {
         let mut behaviour = Behaviour {
-            nack_after: None,
             forgets: true,
-            display: Display {
-                size: (1920, 1080),
-                ..Display::default()
-            },
-            ..Behaviour::default()
+            ..accepts()
         };
         match self {
             Fake::Accepts | Fake::LosesConnection => {}
@@ -88,40 +95,11 @@ impl Fake {
     }
 
     /// Starts a simulated receiver, which runs until the process ends.
-    #[allow(clippy::disallowed_methods)]
     pub fn start(self) -> Result<Receiver> {
-        let runtime = runtime()?;
-        let (output, started) = mpsc::channel();
-        let thread = std::thread::Builder::new().name("cordless-fake".into());
-        thread.spawn(move || {
-            LocalSet::new().block_on(&runtime, async {
-                let fake = FakeReceiver::start(Rc::new(SystemNetwork), self.behaviour());
-                let _ = output.send(fake.addr);
-                self.act(&fake).await;
-            });
-        })?;
-        let failed = |_| Error::new(ErrorKind::Other, "the simulated receiver did not start");
-        let addr = started.recv().map_err(failed)?;
-        let advertised = Advertisement {
-            name: self.name().into(),
-            addr,
-            model: Some("AppleTV11,1".into()),
-            device_id: None,
-            public_key: None,
-            features: None,
-            status: 0,
-            home_only: false,
-            owner_only: false,
-        };
-        Ok(Receiver {
-            target: Target {
-                addr,
-                advertised: Some(advertised),
-            },
-        })
+        start(self.name(), self.behaviour(), move |fake| self.act(fake))
     }
 
-    async fn act(self, fake: &FakeReceiver) {
+    async fn act(self, fake: FakeReceiver) {
         loop {
             fake.video_arrives().await;
             fake.peers().pairings.clear();
@@ -136,13 +114,73 @@ impl Fake {
     }
 }
 
+/// Starts a simulated receiver that accepts, and records its first session.
+pub fn record() -> Result<(Receiver, Recording)> {
+    let (output, received) = mpsc::channel();
+    let receiver = start(Fake::Accepts.name(), accepts(), |fake| async move {
+        fake.session_ends().await;
+        let _ = output.send(Received::new(&std::mem::take(&mut *fake.rec())));
+        pending().await
+    })?;
+    Ok((receiver, Recording { received }))
+}
+
+fn accepts() -> Behaviour {
+    Behaviour {
+        nack_after: None,
+        display: Display {
+            size: (1920, 1080),
+            ..Display::default()
+        },
+        ..Behaviour::default()
+    }
+}
+
+fn start<F: Future<Output = ()>>(
+    name: &str,
+    behaviour: Behaviour,
+    act: impl FnOnce(FakeReceiver) -> F + Send + 'static,
+) -> Result<Receiver> {
+    let runtime = runtime()?;
+    let (output, started) = mpsc::channel();
+    let thread = std::thread::Builder::new().name("cordless-fake".into());
+    thread.spawn(move || {
+        LocalSet::new().block_on(&runtime, async {
+            let fake = FakeReceiver::start(Rc::new(SystemNetwork), behaviour);
+            let _ = output.send(fake.addr);
+            act(fake).await;
+        });
+    })?;
+    let failed = |_| Error::new(ErrorKind::Other, "the simulated receiver did not start");
+    let addr = started.recv().map_err(failed)?;
+    let advertised = Advertisement {
+        name: name.into(),
+        addr,
+        model: Some("AppleTV11,1".into()),
+        device_id: None,
+        public_key: None,
+        features: None,
+        status: 0,
+        home_only: false,
+        owner_only: false,
+    };
+    Ok(Receiver {
+        target: Target {
+            addr,
+            advertised: Some(advertised),
+        },
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::time::Instant;
 
     use cordless_storage::Memory;
 
     use super::*;
+    use crate::testing::h264::keyframe;
     use crate::{connect, Options, Step};
 
     fn last_step(fake: Fake, code: &str) -> (bool, Step) {
@@ -182,5 +220,24 @@ mod tests {
     fn declines() {
         let (_, last) = last_step(Fake::Declines, "");
         assert!(matches!(last, Step::Failed(e) if e.kind() == ErrorKind::NotAccepted));
+    }
+
+    #[test]
+    fn records_a_session() {
+        let (receiver, recording) = record().unwrap();
+        let options = Options {
+            storage: Arc::new(Memory::default()),
+            ..Options::default()
+        };
+        let last = connect(&receiver, options).unwrap().last();
+        let Some(Step::Connected(session, mut video, _sound)) = last else {
+            panic!("not connected");
+        };
+        let _ = video.send(&keyframe(), Instant::now()).unwrap();
+        std::thread::sleep(Duration::from_secs(1));
+        session.stop();
+        let received = recording.wait();
+        assert_eq!(received.pictures, 1);
+        assert!(received.video.starts_with(&[0, 0, 0, 1]));
     }
 }

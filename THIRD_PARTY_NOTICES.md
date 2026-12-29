@@ -8,7 +8,7 @@ following projects.
 - Source: <https://github.com/mitsuhiko/tvpipe>, commit
   `22111c0007e4241d7426b7c9e0e54f9859df8c0f` (2026-11-26)
 - License: Apache-2.0, [`LICENSES/Apache-2.0-tvpipe.txt`](LICENSES/Apache-2.0-tvpipe.txt)
-- Adapted in `airplay/`, `engine/`, `testing/`, `wire/` and `system/crypto/srp.rs` in
+- Adapted in `airplay/`, `engine/`, `fake/`, `testing/`, `wire/` and `system/crypto/srp.rs` in
   `crates/cordless-send/src/`
 - Test data in `crates/cordless-send/tests/`
 - tvpipe credits pyatv (MIT) for AirPlay pairing and feature flags
