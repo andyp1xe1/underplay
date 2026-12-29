@@ -5,17 +5,17 @@ from Linux and Windows.
 
 | Crate | Description | Linux | Windows |
 |---|---|---|---|
-| [`cordless`](crates/cordless) | Shows a screen, a window or own pictures on a receiver. Uses the crates below | yes | virtual screens, own pictures |
+| [`cordless`](crates/cordless) | Shows a screen, a window or own pictures on a receiver. Uses the crates below | yes | yes |
 | [`cordless-send`](crates/cordless-send) | Discovery, pairing, H.264 and PCM streaming | yes | yes |
 | [`cordless-encode`](crates/cordless-encode) | Hardware H.264 encoding | yes | yes |
 | [`cordless-gpu`](crates/cordless-gpu) | Pictures in graphics memory, shared by the crates | yes | yes |
 | [`cordless-sound`](crates/cordless-sound) | PCM conversion to 44.1 kHz stereo | yes | yes |
 | [`cordless-storage`](crates/cordless-storage) | Storage of saved data: directory, memory or custom | yes | yes |
-| [`cordless-source`](crates/cordless-source) | Pictures and sound of virtual or existing screens and speakers | yes | virtual ones |
+| [`cordless-source`](crates/cordless-source) | Pictures and sound of virtual or existing screens and speakers | yes | yes |
 | `cordless-play` | URL playback on the receiver | planned | planned |
 
 [`app`](app) is a small application built with them: it shows a second screen, this screen or one
-window on a receiver. Linux only so far.
+window on a receiver. On Windows it has no installer yet.
 
 The API is unstable.
 

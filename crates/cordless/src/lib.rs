@@ -25,7 +25,8 @@
 //! ```
 //!
 //! Something is shown as long as the show lasts: there is no connection without a source, and a
-//! source ends only when it is replaced. The receiver is a speaker of this computer in the meantime.
+//! source ends only when it is replaced. The receiver is a speaker of this computer in the meantime,
+//! unless [`Options::speaker`] is changed.
 //!
 //! The feature `fake` adds simulated receivers to try an application with.
 //!
@@ -104,6 +105,17 @@ impl Kind {
             Kind::App => None,
         }
     }
+}
+
+/// Source of the sound of a show. See [`Options::speaker`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum Speaker {
+    /// Extra speaker with the name of the receiver. What is played on it is heard only there.
+    #[default]
+    Virtual,
+    /// What this computer plays. It is heard here, and later on the receiver.
+    Existing,
 }
 
 /// Step of a show. See [`show()`].

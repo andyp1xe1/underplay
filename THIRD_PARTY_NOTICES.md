@@ -30,6 +30,7 @@ following projects.
 - Source: <https://github.com/alvarilloo/rustplay>, commit `fc01f62` (2026-11-21)
 - License: GPL-3.0-or-later
 - Encoder selection and setup adapted in `crates/cordless-encode/src/windows/`
+- Sound capture adapted in `crates/cordless-source/src/windows/existing_speaker.rs`
 
 ## Luch
 

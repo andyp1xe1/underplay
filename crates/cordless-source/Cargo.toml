@@ -17,7 +17,7 @@ screen = [
     "dep:tokio-util",
     "dep:windows",
 ]
-speaker = ["dep:pipewire", "dep:windows"]
+speaker = ["dep:pipewire", "dep:windows", "dep:windows-core"]
 
 [dependencies]
 cordless-gpu = { path = "../cordless-gpu", optional = true }
@@ -30,6 +30,9 @@ ashpd = { version = "0.14", default-features = false, features = ["screencast", 
 futures-core = { version = "0.3", optional = true }
 pipewire = { version = "0.10", optional = true }
 tokio = { version = "1", default-features = false, features = ["net"], optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-core = { version = "0.62", optional = true }
 
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.62"
@@ -46,12 +49,15 @@ features = [
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
     "Win32_System_IO",
     "Win32_System_Power",
     "Win32_System_Threading",
+    "Win32_System_Variant",
     "Win32_System_WinRT",
     "Win32_System_WinRT_Direct3D11",
     "Win32_System_WinRT_Graphics_Capture",

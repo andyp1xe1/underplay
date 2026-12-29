@@ -18,7 +18,7 @@ pub enum Speaker<'a> {
     /// Windows selects it by itself. On Linux, the user or the application selects it, and the
     /// system remembers the choice and the volume by name.
     Virtual(&'a str),
-    /// Selected speaker of the computer, which keeps playing.
+    /// What is played on this computer, which keeps playing it. On Linux, only the selected speaker.
     Existing,
 }
 
@@ -47,7 +47,7 @@ impl Iterator for Sound {
 /// # Errors
 ///
 /// [`Error::Unavailable`](crate::Error::Unavailable) if PipeWire does not run or the Windows driver
-/// is not installed. [`Speaker::Existing`] is not implemented on Windows yet.
+/// is not installed. [`Speaker::Existing`] requires no driver.
 pub fn speaker(speaker: Speaker<'_>) -> Result<(OpenSpeaker, Sound)> {
     let (output, sound) = mpsc::channel();
     let platform = platform::speaker::OpenSpeaker::new(speaker, output)?;
@@ -64,8 +64,10 @@ mod tests {
     #[test]
     #[ignore]
     fn sound_ends_with_the_speaker() {
-        let (open, mut sound) = speaker(Speaker::Virtual("Cordless test")).unwrap();
-        drop(open);
-        assert_eq!(sound.next(), None);
+        for kind in [Speaker::Virtual("Cordless test"), Speaker::Existing] {
+            let (open, sound) = speaker(kind).unwrap();
+            drop(open);
+            sound.for_each(drop);
+        }
     }
 }

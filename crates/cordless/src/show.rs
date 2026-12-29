@@ -6,14 +6,12 @@ use std::time::{Duration, Instant};
 
 use cordless_encode::{start, Control, Encoded, Encoder, Fit, Format, Frame, Gpu};
 use cordless_send::{connect, CancellationToken, Event, Receiver, Session, StopReason, Video};
-use cordless_source::{
-    self as source, OpenScreen, OpenSpeaker, Pictures, ScreenOptions, Sound, Speaker,
-};
+use cordless_source::{self as source, OpenScreen, OpenSpeaker, Pictures, ScreenOptions, Sound};
 use cordless_storage::{Directory, Memory, Storage};
 
 use crate::app::{App, Heard};
 use crate::plan::{Action, Finish, Plan};
-use crate::{End, Error, Kind, Result, Source, Step};
+use crate::{End, Error, Kind, Result, Source, Speaker, Step};
 
 const MAX_SIZE: (u32, u32) = (1920, 1080);
 const MAX_FPS: u32 = 60;
@@ -33,6 +31,8 @@ pub struct Options {
     pub fit: Fit,
     /// Shows the mouse pointer. In GNOME, a window's pointer follows only when the window changes.
     pub pointer: bool,
+    /// Where the sound comes from.
+    pub speaker: Speaker,
     /// Time from capture until the receiver plays it, from 50 ms to 2 s. `None` uses what is known to
     /// work. More helps on a bad network, less makes gaps in the sound more likely.
     pub delay: Option<Duration>,
@@ -54,6 +54,7 @@ impl Default for Options {
             },
             fit: Fit::Whole,
             pointer: true,
+            speaker: Speaker::default(),
             delay: None,
             reconnect_for: Duration::from_secs(60),
             bitrate_kbps: 10_000,
@@ -126,7 +127,8 @@ impl Iterator for Steps {
 
 /// Connects to a receiver and shows `source` on it.
 ///
-/// Returns at once. The receiver becomes a speaker of this computer with its name.
+/// Returns at once. The receiver becomes a speaker of this computer with its name, unless
+/// [`Options::speaker`] is changed.
 ///
 /// # Errors
 ///
@@ -155,6 +157,7 @@ pub fn show(receiver: &Receiver, source: Source, options: Options) -> Result<(Tv
         storage: options.storage,
         fit: options.fit,
         pointer: options.pointer,
+        speaker: options.speaker,
         size: size.clone(),
         stopped: stopped.clone(),
         ended,
@@ -186,6 +189,7 @@ struct Run {
     storage: Arc<dyn Storage>,
     fit: Fit,
     pointer: bool,
+    speaker: Speaker,
     size: Arc<OnceLock<(u32, u32)>>,
     stopped: CancellationToken,
     ended: CancellationToken,
@@ -287,7 +291,10 @@ impl Run {
     }
 
     fn open_speaker(&self, heard: Sender<Heard>) -> source::Result<OpenSpeaker> {
-        let (speaker, sound) = source::speaker(Speaker::Virtual(&self.name))?;
+        let (speaker, sound) = source::speaker(match self.speaker {
+            Speaker::Virtual => source::Speaker::Virtual(&self.name),
+            Speaker::Existing => source::Speaker::Existing,
+        })?;
         spawn(move || listen(sound, &heard));
         Ok(speaker)
     }

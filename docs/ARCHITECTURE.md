@@ -17,13 +17,13 @@ The application passes the data on, including the keyframe and bitrate requests 
 
 | Crate | Input | Depends on | Status |
 |---|---|---|---|
-| `cordless` | A source: screen, window or own pictures | all but `sound` | Linux. Windows: virtual screens, own pictures |
+| `cordless` | A source: screen, window or own pictures | all but `sound` | Linux, Windows |
 | `cordless-send` | H.264, 44.1 kHz stereo PCM | `storage` | Linux, Windows |
 | `cordless-encode` | BGRA or RGBA frames, or pictures in graphics memory | `gpu` | Linux, Windows |
 | `cordless-gpu` | | | Types only: Linux, Windows |
 | `cordless-sound` | PCM | | Linux, Windows |
 | `cordless-storage` | Bytes | | Linux, Windows |
-| `cordless-source` | Virtual or existing screens and speakers | `gpu` | Linux. Windows: virtual screens and speakers |
+| `cordless-source` | Virtual or existing screens and speakers | `gpu` | Linux, Windows |
 | `cordless-play` | Media file | `send` (discovery, pairing) | Planned |
 
 `send` has no dependency on frames, GPUs or encoders. Applications with their own encoder use
@@ -175,9 +175,9 @@ Virtual is preferred. A copy is for systems where it is not possible.
 | | Linux | Windows |
 |---|---|---|
 | `Screen::Virtual` | Desktop portal, virtual source. The compositor draws the screen and delivers its frames | SudoVDA. The driver discards the frames, so the new screen is captured with Windows.Graphics.Capture |
-| `Screen::Existing`, `Screen::Window` | Desktop portal, PipeWire | Planned: Windows.Graphics.Capture |
+| `Screen::Existing`, `Screen::Window` | Desktop portal, PipeWire | Windows.Graphics.Capture. The dialog of Windows asks for a window, or for one of several screens |
 | `Speaker::Virtual` | PipeWire sink. No driver | Synchronous Audio Router. The driver delivers the sound in shared memory |
-| `Speaker::Existing` | PipeWire | Planned: WASAPI loopback |
+| `Speaker::Existing` | Monitor of the selected PipeWire sink | WASAPI process loopback: all programs, before the volume, whatever speaker is selected. No driver |
 
 - Pictures and sound work without each other. The features `screen` and `speaker` leave out the
   other one and its dependencies.

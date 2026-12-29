@@ -304,6 +304,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "windows",
+ "windows-core",
 ]
 
 [[package]]

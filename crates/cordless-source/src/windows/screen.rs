@@ -4,7 +4,6 @@
 // ends with the process.
 
 use std::sync::mpsc::Sender;
-use std::sync::OnceLock;
 use std::time::Instant;
 
 use cordless_gpu::{Gpu, GpuPicture, Memory, Part};
@@ -20,7 +19,6 @@ use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
 use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
-use windows::Win32::System::Com::CoIncrementMTAUsage;
 use windows::Win32::System::Power::{
     SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
 };
@@ -29,7 +27,7 @@ use windows::Win32::System::WinRT::Direct3D11::{
 };
 
 use super::choice;
-use super::driver::failed;
+use super::driver::{failed, start_com};
 use super::virtual_screen::VirtualScreen;
 use crate::latest::Latest;
 use crate::screen::{Ready, Screen, ScreenOptions};
@@ -105,12 +103,6 @@ async fn deliver(
             let _ = output.send(picture);
         }
     }
-}
-
-fn start_com() -> windows::core::Result<()> {
-    static STARTED: OnceLock<windows::core::Result<()>> = OnceLock::new();
-    let start = || unsafe { CoIncrementMTAUsage() }.map(drop);
-    STARTED.get_or_init(start).clone()
 }
 
 struct Awake;
