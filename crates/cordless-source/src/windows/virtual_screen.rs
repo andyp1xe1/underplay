@@ -19,7 +19,7 @@ use windows::Win32::Graphics::Gdi::{
 use super::driver::{open, request};
 use crate::{Error, Result};
 
-const DRIVER: GUID = GUID::from_u128(0xe5bcc234_1e0c_418a_a0d4_ef8b7501414d);
+pub(super) const DRIVER: GUID = GUID::from_u128(0xe5bcc234_1e0c_418a_a0d4_ef8b7501414d);
 const ADD: u32 = 0x22_2000;
 const REMOVE: u32 = 0x22_2004;
 const GET_TIMEOUT: u32 = 0x22_200C;

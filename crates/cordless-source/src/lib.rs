@@ -3,9 +3,9 @@
 //! | | Linux | Windows |
 //! |---|---|---|
 //! | [`Speaker::Virtual`] | PipeWire | Driver of Synchronous Audio Router 0.14, installed separately |
-//! | [`Speaker::Existing`] | PipeWire | Not yet |
+//! | [`Speaker::Existing`] | PipeWire | WASAPI |
 //! | [`Screen::Virtual`] | Desktop portal and PipeWire, e.g. in GNOME | Driver SudoVDA, installed separately |
-//! | [`Screen::Existing`], [`Screen::Window`] | Desktop portal and PipeWire | Not yet |
+//! | [`Screen::Existing`], [`Screen::Window`] | Desktop portal and PipeWire | Windows.Graphics.Capture |
 //!
 //! ```no_run
 //! use cordless_source::{self as source, Screen, ScreenOptions, Speaker};
@@ -26,6 +26,8 @@
 //! }
 //! # Ok::<(), source::Error>(())
 //! ```
+//!
+//! [`missing_drivers`] tells which of the two drivers are not installed.
 //!
 //! The features `screen` and `speaker` are enabled by default.
 
@@ -66,6 +68,21 @@ pub use screen::{screen, OpenScreen, Pictures, Screen, ScreenOptions};
 pub use speaker::{speaker, OpenSpeaker, Sound, Speaker, SAMPLE_RATE};
 #[cfg(feature = "screen")]
 pub use tokio_util::sync::CancellationToken;
+
+/// Driver that is installed separately.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Driver {
+    /// SudoVDA, for virtual screens.
+    Screen,
+    /// Synchronous Audio Router, for virtual speakers.
+    Speaker,
+}
+
+/// Returns the drivers that are not installed or not running. Only Windows needs any.
+pub fn missing_drivers() -> Vec<Driver> {
+    platform::missing_drivers()
+}
 
 /// Error returned by this crate.
 #[derive(Debug, Clone, PartialEq, Eq)]

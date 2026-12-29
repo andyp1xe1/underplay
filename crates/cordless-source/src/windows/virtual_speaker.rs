@@ -20,7 +20,7 @@ use super::ring::{Registers, FRAMES};
 use crate::speaker::{Pcm, SAMPLE_RATE};
 use crate::Result;
 
-const DRIVER: GUID = GUID::from_u128(0xc16e8d6c_c4cc_4c76_b11c_79b8414ea968);
+pub(super) const DRIVER: GUID = GUID::from_u128(0xc16e8d6c_c4cc_4c76_b11c_79b8414ea968);
 const SET_BUFFER_LAYOUT: u32 = 0x22_C007;
 const CREATE_ENDPOINT: u32 = 0x22_C00B;
 const WAIT_FOR_EVENTS: u32 = 0x22_C00C;

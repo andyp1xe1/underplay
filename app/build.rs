@@ -1,10 +1,11 @@
 use cxx_qt_build::{CxxQtBuilder, QmlFile, QmlModule};
 
-const FILES: [&str; 12] = [
+const FILES: [&str; 13] = [
     "qml/Main.qml",
     "qml/Code.qml",
     "qml/Device.qml",
     "qml/Devices.qml",
+    "qml/Drivers.qml",
     "qml/Entry.qml",
     "qml/Glyph.qml",
     "qml/Header.qml",

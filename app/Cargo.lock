@@ -306,6 +306,7 @@ dependencies = [
  "cxx-qt-lib",
  "futures-core",
  "tokio",
+ "windows",
 ]
 
 [[package]]

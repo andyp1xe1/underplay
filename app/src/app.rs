@@ -19,6 +19,7 @@ mod bridge {
         #[qproperty(bool, has_problem, cxx_name = "hasProblem")]
         #[qproperty(QString, problem)]
         #[qproperty(QString, advice)]
+        #[qproperty(QString, drivers)]
         #[qproperty(bool, is_on, cxx_name = "isOn")]
         #[qproperty(bool, is_pin, cxx_name = "isPin")]
         #[qproperty(bool, is_dark, cxx_name = "isDark")]
@@ -44,6 +45,9 @@ mod bridge {
         fn dismiss(self: Pin<&mut App>);
 
         #[qinvokable]
+        fn install(self: Pin<&mut App>);
+
+        #[qinvokable]
         fn enter(self: Pin<&mut App>, code: &QString);
     }
 
@@ -58,6 +62,7 @@ use cordless::{
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QList, QString, QStringList, QVariant};
 
+use crate::drivers::{self, Outcome};
 use crate::{devices, style};
 
 const IDLE: &str = "idle";
@@ -70,6 +75,10 @@ const CHOOSING: &str = "choosing";
 const SHOWING: &str = "showing";
 const INTERRUPTED: &str = "interrupted";
 const STOPPING: &str = "stopping";
+
+const MISSING: &str = "missing";
+const INSTALLING: &str = "installing";
+const FAILED: &str = "failed";
 
 const SECOND: &str = "second";
 const THIS: &str = "this";
@@ -100,6 +109,7 @@ pub struct AppState {
     has_problem: bool,
     problem: QString,
     advice: QString,
+    drivers: QString,
     is_on: bool,
     is_pin: bool,
     is_dark: bool,
@@ -123,6 +133,7 @@ impl Default for AppState {
             has_problem: false,
             problem: QString::default(),
             advice: QString::default(),
+            drivers: QString::default(),
             is_on: false,
             is_pin: true,
             is_dark: false,
@@ -145,7 +156,10 @@ impl Drop for AppState {
 
 impl bridge::App {
     #[allow(clippy::disallowed_methods)]
-    fn begin(self: Pin<&mut Self>) {
+    fn begin(mut self: Pin<&mut Self>) {
+        if drivers::are_missing() {
+            self.as_mut().set_drivers(MISSING.into());
+        }
         let thread = self.qt_thread();
         style::watch(move |look| {
             let _ = thread.queue(move |app| app.look(look));
@@ -211,6 +225,22 @@ impl bridge::App {
 
     fn dismiss(self: Pin<&mut Self>) {
         self.set_has_problem(false);
+    }
+
+    #[allow(clippy::disallowed_methods)]
+    fn install(self: Pin<&mut Self>) {
+        let thread = self.qt_thread();
+        self.set_drivers(INSTALLING.into());
+        std::thread::spawn(move || {
+            let outcome = drivers::install();
+            let _ = thread.queue(move |app| {
+                app.set_drivers(match outcome {
+                    Outcome::Installed => QString::default(),
+                    Outcome::Declined => MISSING.into(),
+                    Outcome::Failed => FAILED.into(),
+                });
+            });
+        });
     }
 
     fn enter(mut self: Pin<&mut Self>, code: &QString) {
@@ -304,8 +334,13 @@ impl bridge::App {
     }
 
     fn ended(mut self: Pin<&mut Self>, problem: Option<Problem>) {
-        if let Some(problem) = problem {
-            self.as_mut().report(problem);
+        match problem {
+            Some(_) if drivers::are_missing() => {
+                self.as_mut().set_drivers(MISSING.into());
+                self.as_mut().set_opened(QString::default());
+            }
+            Some(problem) => self.as_mut().report(problem),
+            None => {}
         }
         let mut state = self.as_mut().rust_mut();
         (state.tv, state.answer, state.entered) = (None, None, None);

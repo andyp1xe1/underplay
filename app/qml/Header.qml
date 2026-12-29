@@ -38,6 +38,8 @@ Item {
             id: toggle
             width: 46
             height: 28
+            enabled: App.drivers === ""
+            opacity: enabled ? 1 : 0.38
             onClicked: App.turn(!App.isOn)
             Accessible.role: Accessible.CheckBox
             Accessible.name: "Show"

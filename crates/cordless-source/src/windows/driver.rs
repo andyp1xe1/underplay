@@ -44,19 +44,24 @@ impl Event {
     }
 }
 
-pub(super) fn open(driver: &GUID, name: &str) -> Result<Owned<HANDLE>> {
-    let missing = || Error::Unavailable(format!("{name} is not installed"));
+pub(super) fn path(driver: &GUID) -> Option<Vec<u16>> {
     let (mut length, present) = (0, CM_GET_DEVICE_INTERFACE_LIST_PRESENT);
+    let none = PCWSTR::null();
     unsafe {
-        let none = PCWSTR::null();
         if CM_Get_Device_Interface_List_SizeW(&mut length, driver, none, present) != CR_SUCCESS {
-            return Err(missing());
+            return None;
         }
         let mut path = vec![0; length as usize];
         let result = CM_Get_Device_Interface_ListW(driver, none, &mut path, present);
-        if result != CR_SUCCESS || path.first().is_none_or(|&c| c == 0) {
-            return Err(missing());
-        }
+        let is_found = result == CR_SUCCESS && path.first().is_some_and(|&c| c != 0);
+        is_found.then_some(path)
+    }
+}
+
+pub(super) fn open(driver: &GUID, name: &str) -> Result<Owned<HANDLE>> {
+    let missing = || Error::Unavailable(format!("{name} is not installed"));
+    let path = path(driver).ok_or_else(missing)?;
+    unsafe {
         let handle = CreateFileW(
             PCWSTR(path.as_ptr()),
             (GENERIC_READ | GENERIC_WRITE).0,

@@ -2,11 +2,23 @@ import QtQuick
 import cordless
 
 Item {
-    Rows {
-        id: rows
+    id: page
+    readonly property bool isLocked: App.drivers !== ""
+
+    Drivers {
+        id: drivers
+        visible: page.isLocked
         x: 18
         y: 10
         width: parent.width - 36
+    }
+    Rows {
+        id: rows
+        x: 18
+        y: page.isLocked ? drivers.y + drivers.height + 14 : 10
+        width: parent.width - 36
+        enabled: !page.isLocked
+        opacity: enabled ? 1 : 0.38
         height: Math.min(implicitHeight, parent.height - y - 18)
         rowHeight: 58
         model: App.receivers.map(r => [r[0], r[0], r[1], r[1]])
@@ -14,7 +26,7 @@ Item {
         onPicked: name => App.open(name)
     }
     Column {
-        visible: rows.count === 0
+        visible: rows.count === 0 && !page.isLocked
         anchors.centerIn: parent
         width: parent.width - 80
         spacing: 8
