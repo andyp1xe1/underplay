@@ -1,7 +1,10 @@
-// `Runtime` keeps the display awake: Windows captures only 3 to 4 pictures per second while it is
-// asleep.
+// `Awake` keeps the display on: Windows captures only 3 to 4 pictures per second while it is asleep.
+//
+// Pictures are COM objects and may outlive the capture and its thread. COM is started once and
+// ends with the process.
 
 use std::sync::mpsc::Sender;
+use std::sync::OnceLock;
 use std::time::Instant;
 
 use cordless_gpu::{Gpu, GpuPicture, Memory};
@@ -17,7 +20,7 @@ use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Win32::Graphics::Direct3D11::{ID3D11Texture2D, D3D11_TEXTURE2D_DESC};
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Graphics::Gdi::HMONITOR;
-use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+use windows::Win32::System::Com::CoIncrementMTAUsage;
 use windows::Win32::System::Power::{
     SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
 };
@@ -46,7 +49,8 @@ pub(crate) async fn run(
         let message = "existing screens and windows are not implemented on Windows";
         return Err(Error::Unavailable(message.into()));
     };
-    let _runtime = Runtime::start().map_err(failed)?;
+    start_com().map_err(failed)?;
+    let _awake = Awake::start();
     let added = VirtualScreen::add((width, height), options.fps)?;
     let monitor = cancel.run_until_cancelled(added.monitor()).await;
     let monitor = monitor.ok_or(Error::Cancelled)??;
@@ -86,23 +90,27 @@ async fn deliver(
     }
 }
 
-struct Runtime;
+fn start_com() -> windows::core::Result<()> {
+    static STARTED: OnceLock<windows::core::Result<()>> = OnceLock::new();
+    let start = || unsafe { CoIncrementMTAUsage() }.map(drop);
+    STARTED.get_or_init(start).clone()
+}
 
-impl Runtime {
-    fn start() -> windows::core::Result<Runtime> {
+struct Awake;
+
+impl Awake {
+    fn start() -> Awake {
         unsafe {
-            CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
             SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
         }
-        Ok(Runtime)
+        Awake
     }
 }
 
-impl Drop for Runtime {
+impl Drop for Awake {
     fn drop(&mut self) {
         unsafe {
             SetThreadExecutionState(ES_CONTINUOUS);
-            CoUninitialize();
         }
     }
 }
