@@ -143,7 +143,7 @@ On Windows, the application updates itself from the releases of the GitHub repos
 
 1. The application downloads the signature of the latest installer. The signature contains the version.
 2. After the user clicks Update, it downloads the installer of that version.
-3. It checks the signature with the key in `apps/desktop/update.pub`, and that the signature names this
+3. It checks the signature with the key in `apps/desktop/src/control/updates/key.pub`, and that the signature names this
    file and version.
 4. It runs the installer, which replaces the application and opens it again.
 

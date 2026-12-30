@@ -24,7 +24,7 @@ use crate::platform::{self, Download, Outcome};
 pub use version::Version;
 
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
-const KEY: &str = include_str!("../../../update.pub");
+const KEY: &str = include_str!("key.pub");
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const SIGNATURE_LIMIT: u64 = 16 * 1024;
 const PART: usize = 64 * 1024;

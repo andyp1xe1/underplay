@@ -23,7 +23,6 @@ rustPlatform.buildRustPackage {
       ../../apps/desktop/Cargo.toml
       ../../apps/desktop/Cargo.lock
       ../../apps/desktop/build.rs
-      ../../apps/desktop/update.pub
       ../../apps/desktop/icon
       ../linux
       ../../apps/desktop/qml
