@@ -18,7 +18,6 @@ Item {
         y: page.isLocked ? drivers.y + drivers.height + 14 : 10
         width: parent.width - 36
         enabled: !page.isLocked
-        opacity: enabled ? 1 : 0.38
         height: Math.min(implicitHeight, parent.height - y - 18)
         rowHeight: 58
         model: App.receivers.map(r => [r[0], r[0], r[1], r[1]])

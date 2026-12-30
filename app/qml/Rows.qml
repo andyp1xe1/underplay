@@ -14,6 +14,18 @@ ListView {
     clip: interactive
     boundsBehavior: Flickable.StopAtBounds
 
+    Rectangle {
+        z: -1
+        width: list.width
+        height: list.height
+        topLeftRadius: list.atYBeginning ? 12 : 0
+        topRightRadius: topLeftRadius
+        bottomLeftRadius: list.atYEnd ? 12 : 0
+        bottomRightRadius: bottomLeftRadius
+        color: Style.raised
+        parent: list
+    }
+
     delegate: Tap {
         id: row
         required property var modelData

@@ -7,6 +7,7 @@ Tap {
     property bool isBusy: false
     readonly property color ink: isMain ? Style.accentInk : Style.ink
     enabled: !isBusy
+    isDimmed: !enabled && !isBusy
     implicitHeight: 38
     leftPadding: isBusy ? 40 : 18
     rightPadding: 18
@@ -16,7 +17,6 @@ Tap {
         text: push.text
         font: push.font
         color: push.ink
-        opacity: push.enabled || push.isBusy ? 1 : 0.4
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
     }
