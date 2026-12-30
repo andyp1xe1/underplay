@@ -3,7 +3,7 @@ use std::sync::Arc;
 use cordless::{watch, CancellationToken, Options, Receiver};
 use cordless_storage::{Directory, Memory, Storage};
 
-const APP: &str = if cfg!(feature = "fake") {
+pub const APP: &str = if cfg!(feature = "fake") {
     "cordless-dev"
 } else {
     "cordless"

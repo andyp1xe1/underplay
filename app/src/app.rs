@@ -23,6 +23,7 @@ mod bridge {
         #[qproperty(bool, is_on, cxx_name = "isOn")]
         #[qproperty(bool, is_pin, cxx_name = "isPin")]
         #[qproperty(bool, is_dark, cxx_name = "isDark")]
+        #[qproperty(bool, is_bar_dark, cxx_name = "isBarDark")]
         #[qproperty(QString, accent)]
         type App = super::AppState;
 
@@ -49,6 +50,15 @@ mod bridge {
 
         #[qinvokable]
         fn enter(self: Pin<&mut App>, code: &QString);
+
+        /// Whether the window is hidden for the first time.
+        #[qinvokable]
+        #[cxx_name = "isFirstHide"]
+        fn is_first_hide(self: &App) -> bool;
+
+        /// The application was started again.
+        #[qsignal]
+        fn called(self: Pin<&mut App>);
     }
 
     impl cxx_qt::Threading for App {}
@@ -63,7 +73,7 @@ use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QList, QString, QStringList, QVariant};
 
 use crate::drivers::{self, Outcome};
-use crate::{devices, style};
+use crate::{devices, instance, style};
 
 const IDLE: &str = "idle";
 const CONNECTING: &str = "connecting";
@@ -84,6 +94,7 @@ const SECOND: &str = "second";
 const THIS: &str = "this";
 const WINDOW: &str = "window";
 const SAVED_MODE: &str = "mode";
+const SAVED_HIDE: &str = "hidden";
 
 type Problem = (&'static str, &'static str);
 
@@ -97,6 +108,7 @@ const OTHER: Problem = ("Something went wrong", "Turn it on again.");
 
 pub struct Look {
     pub is_dark: Option<bool>,
+    pub is_bar_dark: Option<bool>,
     pub accent: Option<String>,
 }
 
@@ -113,6 +125,7 @@ pub struct AppState {
     is_on: bool,
     is_pin: bool,
     is_dark: bool,
+    is_bar_dark: bool,
     accent: QString,
     found: Vec<Receiver>,
     watching: CancellationToken,
@@ -137,6 +150,7 @@ impl Default for AppState {
             is_on: false,
             is_pin: true,
             is_dark: false,
+            is_bar_dark: true,
             accent: QString::default(),
             found: Vec::new(),
             watching: CancellationToken::new(),
@@ -165,6 +179,10 @@ impl bridge::App {
             let _ = thread.queue(move |app| app.look(look));
         });
         let thread = self.qt_thread();
+        instance::watch(move || {
+            let _ = thread.queue(|app| app.called());
+        });
+        let thread = self.qt_thread();
         let watching = self.watching.clone();
         std::thread::spawn(move || {
             for found in devices::lists(&watching) {
@@ -177,6 +195,8 @@ impl bridge::App {
 
     fn look(mut self: Pin<&mut Self>, look: Look) {
         self.as_mut().set_is_dark(look.is_dark.unwrap_or(false));
+        let is_bar_dark = look.is_bar_dark.or(look.is_dark);
+        self.as_mut().set_is_bar_dark(is_bar_dark.unwrap_or(true));
         self.set_accent(look.accent.unwrap_or_default().into());
     }
 
@@ -221,6 +241,12 @@ impl bridge::App {
         } else if !opened.is_empty() {
             self.act(opened);
         }
+    }
+
+    fn is_first_hide(&self) -> bool {
+        let storage = devices::storage();
+        let is_first = matches!(storage.load(SAVED_HIDE), Ok(None));
+        is_first && storage.save(SAVED_HIDE, b"1").is_ok()
     }
 
     fn dismiss(self: Pin<&mut Self>) {

@@ -1,6 +1,6 @@
 use cxx_qt_build::{CxxQtBuilder, QmlFile, QmlModule};
 
-const FILES: [&str; 14] = [
+const FILES: [&str; 15] = [
     "qml/Main.qml",
     "qml/Code.qml",
     "qml/Device.qml",
@@ -15,12 +15,15 @@ const FILES: [&str; 14] = [
     "qml/Sheet.qml",
     "qml/Spinner.qml",
     "qml/Tap.qml",
+    "qml/Tray.qml",
 ];
 
 fn main() {
     #[cfg(windows)]
     winresource::WindowsResource::new()
         .set_icon_with_id("icon/cordless.ico", "IDI_ICON1")
+        .set("ProductName", "Cordless")
+        .set("FileDescription", "Cordless")
         .compile()
         .expect("the icon is added with rc.exe");
     let style = QmlFile::from("qml/Style.qml").singleton(true);

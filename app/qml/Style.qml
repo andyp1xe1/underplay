@@ -22,6 +22,7 @@ QtObject {
     readonly property color line: isDark ? "#3e3e44" : "#e2e2e6"
 
     readonly property color ink: isDark ? "#f4f4f5" : "#1c1c1e"
+    readonly property color barInk: App.isBarDark ? "#ffffff" : "#1b1b1b"
     readonly property color quiet: isDark ? "#a5a5ab" : "#66666c"
     readonly property color accentInk: luminance(accent) > 0.3 ? "#16181a" : "#ffffff"
     readonly property color bad: isDark ? "#ff7a70" : "#c4281c"

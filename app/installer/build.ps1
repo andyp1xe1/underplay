@@ -23,7 +23,8 @@ $Tool = @{
     File = "$Work\downloads\nefcon.zip"
 }
 $Runtime = 'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll', 'vcruntime140.dll', 'vcruntime140_1.dll'
-$Unused = 'qmltooling,tls,networkinformation,generic,imageformats'
+$UnusedKinds = 'qmltooling,tls,networkinformation,generic,iconengines'
+$Unused = 'qgif,qico,qjpeg'
 
 function Invoke-Step([string]$Program, [string[]]$Arguments) {
     & $Program @Arguments | Out-Host
@@ -61,7 +62,7 @@ try {
 }
 
 Copy-Item "$Target\release\cordless.exe" $Stage
-Invoke-Step "$Qt\windeployqt.exe" '--release', '--verbose', '0', '--no-translations', '--no-opengl-sw', '--no-compiler-runtime', '--no-system-d3d-compiler', '--no-system-dxc-compiler', '--skip-plugin-types', $Unused, '--qmldir', "$App\qml", "$Stage\cordless.exe"
+Invoke-Step "$Qt\windeployqt.exe" '--release', '--verbose', '0', '--no-translations', '--no-opengl-sw', '--no-compiler-runtime', '--no-system-d3d-compiler', '--no-system-dxc-compiler', '--skip-plugin-types', $UnusedKinds, '--exclude-plugins', $Unused, '--qmldir', "$App\qml", "$Stage\cordless.exe"
 Copy-Item ($Runtime | ForEach-Object { "$Crt\$_" }) $Stage
 
 Copy-Item $Speaker.File "$Stage\drivers\speaker.msi"

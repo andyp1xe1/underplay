@@ -43,6 +43,7 @@ async fn follow(mut changed: impl FnMut(Look)) -> ashpd::Result<()> {
                 .await
                 .ok()
                 .map(|scheme| scheme == ColorScheme::PreferDark),
+            is_bar_dark: None,
             accent: settings.accent_color().await.ok().and_then(hex),
         });
         if poll_fn(|context| changes.as_mut().poll_next(context))

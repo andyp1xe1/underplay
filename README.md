@@ -31,7 +31,7 @@ The API is unstable.
   [Synchronous Audio Router](https://github.com/eiz/SynchronousAudioRouter) 0.14 for
   speakers and [SudoVDA](https://github.com/SudoMaker/SudoVDA) for screens, Windows 10 2004 or later
 
-- `app`: Qt 6.8 or later
+- `app`: Qt 6.8 or later, on Windows with Qt SVG
 - `app` on Windows installs missing drivers from the folder `drivers` next to it, which its installer adds:
   `speaker.msi` is the installer of Synchronous Audio Router, and `screen` contains `SudoVDA.inf`,
   `SudoVDA.dll`, `sudovda.cat`, `sudovda.cer` and [`nefconc.exe`](https://github.com/nefarius/nefcon)

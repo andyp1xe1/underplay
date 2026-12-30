@@ -11,6 +11,44 @@ Window {
     flags: Qt.Window | Qt.FramelessWindowHint
     color: "transparent"
 
+    property bool isQuitting: false
+
+    function open() {
+        show();
+        raise();
+        requestActivate();
+    }
+
+    onClosing: close => {
+        if (!isQuitting && tray.item?.available && App.phase !== "idle") {
+            close.accepted = false;
+            hide();
+            if (App.isFirstHide()) tray.item.showMessage("Still showing", "To turn it off, click ^ next to the clock, then Cordless.");
+        }
+    }
+
+    Connections {
+        target: App
+        function onCalled() { window.open() }
+        function onPhaseChanged() { if (App.phase === "code") window.open() }
+        function onHasProblemChanged() {
+            if (App.hasProblem && !window.visible) tray.item.showMessage(App.problem, App.advice);
+        }
+    }
+    Loader {
+        id: tray
+        active: Qt.platform.os === "windows"
+        source: "Tray.qml"
+    }
+    Connections {
+        target: tray.item
+        function onOpened() { window.open() }
+        function onQuit() {
+            window.isQuitting = true;
+            Qt.quit();
+        }
+    }
+
     component Page: Item {
         property bool isCurrent: false
         anchors.fill: parent
