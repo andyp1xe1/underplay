@@ -1,6 +1,8 @@
 import QtQuick
 import cordless
 
+// Lines and corners have the proportions of the icon: a corner is twice as wide as the line.
+
 Item {
     id: glyph
     property string kind
@@ -10,19 +12,19 @@ Item {
 
     component Frame: Rectangle {
         color: "transparent"
-        radius: 2.5
+        radius: 3.4
         border.width: 1.7
         border.color: glyph.ink
     }
     component Solid: Rectangle {
-        radius: 2.5
+        radius: 3.4
         color: glyph.ink
     }
 
     Item {
         visible: glyph.kind === "TV" || glyph.kind === "Apple TV"
-        Frame { x: 2; y: 2; width: 24; height: 14 }
-        Solid { x: 9; y: 18.5; width: 10; height: 1.8 }
+        Frame { x: 2; y: 1; width: 24; height: 15.4 }
+        Solid { x: 8; y: 19.8; width: 12; height: 1.7 }
     }
     Item {
         visible: glyph.kind === "Mac"
@@ -41,6 +43,6 @@ Item {
     Item {
         visible: glyph.kind === "window"
         Frame { x: 2; y: 2; width: 24; height: 17 }
-        Solid { x: 6.5; y: 6.5; width: 11; height: 8; radius: 1.5 }
+        Solid { x: 6.5; y: 6.5; width: 11; height: 8; radius: 1.7 }
     }
 }

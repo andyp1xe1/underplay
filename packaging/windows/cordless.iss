@@ -22,8 +22,8 @@ DisableProgramGroupPage=yes
 ; `Close` below also reaches the application in the sessions of other users.
 CloseApplications=no
 WizardStyle=modern dynamic
-WizardImageFile=side.png
-WizardImageFileDynamicDark=side.png
+WizardImageFile=side-light.png
+WizardImageFileDynamicDark=side-dark.png
 WizardSmallImageFile=corner.png
 WizardSmallImageFileDynamicDark=corner.png
 SetupIconFile=..\..\apps\desktop\icon\cordless.ico

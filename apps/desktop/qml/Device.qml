@@ -31,7 +31,7 @@ Item {
             anchors.bottom: parent.bottom
             width: 100
             height: 62
-            radius: 6
+            radius: 12
             color: isLit ? page.glow : "transparent"
             border.width: 2
             border.color: isLit ? page.glow : Style.quiet
@@ -41,7 +41,7 @@ Item {
                 y: 15
                 width: 48
                 height: 31
-                radius: 3
+                radius: 6
                 color: page.glow
                 opacity: App.mode === "window" ? 1 : 0
                 Behavior on opacity { NumberAnimation { duration: 160 } }
@@ -51,7 +51,7 @@ Item {
         Rectangle {
             width: 152
             height: 88
-            radius: 6
+            radius: 12
             color: page.glow
             Behavior on color { ColorAnimation { duration: 220 } }
             Spinner {
