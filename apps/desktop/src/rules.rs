@@ -1,6 +1,6 @@
 // Colours and dimming come from `Style`, and the look of buttons from `Tap`. QML takes a property
 // named like `onAccent` for a signal handler and leaves it at its default. Only `platform` asks which
-// system it runs on.
+// system it runs on, and only `window` and `main` use Qt.
 
 use std::path::{Path, PathBuf};
 
@@ -42,6 +42,10 @@ fn problem_in_qml(file: &str, line: &str) -> Option<&'static str> {
 }
 
 fn problem_in_rust(file: &str, line: &str) -> Option<&'static str> {
+    let is_qt = line.contains("cxx_qt") && !["window.rs", "main.rs"].contains(&file);
+    if is_qt {
+        return Some("belongs in window");
+    }
     let is_allowed = file.starts_with("platform") || line.contains(NO_CONSOLE);
     let asks = line.contains("cfg") && SYSTEMS.iter().any(|system| line.contains(system));
     (asks && !is_allowed).then_some("belongs in platform")
@@ -97,8 +101,11 @@ fn finds_problems() {
     }
     assert!(problem_in_qml("Rows.qml", "color: Style.ink").is_none());
     for line in ["#[cfg(windows)]", "if cfg!(target_os = \"linux\") {"] {
-        assert!(problem_in_rust("app.rs", line).is_some(), "{line}");
+        assert!(problem_in_rust("control/mod.rs", line).is_some(), "{line}");
         assert!(problem_in_rust("platform/mod.rs", line).is_none(), "{line}");
     }
-    assert!(problem_in_rust("devices.rs", "#[cfg(feature = \"fake\")]").is_none());
+    assert!(problem_in_rust("control/devices.rs", "#[cfg(feature = \"fake\")]").is_none());
+    let qt = "use cxx_qt_lib::QString;";
+    assert!(problem_in_rust("control/mod.rs", qt).is_some());
+    assert!(problem_in_rust("window.rs", qt).is_none());
 }

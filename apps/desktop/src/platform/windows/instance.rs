@@ -6,7 +6,7 @@ use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HANDLE, WAI
 use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject, INFINITE};
 use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
 
-use crate::devices::APP;
+use crate::control::devices::APP;
 
 pub fn is_first() -> bool {
     match event() {

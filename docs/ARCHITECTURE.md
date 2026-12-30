@@ -231,6 +231,22 @@ otherwise be rules for each application:
 Serves a media file over HTTP and instructs the receiver to play it. The file is not
 re-encoded. Codec support depends on the receiver.
 
+## Applications
+
+`crates` contains what programs are built from, `apps` the programs, each in its own folder and
+language, and `packaging` how they are distributed. Applications use crates, and never each other.
+
+`apps/desktop` has these parts, and a test in `rules.rs` keeps them apart:
+
+- `control` is what the application does, without Qt. `state` turns an event into the next state and
+  actions, without threads or devices. The thread of `control` carries the actions out.
+- `window` translates requests of the interface, and states for it. Only it and `main` use Qt.
+- `platform` is everything that differs between systems, with the same functions for each. It names
+  the tray, a QML file that offers the same as `Tray.qml`.
+- `qml` is the interface. Colours are in `Style`, and the look of buttons in `Tap`.
+
+A second program that needs `control` makes it a crate.
+
 ## Code rules
 
 Mistakes are made impossible where types, ownership and scopes can do it:

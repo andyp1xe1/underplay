@@ -29,6 +29,6 @@ fn main() {
     let style = QmlFile::from("qml/Style.qml").singleton(true);
     let module = QmlModule::new("cordless").qml_files(FILES).qml_file(style);
     CxxQtBuilder::new_qml_module(module)
-        .files(["src/app.rs"])
+        .files(["src/window.rs"])
         .build();
 }

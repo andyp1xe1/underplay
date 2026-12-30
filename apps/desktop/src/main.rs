@@ -1,12 +1,11 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-#[allow(unsafe_code)]
-mod app;
-mod devices;
-mod drivers;
+mod control;
 mod platform;
 #[cfg(test)]
 mod rules;
+#[allow(unsafe_code)]
+mod window;
 
 use std::process::ExitCode;
 
