@@ -14,7 +14,7 @@ use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QQuickStyle, QString, Q
 
 fn main() {
     #[cfg(windows)]
-    if let Some(code) = drivers::install_as_administrator() {
+    if let Some(code) = drivers::act_as_administrator() {
         std::process::exit(code);
     }
     style::prepare();

@@ -44,11 +44,19 @@ following projects.
 - Source: <https://github.com/eiz/SynchronousAudioRouter>, version 0.14.0
 - License: MIT (driver and its documentation)
 - `crates/cordless-source/src/windows/speaker.rs` and `ring.rs` implement the documented interface
-  of the driver. The driver is not included
+  of the driver. The Windows installer contains the released installer of the driver
 
 ## SudoVDA
 
 - Source: <https://github.com/SudoMaker/SudoVDA>, commit `a4b09fa`
 - License: MIT or CC0-1.0
-- `crates/cordless-source/src/windows/virtual_screen.rs` implements the interface of the driver. The
-  driver is not included
+- `crates/cordless-source/src/windows/virtual_screen.rs` implements the interface of the driver
+- `app/installer/sudovda/` contains the driver, version 1.10.9.289, unchanged from the installer of
+  [Apollo](https://github.com/ClassicOldSong/Apollo) 0.4.6. It is signed with a certificate of its
+  author, `sudovda.cer`
+
+## Only in the Windows installer
+
+- [nefcon](https://github.com/nefarius/nefcon) 1.12.0, MIT
+- [Qt](https://www.qt.io) 6, LGPL-3.0 or GPL-3.0
+- Microsoft Visual C++ runtime, under the terms of Visual Studio

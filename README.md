@@ -32,7 +32,7 @@ The API is unstable.
   speakers and [SudoVDA](https://github.com/SudoMaker/SudoVDA) for screens, Windows 10 2004 or later
 
 - `app`: Qt 6.8 or later
-- `app` on Windows installs missing drivers from the folder `drivers` next to it, which is not included:
+- `app` on Windows installs missing drivers from the folder `drivers` next to it, which its installer adds:
   `speaker.msi` is the installer of Synchronous Audio Router, and `screen` contains `SudoVDA.inf`,
   `SudoVDA.dll`, `sudovda.cat`, `sudovda.cer` and [`nefconc.exe`](https://github.com/nefarius/nefcon)
 - `app` with the feature `fake` simulates missing drivers if `CORDLESS_DRIVERS=missing` is set
@@ -82,6 +82,10 @@ The application is a separate workspace, so that the libraries do not require Qt
 cd app && cargo run --release
 cd app && cargo run --release --features fake    # with simulated receivers in the list
 ```
+
+On Windows, `app/installer/build.ps1` builds the installer with the drivers. It requires
+[Inno Setup](https://jrsoftware.org/isinfo.php) 6.7, and the path of Qt's `qmake.exe` in `QMAKE`. The
+installer accepts `/VERYSILENT`, and its uninstaller also `/REMOVEDRIVERS`.
 
 Without a receiver, `cargo fake-tv` starts a simulated one on this computer and prints its address,
 which the examples accept instead of a name. It saves the received video and sound to

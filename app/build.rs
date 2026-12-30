@@ -18,6 +18,11 @@ const FILES: [&str; 14] = [
 ];
 
 fn main() {
+    #[cfg(windows)]
+    winresource::WindowsResource::new()
+        .set_icon_with_id("icon/cordless.ico", "IDI_ICON1")
+        .compile()
+        .expect("the icon is added with rc.exe");
     let style = QmlFile::from("qml/Style.qml").singleton(true);
     let module = QmlModule::new("cordless").qml_files(FILES).qml_file(style);
     CxxQtBuilder::new_qml_module(module)

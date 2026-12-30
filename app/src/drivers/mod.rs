@@ -5,7 +5,7 @@ mod simulated;
 mod windows;
 
 #[cfg(windows)]
-pub use windows::install_as_administrator;
+pub use windows::act_as_administrator;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(not(windows), allow(dead_code))]

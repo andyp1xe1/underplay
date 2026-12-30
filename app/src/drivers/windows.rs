@@ -1,4 +1,5 @@
-// The application starts itself again as administrator with `INSTALL`. Its folder `drivers` contains
+// The application starts itself again as administrator with `INSTALL`, and its uninstaller starts it
+// with `REMOVE`. Its folder `drivers` contains
 // `speaker.msi`, the installer of Synchronous Audio Router, and in `screen` the files of SudoVDA and
 // `nefconc.exe`.
 //
@@ -25,8 +26,16 @@ use windows::Win32::UI::Shell::{
 use super::{are_missing, Outcome};
 
 const INSTALL: &str = "--install-drivers";
-const HARDWARE: &str = r"root\sudomaker\sudovda";
-const DISPLAY_CLASS: &str = "4D36E968-E325-11CE-BFC1-08002BE10318";
+const REMOVE: &str = "--remove-drivers";
+const DEVICE: [&str; 4] = [
+    "--hardware-id",
+    r"root\sudomaker\sudovda",
+    "--class-guid",
+    "4D36E968-E325-11CE-BFC1-08002BE10318",
+];
+/// SHA-1 of `sudovda.cer`.
+const CERTIFICATE: &str = "3c918fc73525ad8b1521b6db26b71f694277cc49";
+const STORES: [&str; 2] = ["root", "TrustedPublisher"];
 const START_CHECKS: u32 = 50;
 const START_PAUSE: Duration = Duration::from_millis(200);
 
@@ -64,11 +73,17 @@ fn run_as_administrator() -> Result<u32> {
     Ok(code)
 }
 
-pub fn install_as_administrator() -> Option<i32> {
-    if std::env::args().nth(1)? != INSTALL {
-        return None;
-    }
+pub fn act_as_administrator() -> Option<i32> {
+    let act = match std::env::args().nth(1)?.as_str() {
+        INSTALL => install_missing,
+        REMOVE => remove,
+        _ => return None,
+    };
     let folder = std::env::current_exe().ok()?.parent()?.join("drivers");
+    Some(i32::from(!act(&folder)))
+}
+
+fn install_missing(folder: &Path) -> bool {
     for driver in missing_drivers() {
         match driver {
             Driver::Screen => install_screen(&folder.join("screen")),
@@ -76,7 +91,14 @@ pub fn install_as_administrator() -> Option<i32> {
             _ => {}
         }
     }
-    Some(i32::from(!start()))
+    start()
+}
+
+fn remove(folder: &Path) -> bool {
+    remove_speaker(&folder.join("speaker.msi"));
+    remove_screen(&folder.join("screen"));
+    let missing = missing_drivers();
+    missing.contains(&Driver::Screen) && missing.contains(&Driver::Speaker)
 }
 
 #[allow(clippy::disallowed_methods)]
@@ -91,14 +113,22 @@ fn start() -> bool {
 }
 
 fn install_speaker(installer: &Path) {
-    let options = ["/qn".as_ref(), "/norestart".as_ref()];
-    let installer = ["/i".as_ref(), installer.as_os_str()];
-    run(&system("msiexec.exe"), installer.into_iter().chain(options));
+    run_installer("/i", installer);
+}
+
+fn remove_speaker(installer: &Path) {
+    run_installer("/x", installer);
+}
+
+fn run_installer(action: &str, installer: &Path) {
+    let options = ["/qn", "/norestart"].map(OsStr::new);
+    let action = [action.as_ref(), installer.as_os_str()];
+    run(&system("msiexec.exe"), action.into_iter().chain(options));
 }
 
 fn install_screen(folder: &Path) {
     let certificate = folder.join("sudovda.cer");
-    for store in ["root", "TrustedPublisher"] {
+    for store in STORES {
         let options = ["-addstore", "-f", store].map(OsStr::new);
         let certificate = [certificate.as_os_str()];
         run(
@@ -107,14 +137,31 @@ fn install_screen(folder: &Path) {
         );
     }
     let tool = folder.join("nefconc.exe");
-    let device = ["--hardware-id", HARDWARE, "--class-guid", DISPLAY_CLASS];
-    let remove = ["--remove-device-node"].into_iter().chain(device);
-    run(&tool, remove.map(OsStr::new));
+    remove_device(&tool);
     let create = ["--create-device-node", "--class-name", "Display"];
-    run(&tool, create.into_iter().chain(device).map(OsStr::new));
-    let driver = folder.join("SudoVDA.inf");
-    let install = ["--install-driver".as_ref(), "--inf-path".as_ref()];
-    run(&tool, install.into_iter().chain([driver.as_os_str()]));
+    run(&tool, create.into_iter().chain(DEVICE).map(OsStr::new));
+    run_driver_file(&tool, "--install-driver", folder);
+}
+
+fn remove_screen(folder: &Path) {
+    let tool = folder.join("nefconc.exe");
+    remove_device(&tool);
+    run_driver_file(&tool, "--uninstall-driver", folder);
+    for store in STORES {
+        let options = ["-delstore", store, CERTIFICATE].map(OsStr::new);
+        run(&system("certutil.exe"), options.into_iter());
+    }
+}
+
+fn remove_device(tool: &Path) {
+    let remove = ["--remove-device-node"].into_iter().chain(DEVICE);
+    run(tool, remove.map(OsStr::new));
+}
+
+fn run_driver_file(tool: &Path, action: &str, folder: &Path) {
+    let file = folder.join("SudoVDA.inf");
+    let action = [action.as_ref(), "--inf-path".as_ref(), file.as_os_str()];
+    run(tool, action.into_iter());
 }
 
 fn run<'a>(program: &Path, arguments: impl Iterator<Item = &'a OsStr>) {
