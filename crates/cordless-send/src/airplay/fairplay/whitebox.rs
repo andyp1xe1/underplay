@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// Ported from doubletake internal/airplay/fpsap.go and fairplay_crypto.go
-// @ be27776beb05beaa149a7096e4722f5cba60eb37 (LGPL-3.0-or-later).
-//! The SAP-pair digests: the m3 tail (a white-box network keyed by a
-//! descriptor of both SAP values), the ekey MAC key and the ekey wrapping
-//! key.
+//
+// What both SAP values result in: the end of m3, the key that signs a wrapped key, and the key that
+// wraps it.
+//
+// Adapted from tvpipe-fairplay, a port of `fpsap.go` and `fairplay_crypto.go` in
+// doubletake. See `mod.rs`.
 
 use super::md5::{self, bytes_be, compress, le_word, words_le, Mutation};
 use super::sap::sap_hash;
@@ -50,7 +51,6 @@ const DIGEST32_STATE: [u32; 4] = [0xb9f3dcdc, 0xfbdc740b, 0x60f77f86, 0x51907216
 const FIRST_POSITIONS: [usize; 16] = [0, 5, 10, 15, 4, 9, 14, 3, 8, 13, 2, 7, 12, 1, 6, 11];
 const SECOND_POSITIONS: [usize; 16] = [0, 13, 10, 7, 4, 1, 14, 11, 8, 5, 2, 15, 12, 9, 6, 3];
 
-/// `prefix || a || b || suffix`, MD5-padded to five 64-byte blocks.
 fn padded_pair(
     prefix: &[u8; 17],
     a: &[u8; 128],
@@ -71,8 +71,6 @@ fn padded_pair(
     blocks
 }
 
-/// The 20-byte descriptor of a (sender SAP, receiver SAP) pair: seeds the
-/// m3 tail network and is the ekey's HMAC-SHA1 key.
 pub(super) fn descriptor(local: &[u8; 128], remote: &[u8; 128]) -> [u8; 20] {
     let blocks = padded_pair(&DESCRIPTOR_PREFIX, local, remote, &DESCRIPTOR_SUFFIX);
     let mut state = words_le(&INITIAL_SESSION_KEY);
@@ -94,7 +92,6 @@ pub(super) fn descriptor(local: &[u8; 128], remote: &[u8; 128]) -> [u8; 20] {
     out
 }
 
-/// The AES-128 key that wraps the ekey's (key XOR mask).
 pub(super) fn wrapping_key(local: &[u8; 128], remote: &[u8; 128]) -> [u8; 16] {
     let blocks = padded_pair(&KDF_PREFIX, local, remote, &KDF_SUFFIX);
     let mut state = words_le(&INITIAL_SESSION_KEY);
@@ -108,7 +105,6 @@ pub(super) fn wrapping_key(local: &[u8; 128], remote: &[u8; 128]) -> [u8; 16] {
     bytes_be(state)
 }
 
-/// The 20-byte m3 tail for a SAP pair.
 pub(super) fn m3_tail(local: &[u8; 128], remote: &[u8; 128]) -> [u8; 20] {
     exchange(&descriptor(local, remote))
 }
@@ -203,13 +199,11 @@ fn mix(t: &NetworkTables, state: &mut [u8; 16], substituted: &[u8; 16]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_util::{hex, Sha256};
+    use crate::testing::vectors::decode;
 
-    /// Matches doubletake's TestFPSAPTableData expansion checksum, so the
-    /// tables survived the port intact.
     #[test]
     fn table_checksum() {
-        let mut hash = Sha256::new();
+        let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
         let mut written = 0;
         let mut write = |d: &[u8]| {
             hash.update(d);
@@ -238,9 +232,7 @@ mod tests {
             }
         }
         assert_eq!(written, 90128);
-        assert_eq!(
-            hex::encode(&hash.finish()),
-            "28d0986abebe30458348dfa2957aa1d52d6f3ad5a9468c5d8a9c4139b7ca2b43"
-        );
+        let expected = "28d0986abebe30458348dfa2957aa1d52d6f3ad5a9468c5d8a9c4139b7ca2b43";
+        assert_eq!(hash.finish().as_ref(), decode(expected).unwrap());
     }
 }

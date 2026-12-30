@@ -248,5 +248,3 @@ Enforced by `cargo clippy` and `cargo test`:
   `clippy.toml`. Exceptions are marked with `allow` at the function or module.
 - Doc comments are allowed on public items and crate roots only. Other comments are allowed only
   as file headers and directly above constants. Checked by `tools/comments`.
-
-`vendor/` is exempt.

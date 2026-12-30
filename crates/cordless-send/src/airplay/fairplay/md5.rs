@@ -1,25 +1,20 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// Ported from doubletake internal/airplay/fairplay_md5.go
-// @ be27776beb05beaa149a7096e4722f5cba60eb37 (LGPL-3.0-or-later).
-//! FairPlay's modified MD5 compression: standard rounds and constants, but
-//! big-endian message words and a message-schedule mutation after round 31.
+//
+// MD5 with words of the message in big-endian order, which change places after round 31.
+//
+// Adapted from tvpipe-fairplay, a port of `fairplay_md5.go` in doubletake. See `mod.rs`.
 
-/// The schedule mutation applied after round 31.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Mutation {
-    /// Swap word `i` with the word picked by nibble `i` of the state.
     Swap,
-    /// Rotate the eight words picked by the state's nibbles.
     Cycle,
-    /// Swap pairs of words picked by the state's nibbles (key derivation).
     Kdf,
 }
 
 const SHIFT: [u32; 64] = [
-    7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, //
-    5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, //
-    4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, //
-    6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+    7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9,
+    14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10, 15,
+    21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
 ];
 
 const K: [u32; 64] = [
@@ -33,7 +28,6 @@ const K: [u32; 64] = [
     0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
 ];
 
-/// One compression of `block` into `state`.
 pub(super) fn compress(state: [u32; 4], block: &[u8; 64], mutation: Mutation) -> [u32; 4] {
     let mut msg = [0u32; 16];
     for (i, w) in msg.iter_mut().enumerate() {
@@ -113,7 +107,6 @@ fn mutate(msg: &mut [u32; 16], [a, b, c, d]: [u32; 4], mutation: Mutation) {
     }
 }
 
-/// Little-endian words of a 16-byte key.
 pub(super) fn words_le(bytes: &[u8; 16]) -> [u32; 4] {
     let mut out = [0u32; 4];
     for (i, w) in out.iter_mut().enumerate() {
@@ -127,7 +120,6 @@ pub(super) fn words_le(bytes: &[u8; 16]) -> [u32; 4] {
     out
 }
 
-/// The state as 16 big-endian bytes.
 pub(super) fn bytes_be(words: [u32; 4]) -> [u8; 16] {
     let mut out = [0u8; 16];
     for (i, w) in words.iter().enumerate() {
@@ -136,7 +128,6 @@ pub(super) fn bytes_be(words: [u32; 4]) -> [u8; 16] {
     out
 }
 
-/// Bytes `4i..4i+4` of `bytes` as a little-endian word.
 pub(super) fn le_word(bytes: &[u8; 16], i: usize) -> u32 {
     u32::from_le_bytes([
         bytes[4 * i],

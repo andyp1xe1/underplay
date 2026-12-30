@@ -17,7 +17,6 @@ rustPlatform.buildRustPackage {
       ../../Cargo.toml
       ../../crates
       ../../tools
-      ../../vendor
       ../../apps/desktop/Cargo.toml
       ../../apps/desktop/Cargo.lock
       ../../apps/desktop/build.rs

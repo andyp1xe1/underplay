@@ -6,7 +6,6 @@ use std::time::Duration;
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
-use tvpipe_fairplay::FpSession;
 
 use super::control::{check, request, Control, REQUEST_TIMEOUT};
 use super::link::Link;
@@ -14,6 +13,7 @@ use super::network::{Connection, Network, Socket};
 use super::now;
 use crate::airplay::audio::Redundancy;
 use crate::airplay::events::Event;
+use crate::airplay::fairplay::Handshake;
 use crate::airplay::features::Feature;
 use crate::airplay::info::{Info, Version};
 use crate::airplay::keys::{self, AesKey, ChannelKeys};
@@ -665,32 +665,29 @@ async fn fairplay(
     secret: &[u8],
     random: &mut dyn Random,
 ) -> Result<Option<FairPlay>> {
-    let failed = |e: tvpipe_fairplay::Error| Error::new(ErrorKind::Other, e.to_string());
     let post = |body: Vec<u8>| {
         request("POST", "/fp-setup")
             .header("X-Apple-ET", FAIRPLAY_TYPE)
             .body("application/octet-stream", body)
     };
-    let mut session = FpSession::with_entropy(&random.bytes()?);
+    let handshake = Handshake::new(&random.bytes()?);
     let m2 = control
-        .send(post(session.m1().to_vec()), REQUEST_TIMEOUT)
+        .send(post(handshake.m1().to_vec()), REQUEST_TIMEOUT)
         .await?;
     if m2.status == 404 {
         return Ok(None);
     }
-    let m3 = session.m3(&check(m2, "FairPlay")?.body).map_err(failed)?;
+    let (m3, unconfirmed) = handshake.m3(&check(m2, "FairPlay")?.body)?;
     let m4 = control.send(post(m3.to_vec()), REQUEST_TIMEOUT).await?;
     if m4.status == 404 {
         return Ok(None);
     }
-    session
-        .check_m4(&check(m4, "FairPlay")?.body)
-        .map_err(failed)?;
+    let session = unconfirmed.confirm(&check(m4, "FairPlay")?.body)?;
     let key = random.bytes()?;
     let mask = random.bytes()?;
     Ok(Some(FairPlay {
         key: keys::stream_key(&key, secret),
         iv: random.bytes()?,
-        wrapped: session.wrap_key_with_mask(&key, &mask).map_err(failed)?,
+        wrapped: session.wrap(&key, &mask),
     }))
 }

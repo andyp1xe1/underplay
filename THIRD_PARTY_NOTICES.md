@@ -16,13 +16,13 @@ following projects.
 ## tvpipe-fairplay
 
 - Source: tvpipe, as above. Rust port of the FairPlay SAP code in doubletake
-- License: LGPL-3.0-or-later, one file Apache-2.0. License texts are in the directory
-- Copied to `vendor/tvpipe-fairplay/`. Only `Cargo.toml` was changed
+- License: LGPL-3.0-or-later, [`LICENSES/LGPL-3.0.txt`](LICENSES/LGPL-3.0.txt)
+- Adapted in `crates/cordless-send/src/airplay/fairplay/`, which keeps this license
 
 ## doubletake
 
 - Source: <https://github.com/omarroth/doubletake>
-- License: LGPL-3.0-or-later, text in `vendor/tvpipe-fairplay/`
+- License: LGPL-3.0-or-later, as above
 - Encoder settings adapted in `crates/cordless-encode/src/gstreamer.rs`
 
 ## RustPlay

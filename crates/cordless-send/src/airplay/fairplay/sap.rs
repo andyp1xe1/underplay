@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// Ported from doubletake internal/airplay/fairplay_sap.go
-// @ be27776beb05beaa149a7096e4722f5cba60eb37 (LGPL-3.0-or-later).
-//! FairPlay's proprietary "SAP hash" of one 64-byte block (not a standard
-//! hash). All arithmetic is on bytes and wraps, except where a step widens
-//! explicitly before a division or an index.
+//
+// The "SAP hash" of a block. Arithmetic wraps at a byte, except before a division or an index.
+//
+// Adapted from tvpipe-fairplay, a port of `fairplay_sap.go` in doubletake. See `mod.rs`.
 
 const INITIAL_HASH: [u8; 20] = [
     0x96, 0x5f, 0xc6, 0x53, 0xf8, 0x46, 0xcc, 0x18, 0xdf, 0xbe, 0xb2, 0xf8, 0x38, 0x62, 0xec, 0x22,
@@ -45,17 +44,14 @@ fn cube(v: u8) -> u8 {
     mul(mul(v, v), v)
 }
 
-/// Bitwise majority of three bytes.
 fn mj(a: u8, b: u8, c: u8) -> u8 {
     a ^ ((a ^ b) & (a ^ c))
 }
 
-/// Bits of `if_set` where `mask` is set, of `if_clear` elsewhere.
 fn sel(mask: u8, if_set: u8, if_clear: u8) -> u8 {
     if_clear ^ ((if_set ^ if_clear) & mask)
 }
 
-/// Rotate left by `count` (mod 8), but 0 when `count` is 0.
 fn roz(input: u8, count: u8) -> u8 {
     if count == 0 {
         0
@@ -64,8 +60,6 @@ fn roz(input: u8, count: u8) -> u8 {
     }
 }
 
-/// A seed byte indexed by `input` rotated in a wider integer
-/// (`count` is always below 8).
 fn wide_seed(input: u8, count: u8) -> u8 {
     if count == 0 {
         return SEED[0];
@@ -75,7 +69,6 @@ fn wide_seed(input: u8, count: u8) -> u8 {
     SEED[((i << count) | (i >> (8 - count))) % SEED.len()]
 }
 
-/// The SAP hash of one block.
 pub(super) fn sap_hash(block: &[u8; 64]) -> [u8; 16] {
     let mut hash = INITIAL_HASH;
     let mut matrix = INITIAL_MATRIX;
@@ -85,8 +78,6 @@ pub(super) fn sap_hash(block: &[u8; 64]) -> [u8; 16] {
     for (i, w) in work.iter_mut().enumerate() {
         *w = block[(i & 63) ^ 3];
     }
-    // The indices wrap as 32-bit unsigned integers, which changes the
-    // first of the four passes.
     for i in 0u32..840 {
         let x = work[(i.wrapping_sub(155) % 210) as usize];
         let y = work[(i.wrapping_sub(57) % 210) as usize];
@@ -129,11 +120,7 @@ pub(super) fn sap_hash(block: &[u8; 64]) -> [u8; 16] {
     out
 }
 
-/// The nonlinear mixing of hash/matrix/aux state from the work buffer.
-#[allow(clippy::many_single_char_names)]
 fn circuit(hash: &mut [u8; 20], matrix: &mut [u8; 35], aux: &mut [u8; 10], work: &mut [u8; 210]) {
-    // hi/si index hash/seed directly; h/m/s index hash/matrix/seed through
-    // a work byte; ma indexes matrix through an aux byte.
     macro_rules! hi {
         ($i:expr) => {
             hash[(($i) as usize) % 20]

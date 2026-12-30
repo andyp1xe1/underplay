@@ -10,6 +10,7 @@ pub(crate) mod bitrate;
 pub(crate) mod channel;
 pub(crate) mod discovery;
 pub(crate) mod events;
+pub(crate) mod fairplay;
 pub(crate) mod features;
 #[cfg(test)]
 mod fuzz;

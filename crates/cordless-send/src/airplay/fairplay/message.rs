@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// Ported from doubletake internal/airplay/fairplay_message.go
-// @ be27776beb05beaa149a7096e4722f5cba60eb37 (LGPL-3.0-or-later).
-//! The FairPlay message cipher for the 128-byte SAP values in m2 and m3:
-//! CBC over an AES-shaped block transform whose middle round keys are
-//! fixed per mode (no AES key schedule), so `crypto::aes` cannot do it.
+//
+// The cipher of the SAP values in m2 and m3: CBC with a block cipher like AES, whose middle
+// round keys are constants for each mode.
+//
+// Adapted from tvpipe-fairplay, a port of `fairplay_message.go` in doubletake. See `mod.rs`.
 
-/// Number of modes the receiver may pick in m2.
 pub(super) const MODES: usize = 4;
 
-/// Encrypts a 128-byte SAP value with `mode` (< [`MODES`]).
 pub(super) fn encrypt(mode: usize, plaintext: &[u8; 128]) -> [u8; 128] {
     let mut out = [0u8; 128];
     let mut chain = IV[mode];
@@ -24,7 +22,6 @@ pub(super) fn encrypt(mode: usize, plaintext: &[u8; 128]) -> [u8; 128] {
     out
 }
 
-/// Decrypts a 128-byte SAP value with `mode` (< [`MODES`]).
 pub(super) fn decrypt(mode: usize, ciphertext: &[u8; 128]) -> [u8; 128] {
     let mut out = [0u8; 128];
     let mut chain = IV[mode];
@@ -161,7 +158,6 @@ const ROUND_KEY_10: [u8; 16] = [
 ];
 
 const MIDDLE_KEYS: [[[u8; 16]; 9]; MODES] = [
-    // Mode 0.
     [
         [
             0x6a, 0xf0, 0x08, 0xa6, 0xae, 0x51, 0x18, 0x26, 0x8a, 0xcc, 0xcb, 0x43, 0x57, 0xd1,
@@ -200,7 +196,6 @@ const MIDDLE_KEYS: [[[u8; 16]; 9]; MODES] = [
             0x8b, 0xc0,
         ],
     ],
-    // Mode 1.
     [
         [
             0x1b, 0x90, 0x18, 0xbe, 0xa4, 0x96, 0x13, 0xe8, 0x6a, 0xb4, 0x13, 0x62, 0x7c, 0x84,
@@ -239,7 +234,6 @@ const MIDDLE_KEYS: [[[u8; 16]; 9]; MODES] = [
             0xc8, 0x7e,
         ],
     ],
-    // Mode 2.
     [
         [
             0x2a, 0xb2, 0xeb, 0xe1, 0x14, 0x96, 0xa9, 0x65, 0x5d, 0xd1, 0xb2, 0x8a, 0x99, 0x10,
@@ -278,7 +272,6 @@ const MIDDLE_KEYS: [[[u8; 16]; 9]; MODES] = [
             0x6c, 0x09,
         ],
     ],
-    // Mode 3.
     [
         [
             0xf6, 0xa2, 0x23, 0xb4, 0xf0, 0x1d, 0x8a, 0x79, 0x27, 0xa7, 0xc9, 0x65, 0xde, 0x55,

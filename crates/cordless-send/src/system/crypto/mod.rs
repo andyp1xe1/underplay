@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use aes::cipher::{KeyIvInit, StreamCipher};
 use ring::signature::KeyPair;
-use ring::{aead, digest, hkdf, signature};
+use ring::{aead, digest, hkdf, hmac, signature};
 use x25519_dalek::{x25519, X25519_BASEPOINT_BYTES};
 
 use super::random::Random;
@@ -38,6 +38,13 @@ pub(crate) fn hkdf_sha512(ikm: &[u8], salt: &[u8], info: &[u8]) -> Key {
         .expand(&[info], hkdf::HKDF_SHA256)
         .and_then(|k| k.fill(&mut out))
         .expect("32 bytes is within the HKDF limit");
+    out
+}
+
+pub(crate) fn hmac_sha1(key: &[u8], message: &[u8]) -> [u8; 20] {
+    let key = hmac::Key::new(hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, key);
+    let mut out = [0; 20];
+    out.copy_from_slice(hmac::sign(&key, message).as_ref());
     out
 }
 
