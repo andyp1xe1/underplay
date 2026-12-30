@@ -10,7 +10,7 @@ Rectangle {
     default property alias extra: content.data
     signal closed()
 
-    color: Style.isDark ? "#a0000000" : "#66000000"
+    color: Style.shade
     opacity: isShown ? 1 : 0
     visible: opacity > 0
     Behavior on opacity { NumberAnimation { duration: 160 } }
@@ -25,7 +25,7 @@ Rectangle {
         width: 296
         height: content.implicitHeight + 52
         radius: 14
-        color: Style.sheet
+        color: Style.overlay
         scale: sheet.isShown ? 1 : 0.94
         Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
 

@@ -4,6 +4,8 @@
 mod app;
 mod devices;
 mod drivers;
+#[cfg(test)]
+mod looks;
 #[cfg_attr(target_os = "linux", path = "style/linux.rs")]
 #[cfg_attr(not(target_os = "linux"), path = "style/other.rs")]
 mod style;

@@ -3,7 +3,7 @@ import QtQuick.Shapes
 // Qt's BusyIndicator is not visibly animated at this size.
 Shape {
     id: s
-    property color ink: "#888888"
+    required property color ink
     width: 20; height: 20
     preferredRendererType: Shape.CurveRenderer
     ShapePath {

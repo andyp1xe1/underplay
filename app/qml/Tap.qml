@@ -1,11 +1,15 @@
 import QtQuick
 import QtQuick.Controls.Basic
+import cordless
 
-// Every button, and the only place that says how a disabled one looks.
-// Qt keeps `hovered` true for disabled buttons.
+// Every button, and the only place that says how one looks under the pointer, with the keyboard on it
+// and disabled. Qt keeps `hovered` true for disabled buttons.
 AbstractButton {
-    readonly property bool isOver: enabled && hovered
+    property color rest: Style.control
+    property color over: Style.controlOver
     property bool isDimmed: !enabled
-    opacity: isDimmed ? 0.38 : 1
+    property color fill: enabled && (down || hovered || visualFocus) ? over : rest
+    opacity: isDimmed ? Style.dimmed : 1
     Behavior on opacity { NumberAnimation { duration: 160 } }
+    Behavior on fill { ColorAnimation { duration: 90 } }
 }

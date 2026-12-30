@@ -34,6 +34,8 @@ ListView {
         readonly property bool isActive: list.active === modelData[0]
         width: list.width
         height: list.rowHeight
+        rest: Style.raised
+        over: Style.raisedOver
         onClicked: list.picked(modelData[0])
         Accessible.name: modelData[1]
         background: Rectangle {
@@ -41,8 +43,7 @@ ListView {
             topRightRadius: topLeftRadius
             bottomLeftRadius: row.index === list.count - 1 ? 12 : 0
             bottomRightRadius: bottomLeftRadius
-            color: row.down || row.isOver || row.visualFocus ? Style.hover : Style.raised
-            Behavior on color { ColorAnimation { duration: 90 } }
+            color: row.fill
             Rectangle {
                 visible: row.index > 0
                 x: 54

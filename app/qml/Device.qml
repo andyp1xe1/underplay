@@ -7,7 +7,7 @@ Item {
     readonly property string phase: isMine ? App.phase : "idle"
     readonly property bool isShowing: phase === "showing"
     readonly property bool isBusy: phase !== "idle" && !isShowing
-    readonly property color glow: isShowing ? Style.accent : Style.unlit
+    readonly property color glow: isShowing ? Style.accent : Style.off
 
     readonly property var says: ({
         idle: "Turn on to show",

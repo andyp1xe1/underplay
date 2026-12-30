@@ -44,7 +44,7 @@ Item {
             Accessible.checked: App.isOn
             background: Rectangle {
                 radius: 14
-                color: App.isOn ? Style.accent : Style.track
+                color: App.isOn ? Style.accent : Style.off
                 Behavior on color { ColorAnimation { duration: 180 } }
                 Rectangle {
                     visible: toggle.visualFocus
@@ -63,7 +63,7 @@ Item {
                     width: 22
                     height: 22
                     radius: 11
-                    color: "#ffffff"
+                    color: Style.knob
                     Behavior on x { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
                 }
             }

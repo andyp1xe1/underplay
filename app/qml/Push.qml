@@ -8,6 +8,8 @@ Tap {
     readonly property color ink: isMain ? Style.accentInk : Style.ink
     enabled: !isBusy
     isDimmed: !enabled && !isBusy
+    rest: isMain ? Style.accent : Style.control
+    over: isMain ? Style.accentOver : Style.controlOver
     implicitHeight: 38
     leftPadding: isBusy ? 40 : 18
     rightPadding: 18
@@ -22,9 +24,8 @@ Tap {
     }
     background: Rectangle {
         radius: 9
-        color: push.isMain ? Qt.darker(Style.accent, push.isOver ? 1.1 : 1) : push.isOver ? Style.pressed : Style.button
+        color: push.fill
         scale: push.down ? 0.98 : 1
-        Behavior on color { ColorAnimation { duration: 90 } }
         Spinner {
             visible: push.isBusy
             x: 13

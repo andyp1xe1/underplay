@@ -30,7 +30,7 @@ T.TextField {
     selectedTextColor: hasBoxes ? "transparent" : Style.accentInk
     selectByMouse: !hasBoxes
     font.pixelSize: 16
-    opacity: readOnly ? 0.55 : 1
+    opacity: readOnly ? Style.dimmed : 1
     echoMode: hasBoxes ? TextInput.Normal : TextInput.Password
     inputMethodHints: hasBoxes ? Qt.ImhDigitsOnly : Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
     maximumLength: hasBoxes ? digits : 128
@@ -63,7 +63,7 @@ T.TextField {
             visible: !field.hasBoxes
             anchors.fill: parent
             radius: 9
-            color: Style.field
+            color: Style.control
             border.width: 2
             border.color: field.edge
         }
@@ -79,7 +79,7 @@ T.TextField {
                     width: 48
                     height: 58
                     radius: 10
-                    color: Style.field
+                    color: Style.control
                     border.width: field.isWrong || field.activeFocus && index === field.length ? 2 : 0
                     border.color: field.edge
                     Text {

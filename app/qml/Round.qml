@@ -9,7 +9,7 @@ Tap {
     Accessible.name: sign === "close" ? "Close" : "Back"
     background: Rectangle {
         radius: 14
-        color: button.isOver || button.visualFocus ? Style.track : Style.round
+        color: button.fill
     }
     contentItem: Canvas {
         property color ink: Style.ink
