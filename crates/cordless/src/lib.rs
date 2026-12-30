@@ -49,7 +49,8 @@ pub use cordless_encode::{Fit, Format, Frame, Gpu, GpuPicture, Part};
 #[cfg(feature = "fake")]
 pub use cordless_send::fake;
 pub use cordless_send::{
-    discover, find, watch, Answer, CancellationToken, Code, ErrorKind, Receiver, Receivers,
+    discover, find, forget, paired, watch, Answer, CancellationToken, Code, ErrorKind, Receiver,
+    Receivers,
 };
 pub use cordless_source::{missing_drivers, Driver};
 pub use show::{show, Options, Steps, Tv};

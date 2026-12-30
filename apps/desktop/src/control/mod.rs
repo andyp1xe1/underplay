@@ -4,22 +4,25 @@
 pub mod devices;
 mod drivers;
 mod problem;
+mod settings;
 mod state;
 
 use std::collections::VecDeque;
 use std::sync::mpsc::{channel, Receiver as Messages, Sender};
 use std::thread::JoinHandle;
 
-use cordless::{show, Answer, CancellationToken, Code, End, Receiver, Source, Step};
+use cordless::{forget, show, Answer, CancellationToken, Code, End, Receiver, Source, Step};
 
 use crate::platform::Outcome;
 use problem::explain;
 use state::{Action, Event, Machine, Progress};
 
 pub use problem::Problem;
-pub use state::{Drivers, Mode, Phase, Request, State, Tv};
+pub use settings::{Setting, Settings};
+pub use state::{Drivers, Mode, Page, Phase, Request, State, Tv};
 
 const SAVED_MODE: &str = "mode";
+const SAVED_SETTINGS: &str = "settings";
 
 enum Message {
     Request(Request),
@@ -61,7 +64,7 @@ pub fn start() -> (Control, States) {
     let (states, changes) = channel();
     let watching = CancellationToken::new();
     let runner = Runner {
-        machine: Machine::new(saved_mode(), drivers::are_missing()),
+        machine: Machine::new(saved_mode(), saved_settings(), drivers::are_missing()),
         messages: messages.clone(),
         found: Vec::new(),
         tv: None,
@@ -87,6 +90,7 @@ struct Runner {
 
 impl Runner {
     fn run(mut self, queue: Messages<Message>, states: Sender<State>) {
+        self.machine.handle(saved_tvs());
         let mut last = self.machine.state().clone();
         let _ = states.send(last.clone());
         for message in queue {
@@ -95,7 +99,9 @@ impl Runner {
             };
             let mut events = VecDeque::from([event]);
             while let Some(event) = events.pop_front() {
+                let has_ended = matches!(event, Event::Ended { .. });
                 let actions = self.machine.handle(event);
+                events.extend(has_ended.then(saved_tvs));
                 events.extend(actions.into_iter().filter_map(|action| self.act(action)));
             }
             if *self.machine.state() != last {
@@ -174,15 +180,38 @@ impl Runner {
                 let outcome = std::iter::once_with(drivers::install);
                 forward(outcome, &self.messages, Message::Installed);
             }
+            Action::Fit => {
+                if let Some(tv) = &self.tv {
+                    tv.set_fit(self.settings().fit());
+                }
+            }
+            Action::SaveSettings => {
+                let names = self.settings().names().join(" ");
+                let _ = devices::storage().save(SAVED_SETTINGS, names.as_bytes());
+            }
+            Action::Forget => {
+                if let Err(error) = forget(&*devices::storage()) {
+                    eprintln!("{error}");
+                }
+                return Some(saved_tvs());
+            }
         }
         None
+    }
+
+    fn settings(&self) -> &Settings {
+        &self.machine.state().settings
     }
 
     fn show(&mut self, name: &str, mode: Mode) -> Option<Event> {
         let Some(receiver) = self.found.iter().find(|r| r.name() == name) else {
             return Some(self.ended(Some(problem::NO_ANSWER)));
         };
-        match show(receiver, Source::from(mode), devices::options()) {
+        match show(
+            receiver,
+            Source::from(mode),
+            devices::options(self.settings()),
+        ) {
             Err(error) => Some(self.ended(Some(explain(&error)))),
             Ok((tv, steps)) => {
                 self.tv = Some(tv);
@@ -209,7 +238,21 @@ fn forward<T: 'static>(
     });
 }
 
+fn saved_tvs() -> Event {
+    Event::Saved {
+        are_tvs_saved: devices::are_saved(),
+    }
+}
+
 fn saved_mode() -> Mode {
-    let saved = devices::storage().load(SAVED_MODE).ok().flatten();
-    Mode::named(&String::from_utf8_lossy(&saved.unwrap_or_default()))
+    Mode::named(&saved(SAVED_MODE).unwrap_or_default())
+}
+
+fn saved_settings() -> Settings {
+    saved(SAVED_SETTINGS).map_or_else(Settings::default, |names| Settings::named(&names))
+}
+
+fn saved(name: &str) -> Option<String> {
+    let saved = devices::storage().load(name).ok().flatten()?;
+    String::from_utf8(saved).ok()
 }

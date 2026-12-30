@@ -70,7 +70,7 @@ mod testing;
 mod types;
 mod wire;
 
-pub use connect::{connect, Answer, Connecting, Options, Step};
+pub use connect::{connect, forget, paired, Answer, Connecting, Options, Step};
 pub use error::{Error, ErrorKind, Result};
 pub use receiver::{discover, find, watch, Receiver, Receivers};
 pub use session::{Sent, Session, Sound, Video};

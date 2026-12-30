@@ -527,6 +527,9 @@ fn connects_if_the_identity_cannot_be_saved() {
         fn save(&self, _: &str, _: &[u8]) -> std::io::Result<()> {
             Err(std::io::ErrorKind::PermissionDenied.into())
         }
+        fn remove(&self, _: &str) -> std::io::Result<()> {
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        }
     }
 
     simulate(async {

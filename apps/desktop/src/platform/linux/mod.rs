@@ -14,6 +14,10 @@ use crate::platform::{Look, Outcome};
 
 /// None. A desktop with one names its QML file, which offers the same as `Tray.qml`.
 pub const TRAY: &str = "";
+/// From the folder of the program.
+pub const LICENSES: &str = "../share/licenses/cordless";
+
+const NAME: &str = "/proc/sys/kernel/hostname";
 
 #[allow(clippy::disallowed_methods)]
 pub fn start() -> Option<ExitCode> {
@@ -33,6 +37,12 @@ pub fn look() -> Look {
 
 /// Every start opens its own window.
 pub fn called(_: impl FnMut() + Send + 'static) {}
+
+#[allow(clippy::disallowed_methods)]
+pub fn computer_name() -> Option<String> {
+    let name = std::fs::read_to_string(NAME).ok()?.trim().to_owned();
+    (!name.is_empty() && name != "localhost").then_some(name)
+}
 
 /// No drivers are needed.
 pub fn install_drivers() -> Outcome {

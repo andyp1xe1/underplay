@@ -15,7 +15,8 @@ QtObject {
 
     readonly property color control: isDark ? "#3a3a40" : "#e2e2e7"
     readonly property color controlOver: isDark ? "#46464d" : "#d2d2d8"
-    readonly property color accent: App.accent !== "" ? App.accent : "#3584e4"
+    readonly property color icon: "#3584e4"
+    readonly property color accent: App.accent !== "" ? App.accent : icon
     readonly property color accentOver: Qt.darker(accent, 1.1)
     readonly property color off: isDark ? "#4a4a51" : "#cfcfd5"
     readonly property color knob: "#ffffff"

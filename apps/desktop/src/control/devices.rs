@@ -1,7 +1,10 @@
 use std::sync::Arc;
 
-use cordless::{watch, CancellationToken, Options, Receiver};
+use cordless::{paired, watch, CancellationToken, Options, Receiver};
 use cordless_storage::{Directory, Memory, Storage};
+
+use super::settings::Settings;
+use crate::platform;
 
 pub const APP: &str = if cfg!(feature = "fake") {
     "cordless-dev"
@@ -16,11 +19,20 @@ pub fn storage() -> Arc<dyn Storage> {
     }
 }
 
-pub fn options() -> Options {
-    Options {
+pub fn options(settings: &Settings) -> Options {
+    let mut options = Options {
         storage: storage(),
         ..Options::default()
+    };
+    if let Some(name) = platform::computer_name() {
+        options.name = name;
     }
+    settings.apply(&mut options);
+    options
+}
+
+pub fn are_saved() -> bool {
+    paired(&*storage()).is_ok_and(|names| !names.is_empty())
 }
 
 pub fn lists(cancel: &CancellationToken) -> impl Iterator<Item = Vec<Receiver>> {

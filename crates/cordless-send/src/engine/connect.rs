@@ -91,6 +91,21 @@ fn storage_error(e: impl std::fmt::Display) -> Error {
     Error::protocol(format!("saved pairings: {e}"))
 }
 
+fn load(storage: &dyn Storage) -> Result<Pairings> {
+    match storage.load(PAIRINGS).map_err(storage_error)? {
+        Some(saved) => Pairings::from_bytes(&saved).map_err(|e| storage_error(e.0)),
+        None => Ok(Pairings::default()),
+    }
+}
+
+pub(crate) fn paired(storage: &dyn Storage) -> Result<Vec<String>> {
+    Ok(load(storage)?.names())
+}
+
+pub(crate) fn forget(storage: &dyn Storage) -> Result<()> {
+    storage.remove(PAIRINGS).map_err(storage_error)
+}
+
 impl Connector {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
@@ -102,10 +117,7 @@ impl Connector {
         storage: Arc<dyn Storage>,
         mut random: Box<dyn Random + Send>,
     ) -> Result<Connector> {
-        let mut pairings = match storage.load(PAIRINGS).map_err(storage_error)? {
-            Some(saved) => Pairings::from_bytes(&saved).map_err(|e| storage_error(e.0))?,
-            None => Pairings::default(),
-        };
+        let mut pairings = load(&*storage)?;
         let is_new = !pairings.has_identity();
         let connector = Connector {
             target,

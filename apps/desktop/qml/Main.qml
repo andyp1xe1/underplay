@@ -64,17 +64,42 @@ Window {
         Behavior on color { ColorAnimation { duration: 160 } }
 
         Page {
-            isCurrent: App.opened === ""
+            isCurrent: App.page === "tvs"
             Devices { anchors.fill: parent }
         }
         Page {
-            isCurrent: App.opened !== ""
+            isCurrent: App.page === "tv"
             Device { anchors.fill: parent }
+        }
+        Page {
+            isCurrent: App.page === "settings"
+            Settings {
+                anchors.fill: parent
+                onForgetting: forget.isShown = true
+            }
         }
         Header {
             width: parent.width
             onDragged: window.startSystemMove()
             onClosed: window.close()
+        }
+        Sheet {
+            id: forget
+            anchors.fill: parent
+            radius: 12
+            title: "Forget saved TVs?"
+            line: "They ask for a code or for your permission again."
+            onIsShownChanged: if (isShown) forceActiveFocus()
+            onClosed: isShown = false
+            Push {
+                anchors.horizontalCenter: parent.horizontalCenter
+                isMain: true
+                text: "Forget"
+                onClicked: {
+                    App.forget();
+                    forget.isShown = false;
+                }
+            }
         }
         Code {
             anchors.fill: parent

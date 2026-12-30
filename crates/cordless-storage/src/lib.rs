@@ -24,6 +24,9 @@ pub trait Storage: Send + Sync {
 
     /// Saves `data` as `name`. A failure leaves the old data intact.
     fn save(&self, name: &str, data: &[u8]) -> Result<()>;
+
+    /// Removes what is saved as `name`, if there is anything.
+    fn remove(&self, name: &str) -> Result<()>;
 }
 
 /// Keeps data until it is dropped.
@@ -43,6 +46,11 @@ impl Storage for Memory {
 
     fn save(&self, name: &str, data: &[u8]) -> Result<()> {
         self.data().insert(name.to_owned(), data.to_vec());
+        Ok(())
+    }
+
+    fn remove(&self, name: &str) -> Result<()> {
+        self.data().remove(name);
         Ok(())
     }
 }
@@ -105,6 +113,14 @@ impl Storage for Directory {
             let _ = std::fs::remove_file(&temporary);
         })
     }
+
+    #[allow(clippy::disallowed_methods)]
+    fn remove(&self, name: &str) -> Result<()> {
+        match std::fs::remove_file(self.file(name)?) {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
 }
 
 fn config_directory(variable: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
@@ -132,6 +148,10 @@ mod tests {
         storage.save("b.plist", b"").unwrap();
         assert_eq!(storage.load("a").unwrap().unwrap(), b"second");
         assert_eq!(storage.load("b.plist").unwrap().unwrap(), b"");
+        storage.save("c", b"third").unwrap();
+        storage.remove("c").unwrap();
+        storage.remove("c").unwrap();
+        assert_eq!(storage.load("c").unwrap(), None);
     }
 
     #[test]

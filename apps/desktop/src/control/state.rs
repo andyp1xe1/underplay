@@ -3,13 +3,13 @@
 use cordless::{Kind, Receiver, Source};
 
 use super::problem::{Problem, NO_ANSWER};
+use super::settings::{Setting, Settings};
 use crate::platform::Outcome;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct State {
     pub tvs: Vec<Tv>,
-    /// The one whose page is open.
-    pub opened: Option<String>,
+    pub page: Page,
     /// The one that is shown on, or connected.
     pub target: Option<String>,
     pub mode: Mode,
@@ -19,6 +19,17 @@ pub struct State {
     pub drivers: Drivers,
     pub is_on: bool,
     pub is_pin: bool,
+    pub settings: Settings,
+    /// Changed settings that are used from the next show on.
+    pub waiting: Vec<Setting>,
+    pub are_tvs_saved: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Page {
+    Tvs,
+    Tv(String),
+    Settings,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,13 +69,14 @@ pub enum Drivers {
 
 #[derive(Debug)]
 pub enum Request {
-    Open(String),
-    Back,
+    Open(Page),
     Choose(Mode),
     Turn(bool),
     Enter(String),
     Dismiss,
     Install,
+    Set(Setting, bool),
+    Forget,
 }
 
 #[derive(Debug)]
@@ -77,6 +89,9 @@ pub enum Event {
         are_drivers_missing: bool,
     },
     Installed(Outcome),
+    Saved {
+        are_tvs_saved: bool,
+    },
 }
 
 #[derive(Debug)]
@@ -99,17 +114,21 @@ pub enum Action {
     Answer(String),
     Save(Mode),
     Install,
+    Fit,
+    SaveSettings,
+    Forget,
 }
 
 pub struct Machine {
     state: State,
+    used: Option<Settings>,
     is_asked: bool,
     entered: Option<String>,
     next: Option<String>,
 }
 
 impl Machine {
-    pub fn new(mode: Mode, are_drivers_missing: bool) -> Machine {
+    pub fn new(mode: Mode, settings: Settings, are_drivers_missing: bool) -> Machine {
         let drivers = match are_drivers_missing {
             true => Drivers::Missing,
             false => Drivers::Ready,
@@ -117,7 +136,7 @@ impl Machine {
         Machine {
             state: State {
                 tvs: Vec::new(),
-                opened: None,
+                page: Page::Tvs,
                 target: None,
                 mode,
                 phase: Phase::Idle,
@@ -125,7 +144,11 @@ impl Machine {
                 drivers,
                 is_on: false,
                 is_pin: true,
+                settings,
+                waiting: Vec::new(),
+                are_tvs_saved: false,
             },
+            used: None,
             is_asked: false,
             entered: None,
             next: None,
@@ -156,22 +179,26 @@ impl Machine {
                 };
                 None
             }
+            Event::Saved { are_tvs_saved } => {
+                self.state.are_tvs_saved = are_tvs_saved;
+                None
+            }
         };
         action.into_iter().collect()
     }
 
     fn request(&mut self, request: Request) -> Vec<Action> {
         let action = match request {
-            Request::Open(name) => {
-                self.state.opened = Some(name.clone());
-                let is_other = self.state.target.as_ref() != Some(&name);
-                (self.state.is_on && is_other)
-                    .then(|| self.show(name))
-                    .flatten()
-            }
-            Request::Back => {
-                self.state.opened = None;
-                None
+            Request::Open(page) => {
+                self.state.page = page.clone();
+                match page {
+                    Page::Tv(name)
+                        if self.state.is_on && self.state.target.as_ref() != Some(&name) =>
+                    {
+                        self.show(name)
+                    }
+                    _ => None,
+                }
             }
             Request::Choose(mode) => {
                 self.state.mode = mode;
@@ -195,8 +222,20 @@ impl Machine {
                 self.state.drivers = Drivers::Installing;
                 Some(Action::Install)
             }
+            Request::Set(setting, is_on) => {
+                self.state.settings.set(setting, is_on);
+                self.compare();
+                let fit = (setting == Setting::Fill && self.is_running()).then_some(Action::Fit);
+                return fit.into_iter().chain([Action::SaveSettings]).collect();
+            }
+            Request::Forget => (!self.is_running()).then_some(Action::Forget),
         };
         action.into_iter().collect()
+    }
+
+    fn compare(&mut self) {
+        let used = self.used.as_ref();
+        self.state.waiting = used.map_or_else(Vec::new, |used| self.state.settings.waiting(used));
     }
 
     fn is_running(&self) -> bool {
@@ -206,10 +245,10 @@ impl Machine {
     fn turn(&mut self, is_on: bool) -> Option<Action> {
         self.next = None;
         self.state.is_on = is_on && self.state.drivers == Drivers::Ready;
-        match self.state.opened.clone() {
+        match self.state.page.clone() {
             _ if !self.state.is_on => self.stop(),
-            Some(name) => self.show(name),
-            None => None,
+            Page::Tv(name) => self.show(name),
+            _ => None,
         }
     }
 
@@ -224,6 +263,7 @@ impl Machine {
             return self.ended(Some(NO_ANSWER), false);
         }
         self.state.phase = Phase::Connecting;
+        self.used = Some(self.state.settings.clone());
         Some(Action::Show(name, self.state.mode))
     }
 
@@ -275,7 +315,7 @@ impl Machine {
         match problem {
             Some(_) if are_drivers_missing => {
                 self.state.drivers = Drivers::Missing;
-                self.state.opened = None;
+                self.state.page = Page::Tvs;
                 self.next = None;
             }
             Some(problem) => self.report(problem),
@@ -283,6 +323,8 @@ impl Machine {
         }
         self.state.target = None;
         self.state.phase = Phase::Idle;
+        self.used = None;
+        self.compare();
         (self.is_asked, self.entered) = (false, None);
         match self.next.take() {
             Some(next) => self.show(next),
@@ -361,7 +403,7 @@ mod tests {
     const SECOND: &str = "Classroom";
 
     fn machine() -> Machine {
-        let mut machine = Machine::new(Mode::Second, false);
+        let mut machine = Machine::new(Mode::Second, Settings::default(), false);
         let tv = |name: &str| Tv {
             name: name.to_owned(),
             kind: "TV",
@@ -375,7 +417,7 @@ mod tests {
     }
 
     fn open(machine: &mut Machine, name: &str) -> Vec<Action> {
-        ask(machine, Request::Open(name.to_owned()))
+        ask(machine, Request::Open(Page::Tv(name.to_owned())))
     }
 
     fn step(machine: &mut Machine, progress: Progress) -> Vec<Action> {
@@ -412,7 +454,7 @@ mod tests {
     fn opening_a_page_shows_nothing_while_off() {
         let mut machine = machine();
         assert_eq!(open(&mut machine, FIRST), []);
-        assert_eq!(machine.state().opened.as_deref(), Some(FIRST));
+        assert_eq!(machine.state().page, Page::Tv(FIRST.to_owned()));
     }
 
     #[test]
@@ -429,7 +471,7 @@ mod tests {
     #[test]
     fn another_tv_waits_for_the_end_of_the_first() {
         let mut machine = showing();
-        ask(&mut machine, Request::Back);
+        ask(&mut machine, Request::Open(Page::Tvs));
         assert_eq!(open(&mut machine, SECOND), [Action::Stop]);
         let shows = end(&mut machine, None);
         assert_eq!(shows, [Action::Show(SECOND.to_owned(), Mode::Second)]);
@@ -450,7 +492,7 @@ mod tests {
     fn an_end_on_the_tv_keeps_its_page() {
         let mut machine = showing();
         end(&mut machine, None);
-        assert_eq!(machine.state().opened.as_deref(), Some(FIRST));
+        assert_eq!(machine.state().page, Page::Tv(FIRST.to_owned()));
         assert!(!machine.state().is_on && machine.state().problem.is_none());
     }
 
@@ -516,7 +558,7 @@ mod tests {
 
     #[test]
     fn nothing_is_shown_without_drivers() {
-        let mut machine = Machine::new(Mode::Second, true);
+        let mut machine = Machine::new(Mode::Second, Settings::default(), true);
         ask(&mut machine, Request::Turn(true));
         assert!(!machine.state().is_on);
         assert_eq!(ask(&mut machine, Request::Install), [Action::Install]);
@@ -539,8 +581,40 @@ mod tests {
             are_drivers_missing: true,
         });
         let state = machine.state();
-        assert_eq!((state.drivers, &state.opened), (Drivers::Missing, &None));
+        assert_eq!((state.drivers, &state.page), (Drivers::Missing, &Page::Tvs));
         assert!(state.problem.is_none() && !state.is_on);
+    }
+
+    #[test]
+    fn settings_wait_for_the_next_show_except_fill() {
+        let mut machine = machine();
+        let set =
+            |machine: &mut Machine, setting, is_on| ask(machine, Request::Set(setting, is_on));
+        let saves = set(&mut machine, Setting::Fill, true);
+        assert_eq!(saves, [Action::SaveSettings]);
+        assert!(machine.state().settings.is_on(Setting::Fill));
+
+        let mut machine = showing();
+        ask(&mut machine, Request::Open(Page::Settings));
+        assert_eq!(machine.state().phase, Phase::Showing);
+        let actions = set(&mut machine, Setting::Fill, true);
+        assert_eq!(actions, [Action::Fit, Action::SaveSettings]);
+        assert_eq!(machine.state().waiting, []);
+        set(&mut machine, Setting::Pointer, false);
+        assert_eq!(machine.state().waiting, [Setting::Pointer]);
+        set(&mut machine, Setting::Pointer, true);
+        assert_eq!(machine.state().waiting, []);
+        set(&mut machine, Setting::SoundHere, true);
+        end(&mut machine, None);
+        assert_eq!(machine.state().waiting, []);
+    }
+
+    #[test]
+    fn tvs_are_forgotten_only_when_nothing_is_shown() {
+        let mut machine = showing();
+        assert_eq!(ask(&mut machine, Request::Forget), []);
+        end(&mut machine, None);
+        assert_eq!(ask(&mut machine, Request::Forget), [Action::Forget]);
     }
 
     #[test]

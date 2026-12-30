@@ -203,13 +203,21 @@ mod tests {
 
     use super::*;
     use crate::testing::h264::keyframe;
-    use crate::{connect, Options, Step};
+    use crate::{connect, forget, paired, Options, Step};
 
     fn steps(fake: Fake, codes: &[&str]) -> (Vec<&'static str>, Step) {
         steps_with(Arc::new(Memory::default()), fake, codes)
     }
 
     fn steps_with(storage: Arc<Memory>, fake: Fake, codes: &[&str]) -> (Vec<&'static str>, Step) {
+        steps_of(&fake.start().unwrap(), storage, codes)
+    }
+
+    fn steps_of(
+        receiver: &Receiver,
+        storage: Arc<Memory>,
+        codes: &[&str],
+    ) -> (Vec<&'static str>, Step) {
         let options = Options {
             storage,
             ..Options::default()
@@ -217,7 +225,7 @@ mod tests {
         let mut codes = codes.iter();
         let mut asked = Vec::new();
         let mut last = None;
-        for step in connect(&fake.start().unwrap(), options).unwrap() {
+        for step in connect(receiver, options).unwrap() {
             match step {
                 Step::Code(_, answer) => {
                     asked.push("code");
@@ -249,6 +257,20 @@ mod tests {
         steps_with(storage.clone(), Fake::AsksForCode, &[CODE]);
         let (asked, _) = steps_with(storage, Fake::Accepts, &[]);
         assert!(asked.is_empty());
+    }
+
+    #[test]
+    fn asks_again_when_forgotten() {
+        let storage = Arc::new(Memory::default());
+        let receiver = Fake::AsksForCode.start().unwrap();
+        let asked = || steps_of(&receiver, storage.clone(), &[CODE]).0;
+        assert_eq!(paired(&*storage).unwrap(), Vec::<String>::new());
+        assert_eq!(asked(), ["code"]);
+        assert_eq!(paired(&*storage).unwrap().len(), 1);
+        assert!(asked().is_empty());
+        forget(&*storage).unwrap();
+        assert_eq!(paired(&*storage).unwrap(), Vec::<String>::new());
+        assert_eq!(asked(), ["code"]);
     }
 
     #[test]

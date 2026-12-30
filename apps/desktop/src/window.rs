@@ -5,6 +5,8 @@ mod bridge {
     unsafe extern "C++" {
         include!("cxx-qt-lib/qstring.h");
         type QString = cxx_qt_lib::QString;
+        include!("cxx-qt-lib/qstringlist.h");
+        type QStringList = cxx_qt_lib::QStringList;
         include!("cxx-qt-lib/qlist.h");
         type QList_QVariant = cxx_qt_lib::QList<cxx_qt_lib::QVariant>;
     }
@@ -14,6 +16,7 @@ mod bridge {
         #[qml_element]
         #[qml_singleton]
         #[qproperty(QList_QVariant, receivers)]
+        #[qproperty(QString, page)]
         #[qproperty(QString, opened)]
         #[qproperty(QString, target)]
         #[qproperty(QString, mode)]
@@ -28,6 +31,11 @@ mod bridge {
         #[qproperty(bool, is_bar_dark, cxx_name = "isBarDark")]
         #[qproperty(QString, accent)]
         #[qproperty(QString, tray)]
+        #[qproperty(QStringList, settings)]
+        #[qproperty(QStringList, waiting)]
+        #[qproperty(bool, are_tvs_saved, cxx_name = "areTvsSaved")]
+        #[qproperty(QString, version, READ, CONSTANT)]
+        #[qproperty(QString, licenses, READ, CONSTANT)]
         type App = super::Window;
 
         #[qinvokable]
@@ -38,6 +46,16 @@ mod bridge {
 
         #[qinvokable]
         fn back(self: Pin<&mut App>);
+
+        #[qinvokable]
+        #[cxx_name = "openSettings"]
+        fn open_settings(self: Pin<&mut App>);
+
+        #[qinvokable]
+        fn set(self: Pin<&mut App>, setting: &QString, on: bool);
+
+        #[qinvokable]
+        fn forget(self: Pin<&mut App>);
 
         #[qinvokable]
         fn choose(self: Pin<&mut App>, mode: &QString);
@@ -68,15 +86,18 @@ mod bridge {
 use std::pin::Pin;
 
 use cxx_qt::{CxxQtType, Threading};
-use cxx_qt_lib::{QList, QString, QStringList, QVariant};
+use cxx_qt_lib::{QList, QString, QStringList, QUrl, QVariant};
 
-use crate::control::{devices, start, Control, Drivers, Mode, Phase, Request, State, Tv};
+use crate::control::{
+    devices, start, Control, Drivers, Mode, Page, Phase, Request, Setting, State, Tv,
+};
 use crate::platform::{self, Look};
 
 const SAVED_HIDE: &str = "hidden";
 
 pub struct Window {
     receivers: QList<QVariant>,
+    page: QString,
     opened: QString,
     target: QString,
     mode: QString,
@@ -91,6 +112,11 @@ pub struct Window {
     is_bar_dark: bool,
     accent: QString,
     tray: QString,
+    settings: QStringList,
+    waiting: QStringList,
+    are_tvs_saved: bool,
+    version: QString,
+    licenses: QString,
     control: Option<Control>,
     listed: Vec<Tv>,
 }
@@ -100,6 +126,7 @@ impl Default for Window {
         let look = platform::look();
         Window {
             receivers: QList::default(),
+            page: page(&Page::Tvs).into(),
             opened: QString::default(),
             target: QString::default(),
             mode: Mode::Second.name().into(),
@@ -114,6 +141,11 @@ impl Default for Window {
             is_bar_dark: look.is_bar_dark,
             accent: look.accent.unwrap_or_default().into(),
             tray: platform::TRAY.into(),
+            settings: QStringList::default(),
+            waiting: QStringList::default(),
+            are_tvs_saved: false,
+            version: env!("CARGO_PKG_VERSION").into(),
+            licenses: licenses().unwrap_or_default(),
             control: None,
             listed: Vec::new(),
         }
@@ -156,8 +188,14 @@ impl bridge::App {
         if state.tvs != self.listed {
             self.as_mut().list(state.tvs);
         }
-        self.as_mut()
-            .set_opened(state.opened.unwrap_or_default().into());
+        self.as_mut().set_page(page(&state.page).into());
+        if let Page::Tv(name) = state.page {
+            self.as_mut().set_opened(name.into());
+        }
+        let waiting = state.waiting.into_iter().map(Setting::name);
+        self.as_mut().set_settings(texts(state.settings.names()));
+        self.as_mut().set_waiting(texts(waiting));
+        self.as_mut().set_are_tvs_saved(state.are_tvs_saved);
         self.as_mut()
             .set_target(state.target.unwrap_or_default().into());
         self.as_mut().set_mode(state.mode.name().into());
@@ -192,11 +230,25 @@ impl bridge::App {
     }
 
     fn open(self: Pin<&mut Self>, name: &QString) {
-        self.ask(Request::Open(name.to_string()));
+        self.ask(Request::Open(Page::Tv(name.to_string())));
     }
 
     fn back(self: Pin<&mut Self>) {
-        self.ask(Request::Back);
+        self.ask(Request::Open(Page::Tvs));
+    }
+
+    fn open_settings(self: Pin<&mut Self>) {
+        self.ask(Request::Open(Page::Settings));
+    }
+
+    fn set(self: Pin<&mut Self>, setting: &QString, on: bool) {
+        if let Some(setting) = Setting::named(&setting.to_string()) {
+            self.ask(Request::Set(setting, on));
+        }
+    }
+
+    fn forget(self: Pin<&mut Self>) {
+        self.ask(Request::Forget);
     }
 
     fn choose(self: Pin<&mut Self>, mode: &QString) {
@@ -223,6 +275,27 @@ impl bridge::App {
         let storage = devices::storage();
         let is_first = matches!(storage.load(SAVED_HIDE), Ok(None));
         is_first && storage.save(SAVED_HIDE, b"1").is_ok()
+    }
+}
+
+fn licenses() -> Option<QString> {
+    let folder = platform::licenses()?;
+    Some(QUrl::from_local_file(&folder.to_str()?.into()).to_qstring())
+}
+
+fn texts(texts: impl IntoIterator<Item = &'static str>) -> QStringList {
+    let mut list = QStringList::default();
+    for text in texts {
+        list.append(text.into());
+    }
+    list
+}
+
+fn page(page: &Page) -> &'static str {
+    match page {
+        Page::Tvs => "tvs",
+        Page::Tv(_) => "tv",
+        Page::Settings => "settings",
     }
 }
 

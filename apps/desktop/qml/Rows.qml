@@ -1,11 +1,12 @@
 import QtQuick
 import cordless
 
-// Each row is [id, title, glyph, subtitle].
+// Each row is [id, title, glyph, subtitle]. With `switched`, each has a switch, and those are on.
 ListView {
     id: list
     property string chosen
     property string active
+    property var switched
     property int rowHeight: 50
     signal picked(string id)
 
@@ -32,12 +33,15 @@ ListView {
         required property int index
         readonly property bool isChosen: list.chosen === modelData[0]
         readonly property bool isActive: list.active === modelData[0]
+        readonly property int inset: modelData[2] ? 54 : 16
         width: list.width
         height: list.rowHeight
         rest: Style.raised
         over: Style.raisedOver
         onClicked: list.picked(modelData[0])
         Accessible.name: modelData[1]
+        Accessible.role: list.switched ? Accessible.CheckBox : Accessible.Button
+        Accessible.checked: toggle.isOn
         background: Rectangle {
             topLeftRadius: row.index === 0 ? 12 : 0
             topRightRadius: topLeftRadius
@@ -46,7 +50,7 @@ ListView {
             color: row.fill
             Rectangle {
                 visible: row.index > 0
-                x: 54
+                x: row.inset
                 width: parent.width - x
                 height: 1
                 color: Style.line
@@ -60,8 +64,8 @@ ListView {
                 ink: row.isChosen ? Style.ink : Style.quiet
             }
             Column {
-                x: 54
-                width: parent.width - x - 44
+                x: row.inset
+                width: parent.width - x - (list.switched ? 60 : 44)
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 2
                 Text {
@@ -80,6 +84,16 @@ ListView {
                     color: row.isActive ? Style.accent : Style.quiet
                     font.pixelSize: 13
                 }
+            }
+            Toggle {
+                id: toggle
+                visible: list.switched !== undefined
+                isOn: list.switched?.includes(row.modelData[0]) ?? false
+                width: 36
+                height: 22
+                anchors.right: parent.right
+                anchors.rightMargin: 14
+                anchors.verticalCenter: parent.verticalCenter
             }
             Canvas {
                 property color ink: Style.accent

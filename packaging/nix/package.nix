@@ -15,6 +15,9 @@ rustPlatform.buildRustPackage {
     root = ../../.;
     fileset = lib.fileset.unions [
       ../../Cargo.toml
+      ../../LICENSE
+      ../../LICENSES
+      ../../THIRD_PARTY_NOTICES.md
       ../../crates
       ../../tools
       ../../apps/desktop/Cargo.toml
@@ -40,6 +43,7 @@ rustPlatform.buildRustPackage {
   postInstall = ''
     install -Dm644 packaging/linux/cordless.desktop -t $out/share/applications
     install -Dm644 apps/desktop/icon/cordless.svg -t $out/share/icons/hicolor/scalable/apps
+    install -Dm644 LICENSE THIRD_PARTY_NOTICES.md LICENSES/* -t $out/share/licenses/cordless
   '';
   preFixup = ''
     qtWrapperArgs+=(--prefix GST_PLUGIN_SYSTEM_PATH_1_0 : ${plugins})

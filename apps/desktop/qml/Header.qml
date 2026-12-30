@@ -12,18 +12,17 @@ Item {
         onActiveChanged: if (active) header.dragged()
     }
     Round {
-        visible: App.opened !== ""
         x: 12
         anchors.verticalCenter: parent.verticalCenter
-        sign: "back"
-        onClicked: App.back()
+        sign: App.page === "tvs" ? "settings" : "back"
+        onClicked: App.page === "tvs" ? App.openSettings() : App.back()
     }
     Text {
         anchors.centerIn: parent
         width: parent.width - 220
         horizontalAlignment: Text.AlignHCenter
         elide: Text.ElideRight
-        text: App.opened !== "" ? App.opened : "Cordless"
+        text: App.page === "tv" ? App.opened : App.page === "settings" ? "Settings" : "Cordless"
         color: Style.ink
         font.pixelSize: 15
         font.weight: Font.DemiBold
@@ -35,6 +34,7 @@ Item {
         spacing: 12
         Tap {
             id: toggle
+            visible: App.page !== "settings"
             width: 46
             height: 28
             enabled: App.drivers === ""
@@ -43,30 +43,15 @@ Item {
             Accessible.name: "Show"
             Accessible.checked: App.isOn
             background: Rectangle {
-                radius: 14
-                color: App.isOn ? Style.accent : Style.off
-                Behavior on color { ColorAnimation { duration: 180 } }
-                Rectangle {
-                    visible: toggle.visualFocus
-                    anchors.fill: parent
-                    anchors.margins: -3
-                    radius: 17
-                    color: "transparent"
-                    border.width: 2
-                    border.color: Style.accent
-                }
+                visible: toggle.visualFocus
+                anchors.fill: parent
+                anchors.margins: -3
+                radius: 17
+                color: "transparent"
+                border.width: 2
+                border.color: Style.accent
             }
-            contentItem: Item {
-                Rectangle {
-                    x: App.isOn ? 21 : 3
-                    y: 3
-                    width: 22
-                    height: 22
-                    radius: 11
-                    color: Style.knob
-                    Behavior on x { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
-                }
-            }
+            contentItem: Toggle { isOn: App.isOn }
         }
         Round {
             sign: "close"

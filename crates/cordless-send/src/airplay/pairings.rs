@@ -52,6 +52,10 @@ impl Pairings {
             .ok_or(pairing::Error::Invalid("no identity"))
     }
 
+    pub(crate) fn names(&self) -> Vec<String> {
+        self.list.iter().map(|p| p.name.clone()).collect()
+    }
+
     pub(crate) fn find(&self, wanted: Lookup<'_>) -> Option<&Pairing> {
         let same_id = |p: &Pairing| {
             let ids = p.device_id.as_deref().zip(wanted.device_id);

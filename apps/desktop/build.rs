@@ -1,6 +1,6 @@
 use cxx_qt_build::{CxxQtBuilder, QmlFile, QmlModule};
 
-const FILES: [&str; 15] = [
+const FILES: [&str; 17] = [
     "qml/Main.qml",
     "qml/Code.qml",
     "qml/Device.qml",
@@ -12,9 +12,11 @@ const FILES: [&str; 15] = [
     "qml/Push.qml",
     "qml/Round.qml",
     "qml/Rows.qml",
+    "qml/Settings.qml",
     "qml/Sheet.qml",
     "qml/Spinner.qml",
     "qml/Tap.qml",
+    "qml/Toggle.qml",
     "qml/Tray.qml",
 ];
 

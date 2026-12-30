@@ -6,7 +6,7 @@ use cordless_storage::{Directory, Memory, Storage};
 use tokio::sync::oneshot;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
-use crate::engine::connect::{Connector, Progress};
+use crate::engine::connect::{self as pairings, Connector, Progress};
 use crate::engine::Engine;
 use crate::error::{Error, ErrorKind, Result};
 use crate::receiver::Receiver;
@@ -85,6 +85,26 @@ impl Answer {
     pub fn send(self, code: impl Into<String>) {
         let _ = self.0.send(Some(code.into()));
     }
+}
+
+/// Returns the names of the paired receivers in `storage`, which is [`Options::storage`].
+///
+/// # Errors
+///
+/// If the saved pairings cannot be read.
+pub fn paired(storage: &dyn Storage) -> Result<Vec<String>> {
+    pairings::paired(storage)
+}
+
+/// Removes all pairings from `storage`, which is [`Options::storage`]. Every receiver asks again.
+///
+/// A session that uses `storage` in the meantime can save its pairing again.
+///
+/// # Errors
+///
+/// If the saved pairings cannot be removed.
+pub fn forget(storage: &dyn Storage) -> Result<()> {
+    pairings::forget(storage)
 }
 
 /// Connection attempt. Returns each [`Step`] when it happens.
