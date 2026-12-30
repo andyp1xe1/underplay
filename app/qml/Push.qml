@@ -1,8 +1,7 @@
 import QtQuick
-import QtQuick.Controls.Basic
 import cordless
 
-Button {
+Tap {
     id: push
     property bool isMain: false
     property bool isBusy: false
@@ -23,7 +22,7 @@ Button {
     }
     background: Rectangle {
         radius: 9
-        color: push.isMain ? Qt.darker(Style.accent, push.hovered ? 1.1 : 1) : push.hovered ? Style.pressed : Style.button
+        color: push.isMain ? Qt.darker(Style.accent, push.isOver ? 1.1 : 1) : push.isOver ? Style.pressed : Style.button
         scale: push.down ? 0.98 : 1
         Behavior on color { ColorAnimation { duration: 90 } }
         Spinner {

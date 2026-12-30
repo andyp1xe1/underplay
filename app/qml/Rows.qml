@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Controls.Basic
 import cordless
 
 // Each row is [id, title, glyph, subtitle].
@@ -15,7 +14,7 @@ ListView {
     clip: interactive
     boundsBehavior: Flickable.StopAtBounds
 
-    delegate: AbstractButton {
+    delegate: Tap {
         id: row
         required property var modelData
         required property int index
@@ -30,7 +29,7 @@ ListView {
             topRightRadius: topLeftRadius
             bottomLeftRadius: row.index === list.count - 1 ? 12 : 0
             bottomRightRadius: bottomLeftRadius
-            color: row.down || row.hovered || row.visualFocus ? Style.hover : Style.raised
+            color: row.down || row.isOver || row.visualFocus ? Style.hover : Style.raised
             Behavior on color { ColorAnimation { duration: 90 } }
             Rectangle {
                 visible: row.index > 0

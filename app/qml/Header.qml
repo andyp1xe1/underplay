@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Controls.Basic
 import cordless
 
 Item {
@@ -34,19 +33,20 @@ Item {
         anchors.rightMargin: 12
         anchors.verticalCenter: parent.verticalCenter
         spacing: 12
-        AbstractButton {
+        Tap {
             id: toggle
             width: 46
             height: 28
             enabled: App.drivers === ""
-            opacity: enabled ? 1 : 0.38
             onClicked: App.turn(!App.isOn)
             Accessible.role: Accessible.CheckBox
             Accessible.name: "Show"
             Accessible.checked: App.isOn
             background: Rectangle {
                 radius: 14
-                color: App.isOn ? Style.accent : Style.track
+                color: !toggle.enabled ? "transparent" : App.isOn ? Style.accent : Style.track
+                border.width: toggle.enabled ? 0 : 2
+                border.color: Style.track
                 Behavior on color { ColorAnimation { duration: 180 } }
                 Rectangle {
                     visible: toggle.visualFocus
@@ -65,7 +65,7 @@ Item {
                     width: 22
                     height: 22
                     radius: 11
-                    color: "#ffffff"
+                    color: toggle.enabled ? "#ffffff" : Style.track
                     Behavior on x { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
                 }
             }

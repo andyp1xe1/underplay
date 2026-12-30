@@ -1,8 +1,7 @@
 import QtQuick
-import QtQuick.Controls.Basic
 import cordless
 
-AbstractButton {
+Tap {
     id: button
     property string sign
     width: 28
@@ -10,7 +9,7 @@ AbstractButton {
     Accessible.name: sign === "close" ? "Close" : "Back"
     background: Rectangle {
         radius: 14
-        color: button.hovered || button.visualFocus ? Style.track : Style.round
+        color: button.isOver || button.visualFocus ? Style.track : Style.round
     }
     contentItem: Canvas {
         property color ink: Style.ink
