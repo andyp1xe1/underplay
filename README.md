@@ -1,19 +1,19 @@
 # Cordless
 
-Shows a computer on a TV over Wi-Fi, from Linux and Windows. It works with receivers that support
-AirPlay: Apple TV, many smart TVs, and Macs.
+Cordless sends the screen and sound of a Linux or Windows computer to AirPlay receivers, such as Apple
+TV, smart TVs with AirPlay, and Macs. This repository contains a desktop application and the Rust
+libraries it is built with.
 
-- **An application**: use the TV as a second screen, or show your screen or one window on it, with
-  sound.
-- **Rust libraries**: add the same to your own program, or send it pictures that the program draws.
+The application can add the receiver as a second screen, mirror a screen, or show one window. The
+libraries do the same for other programs, and can also send frames that a program renders itself.
 
-Video is encoded by the graphics chip, and there is no software fallback. The API is not stable yet.
+H.264 encoding requires a GPU with a hardware encoder. The library API is unstable.
 
 ## Install the application
 
 ### NixOS
 
-Add this repository to the inputs of your flake as `cordless`, then:
+Add this repository to your flake inputs as `cordless`, then add the package to your configuration.
 
 ```nix
 nixpkgs.overlays = [ cordless.overlays.default ];
@@ -24,21 +24,23 @@ Without flakes, use `pkgs.callPackage /path/to/cordless/packaging/nix/package.ni
 
 ### Windows
 
-Requires Windows 10 version 2004 or later. Build the installer with
-[Inno Setup](https://jrsoftware.org/isinfo.php) 6.7 and Qt, and run it:
+The installer requires Windows 10 version 2004 or later on x64. It includes the drivers for virtual
+screens and speakers. Building it requires Rust, Visual Studio with C++, Qt 6.8 or later with Qt SVG,
+and [Inno Setup](https://jrsoftware.org/isinfo.php) 6.7.
 
 ```powershell
 $env:QMAKE = "C:\Qt\6.8.0\msvc2022_64\bin\qmake.exe"
 packaging\windows\build.ps1
 ```
 
-It also installs the two drivers that add a screen and a speaker to Windows.
-
 ### Other Linux distributions
 
-Requires Rust 1.92, Qt 6.8, PipeWire, GStreamer 1.24 with `gst-plugins-bad`, and a graphics chip
-that encodes H.264 with VA-API or NVENC. A second screen also requires a desktop that supports virtual
-screens, such as GNOME.
+Build the application from source. It requires:
+
+- Rust 1.92 and Qt 6.8 or later
+- PipeWire, including its headers, and libclang
+- GStreamer 1.24 or later with `gst-plugins-bad`, and a GPU with VA-API or NVENC
+- a desktop portal with ScreenCast. Only some desktops support virtual screens, for example GNOME
 
 ```sh
 cd apps/desktop && cargo run --release
@@ -46,26 +48,26 @@ cd apps/desktop && cargo run --release
 
 ## Use the libraries
 
+Most programs need only the [`cordless`](crates/cordless) crate.
+
 ```rust
 let receiver = find("Living Room", Duration::from_secs(10), &CancellationToken::new())?;
 let (tv, steps) = show(&receiver, Source::Virtual, Options::default())?;
 for step in steps {
-    // Asks for a code, reports what is shown, and why it ended.
+    // Step::Code asks for a PIN or password. Step::Ended contains the reason.
 }
 ```
 
-The documentation of [`cordless`](crates/cordless/src/lib.rs) has the complete example. To try it
-with your TV:
+The [crate documentation](crates/cordless/src/lib.rs) has a complete example. These commands list the
+receivers in your network and show a virtual screen on one of them.
 
 ```sh
 cargo run --release -p cordless-send --example list
 cargo run --release -p cordless --example tv -- "Living Room"
 ```
 
-Each part is also a library of its own, for example to send video that your program already encodes.
-[Architecture](docs/ARCHITECTURE.md) describes the parts, how they work together, and how to work on
-them.
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) describes the other crates and how to develop Cordless.
 
 ## License
 
-GPL-3.0-or-later. [Third-party notices](THIRD_PARTY_NOTICES.md) lists the code of other projects.
+GPL-3.0-or-later. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party code.

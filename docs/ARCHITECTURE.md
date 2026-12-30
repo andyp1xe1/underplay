@@ -2,160 +2,178 @@
 
 ## Crates
 
+`cordless` is the facade. It opens the source, starts the encoder, connects to the receiver and passes
+the data between them. The desktop application uses only this crate and `cordless-storage`.
+
+`cordless-source`, `cordless-encode` and `cordless-send` do the work. They do not depend on each other,
+so a program can use one without the others. For example, a program with its own encoder needs only
+`cordless-send`.
+
 ```mermaid
 flowchart LR
-    source["cordless-source<br>screens, windows, speakers"]
     program["Your program"]
-    encode["cordless-encode"]
-    sound["cordless-sound"]
-    send["cordless-send"]
-    receiver(["Receiver"])
+    receiver(["AirPlay receiver"])
 
-    source -->|pictures| encode
-    program -->|pictures| encode
-    program -->|PCM| sound
-    encode -->|H.264| send
-    source -->|44.1 kHz stereo| send
-    sound -->|44.1 kHz stereo| send
-    send -.->|keyframes, bitrate| encode
-    send -->|AirPlay| receiver
+    subgraph facade["cordless (facade)"]
+        source["cordless-source<br>capture"]
+        encode["cordless-encode<br>H.264 encoding"]
+        send["cordless-send<br>AirPlay"]
+        source -->|frames| encode
+        source -->|PCM| send
+        encode -->|H.264| send
+        send -.->|keyframe and bitrate requests| encode
+    end
+
+    program -->|"show(), change()"| facade
+    program -.->|own frames, optional| encode
+    program -.->|own PCM, optional| send
+    send -->|video, audio| receiver
 ```
 
-| Crate | Purpose | Uses |
+| Crate | Contents | Depends on |
 |---|---|---|
-| `cordless` | Shows one source at a time on a receiver | `source`, `encode`, `send`, `storage` |
-| `cordless-source` | Virtual and existing screens, windows and speakers | `gpu` |
-| `cordless-encode` | H.264 encoding on the graphics chip | `gpu` |
-| `cordless-send` | Discovery, pairing and streaming | `storage` |
-| `cordless-sound` | Conversion of PCM to 44.1 kHz stereo | |
-| `cordless-gpu` | Type of a picture in graphics memory | |
-| `cordless-storage` | Saves pairings and permissions, in a directory or elsewhere | |
+| `cordless` | Facade | `source`, `encode`, `send`, `storage` |
+| `cordless-source` | Capture of virtual and existing screens, windows and speakers | `gpu` |
+| `cordless-encode` | Hardware H.264 encoding | `gpu` |
+| `cordless-send` | Receiver discovery, pairing, streaming | `storage` |
+| `cordless-gpu` | `GpuPicture`, a frame in GPU memory | |
+| `cordless-storage` | `Storage` trait for pairings and portal permissions | |
+| `cordless-sound` | PCM conversion to 44.1 kHz stereo, for programs that send their own audio | |
 
-`source`, `encode` and `send` do not know each other. A program can replace any of them, and
-`cordless` is one way to join them.
-
-Out of scope: software encoding, HEVC, Chromecast, and several receivers in one session.
+Cordless does not support software encoding, HEVC, Chromecast, or multiple receivers per session.
 
 ## cordless
 
-- There is no connection without a source. A source ends when it is replaced, or with the show.
-- The old source continues until the user has chosen the new one. A virtual screen is the exception:
-  it ends first, because the desktop would offer it as a choice, and returns if the user cancels.
-- The virtual speaker stays for the whole connection, whatever is shown.
+`show` returns `Tv`, which controls the session, and `Steps`, an iterator over its progress. A session
+always has a source. `Tv::change` replaces it without reconnecting.
 
-`plan.rs` decides and `show.rs` acts. Every order of events is therefore tested without a screen.
+- The current source keeps running while the user selects the next one in the system dialog. If the user
+  cancels, nothing changes.
+- A virtual screen closes before that dialog opens, because the dialog would list it. The receiver shows
+  black until the user selects a source. If the user cancels, the virtual screen opens again.
+- The virtual speaker stays open for the whole session.
+
+`plan.rs` is a state machine that returns actions, and `show.rs` executes them. The tests run the state
+machine without a screen or encoder.
 
 ## cordless-source
 
-A virtual screen or speaker contains only what the user puts there. An existing one is copied with
-everything on it, including notifications.
+A virtual screen or speaker is an additional output device. An existing screen or speaker is captured
+in full, including notifications.
 
-| | Linux | Windows |
+| Source | Linux | Windows |
 |---|---|---|
-| Virtual screen | Desktop portal | SudoVDA driver, captured with Windows.Graphics.Capture |
-| Existing screen, window | Desktop portal | Windows.Graphics.Capture |
-| Virtual speaker | PipeWire | Synchronous Audio Router driver |
-| Existing speaker | PipeWire | WASAPI process loopback |
+| `Screen::Virtual` | Desktop portal, PipeWire | SudoVDA driver, Windows.Graphics.Capture |
+| `Screen::Existing`, `Screen::Window` | Desktop portal, PipeWire | Windows.Graphics.Capture |
+| `Speaker::Virtual` | PipeWire sink | Synchronous Audio Router driver |
+| `Speaker::Existing` | Monitor of the PipeWire sink | WASAPI process loopback |
 
-Pictures stay in graphics memory. The encoder is opened first and says which memory it reads. The
-system lends each picture and gets it back when it is dropped, so a program that is too slow skips
-pictures instead of queueing them.
+Screens deliver frames in GPU memory. The encoder starts first, because `ScreenOptions` needs the memory
+layouts or the Direct3D device that it accepts. Dropping a `GpuPicture` returns its buffer to the system.
+`Pictures` returns the newest frame and drops older ones.
 
 ## cordless-encode
 
-Linux uses GStreamer with VA-API or NVENC, Windows uses Media Foundation. Each is a `Backend`, which
-encodes one picture at a time on the encoder's thread. The rest is shared: scaling rules, frame rate,
-keyframes and restarts.
+`start` returns `Encoder` for input, `Encoded` for output, and `Control` for bitrate and keyframe
+requests. The three can be used on different threads.
 
-- An encoder must encode three pictures before it is chosen, because drivers list some that fail.
-- A new picture replaces one that still waits. The last one is always encoded, and repeated every
-  200 ms while nothing changes.
+The `Backend` trait has one implementation per platform, GStreamer on Linux and Media Foundation on
+Windows. Frame pacing, scaling rules, keyframes and restarts are shared.
+
+- `start` encodes three test frames with each encoder and selects the first that succeeds. Some drivers
+  list encoders that do not work.
+- If the encoder is busy, a new frame replaces the waiting one. The last frame is always encoded.
+- If the input does not change, the last frame is encoded again every 200 ms.
 
 ## cordless-send
 
-Each layer uses only those below it.
+`find`, `discover` and `watch` search for receivers. `connect` returns an iterator over the steps of the
+connection, such as a request for a PIN. The last step contains `Session`, `Video` and `Sound`, which can
+be used on different threads.
 
-| Layer | Contents |
+A module depends only on the modules below it in this table.
+
+| Module | Contents |
 |---|---|
-| Crate root | Public API: receivers, connecting, sessions |
-| `engine` | Connections, timers, tasks |
-| `airplay` | Pairing, keys, setup, streams, differences between receivers |
-| `wire` | RTSP, binary plist, TLV8, DNS, H.264 |
-| `system` | Cryptography, random numbers |
+| Crate root | Public API |
+| `engine` | Sockets, timers, session tasks |
+| `airplay` | Pairing, encryption keys, setup messages, streams, receiver quirks |
+| `wire` | RTSP, binary plist, TLV8, DNS, H.264 parsing |
+| `system` | Cryptography, random number generator |
 
-`airplay` and `wire` have no I/O, clock or random numbers. They take bytes, the time and a random
-source, and return bytes and the next deadline. Only `engine` waits. Tests replace its network and
-clock, so a session of minutes runs at once and always gives the same bytes.
+`airplay` and `wire` perform no I/O and do not read the clock. Their functions take received bytes and
+the current time, and return bytes to send and the next deadline. The tests run `engine` with an
+in-memory network and a paused clock, which makes them deterministic.
 
-A session is one thread with these tasks. When one ends, the session reconnects or ends.
+Each session has one thread with a tokio runtime. It runs these tasks. If one of them stops, the session
+reconnects or ends.
 
-| Task | Waits for |
+| Task | Trigger |
 |---|---|
-| Input | Video and sound of the program, bitrate measurement |
-| Video, sound | Queued packets |
-| Video connection | The receiver closing it |
-| Feedback | A timer of 2 s, which also keeps the clocks in step |
-| Retransmission | Requests for lost sound |
+| Input | Frames and PCM from the program |
+| Video and audio output | Queued packets |
+| Feedback request, clock synchronization | Every 2 s |
+| Audio retransmission | Request from the receiver |
+| Connection monitoring | Receiver closes the video connection |
 
-`connect` returns `Session`, `Video` and `Sound`, which can move to different threads. Each has its own
-channel, so that late video never delays sound.
+Video and audio have separate channels to this thread, so a full video channel does not block audio.
 
-HAP pairing derives the key of the video, and the key of the sound is sent over the encrypted
-connection. Older receivers use the legacy pairing with AES. FairPlay runs if the receiver offers it.
+Receivers with HAP pairing use ChaCha20-Poly1305. Older receivers use legacy pairing and AES. FairPlay
+setup runs if the receiver announces it.
 
 ## Applications
 
-`apps` contains the programs, each in its own folder and language, and `packaging` their packages.
-Programs use crates, never each other. A part that a second program needs becomes a crate.
+Each application has its own folder in `apps`. Applications do not depend on each other. Code that two
+applications need belongs in a crate. `packaging` contains the Nix package and the Windows installer.
 
-| `apps/desktop` | Purpose |
+| Path in `apps/desktop` | Contents |
 |---|---|
-| `src/control` | What the application does, without Qt. `state` is a pure state machine |
-| `src/window.rs` | Connects `control` to the interface |
-| `src/platform` | Everything that differs between systems, including the tray |
-| `qml` | The interface. `Style` has the colours, `Tap` the look of buttons |
+| `src/control` | Application logic without Qt. `state.rs` is a state machine |
+| `src/window.rs` | Bridge between `control` and QML |
+| `src/platform` | All code that differs between Linux and Windows |
+| `qml` | User interface. `Style.qml` defines the colors, `Tap.qml` the button states |
 
-## Behaviour of other software
+`src/rules.rs` tests these boundaries.
 
-The reasons for code that looks unnecessary:
+## Platform workarounds
 
-| Software | Behaviour | Our answer |
+| Platform | Problem | Workaround |
 |---|---|---|
-| macOS receiver | Refuses with status 400 after 15 s without an answer | Reported as not accepted |
-| Firewalls | Allow mDNS, but drop answers to other ports | Queries are sent from port 5353 too |
-| Intel encoder, Windows | Ignores a new bitrate while encoding | It is emptied and configured again |
-| AMD scaler, VA-API | Draws borders in green | Borders are drawn before the conversion |
-| NVENC, Linux | Our backend cannot give it graphics memory yet | Pictures are copied to it |
-| GNOME, window | Sends the window inside a picture of the whole screen | The picture is cut to the window |
-| GNOME, window | Sends nothing if only the pointer moves | Open: the pointer lags |
-| GNOME, stopped by the user | The stream only pauses | The portal is watched too |
-| Windows, new screen | Mirrors the desktop to it | It is told to extend |
-| Windows, display asleep | Captures 3 to 4 pictures per second | The display is kept awake |
-| SudoVDA | Keeps a screen while any program uses the driver | Open: after a crash, one can remain while Apollo runs |
-| Synchronous Audio Router | Takes its clock from the program | Sound is read in periods of 10 ms, never early |
+| Firewalls | Many allow mDNS only on port 5353 | Discovery also sends queries from port 5353 |
+| Windows, Intel encoder | Ignores bitrate changes while encoding | Drain and reconfigure the encoder |
+| Linux, AMD scaler | Fills borders with zeros, which is green in NV12 | Draw borders in RGB before the conversion |
+| Linux, NVENC | The backend does not accept GPU memory yet | Copy frames through system memory |
+| GNOME | Delivers a window inside a frame of the screen's size | Crop to the rectangle in `VideoCrop` |
+| GNOME | Sends no frame if only the pointer moves over a window | None. The pointer lags |
+| GNOME | Pauses the stream if the user stops sharing | Monitor the portal session |
+| Windows | Mirrors the desktop to a new screen | Set the display topology to extended |
+| Windows | Captures 3 to 4 fps while the display sleeps | Keep the display awake |
+| SudoVDA | Keeps screens open while any program uses the driver | None. After a crash, a screen can remain if Apollo runs |
+| Synchronous Audio Router | Uses the program as audio clock | Read one 10 ms period at a time, never early |
 
-## Working on it
+## Development
 
-`nix develop` provides everything for Linux. The libraries and the application are separate
-workspaces, so that the libraries do not require Qt.
+`nix develop` provides all dependencies on Linux. The libraries and the desktop application are separate
+Cargo workspaces, so building the libraries does not require Qt. Run these commands in both.
 
 ```sh
 cargo fmt --check
-cargo clippy --workspace --all-targets
-cargo test --workspace
-cargo test --workspace -- --ignored    # requires an encoder, and PipeWire or the Windows drivers
+cargo clippy --all-targets
+cargo test
 ```
 
-No TV is needed:
+`cargo test -- --ignored` runs the tests that need a hardware encoder, PipeWire or the Windows drivers.
 
-- `cargo fake-tv` is a simulated receiver, and saves what it receives to `target/fake-tv`. The examples
-  accept the address it prints. With an address of this computer as an argument, others can reach it.
-- `cargo run --features fake` in `apps/desktop` adds simulated receivers to the list, and
-  `CORDLESS_DRIVERS=missing` simulates missing drivers.
+You can test without a receiver:
 
-Rules, checked by Clippy and the tests:
+- `cargo fake-tv` starts a simulated receiver, prints its address and saves the received video and audio
+  in `target/fake-tv`. The examples accept the address as receiver name. `cargo fake-tv <address>` listens
+  on a network address of this computer.
+- `cargo run --features fake` in `apps/desktop` adds simulated receivers to the list. Set
+  `CORDLESS_DRIVERS=missing` to simulate missing drivers.
 
-- Mistakes are made impossible with types, ownership and scopes before they are checked for.
-- Clock, files, environment, threads and random numbers are used only at the edges.
-- `unwrap` is for tests, and `unsafe` for calls to the system.
-- Comments document public items, files and constants. `tools/comments` checks them.
+Clippy and the tests enforce these rules:
+
+- Only modules marked with `allow` use the clock, files, environment, threads or random numbers.
+- `unwrap` is allowed only in tests. `unsafe` is allowed only in platform code.
+- Only public items, file headers and constants have comments. `tools/comments` checks this.
