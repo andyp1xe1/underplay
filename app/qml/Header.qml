@@ -66,6 +66,8 @@ Item {
                     height: 22
                     radius: 11
                     color: toggle.enabled ? "#ffffff" : Style.track
+                    scale: toggle.enabled ? 1 : 0.73
+                    Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
                     Behavior on x { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
                 }
             }
