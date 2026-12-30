@@ -7,7 +7,8 @@ libraries it is built with.
 The application can add the receiver as a second screen, mirror a screen, or show one window. The
 libraries do the same for other programs, and can also send frames that a program renders itself.
 
-H.264 encoding requires a GPU with a hardware encoder. The library API is unstable.
+> [!WARNING]
+> The library API is unstable.
 
 ## Install the application
 
@@ -33,9 +34,6 @@ $env:QMAKE = "C:\Qt\6.8.0\msvc2022_64\bin\qmake.exe"
 packaging\windows\build.ps1
 ```
 
-The application looks for a new version when it starts and when you open its settings. It installs one only
-when you click Update.
-
 ### Other Linux distributions
 
 Build the application from source. It requires:
@@ -57,7 +55,7 @@ Most programs need only the [`underplay`](crates/underplay) crate.
 let receiver = find("Living Room", Duration::from_secs(10), &CancellationToken::new())?;
 let (tv, steps) = show(&receiver, Source::Virtual, Options::default())?;
 for step in steps {
-    // Step::Code asks for a PIN or password. Step::Ended contains the reason.
+    // Step::Code asks for a PIN or password. Step::Ended contains the reason, etc.
 }
 ```
 

@@ -30,15 +30,15 @@ flowchart LR
     send -->|video, audio| receiver
 ```
 
-| Crate | Contents | Depends on |
-|---|---|---|
-| `underplay` | Facade | `source`, `encode`, `send`, `storage` |
-| `underplay-source` | Capture of virtual and existing screens, windows and speakers | `gpu` |
-| `underplay-encode` | Hardware H.264 encoding | `gpu` |
-| `underplay-send` | Receiver discovery, pairing, streaming | `storage` |
-| `underplay-gpu` | `GpuPicture`, a frame in GPU memory | |
-| `underplay-storage` | `Storage` trait for pairings and portal permissions | |
-| `underplay-sound` | PCM conversion to 44.1 kHz stereo, for programs that send their own audio | |
+| Crate               | Contents                                                                  | Depends on                            |
+| ------------------- | ------------------------------------------------------------------------- | ------------------------------------- |
+| `underplay`         | Facade                                                                    | `source`, `encode`, `send`, `storage` |
+| `underplay-source`  | Capture of virtual and existing screens, windows and speakers             | `gpu`                                 |
+| `underplay-encode`  | Hardware H.264 encoding                                                   | `gpu`                                 |
+| `underplay-send`    | Receiver discovery, pairing, streaming                                    | `storage`                             |
+| `underplay-gpu`     | `GpuPicture`, a frame in GPU memory                                       |                                       |
+| `underplay-storage` | `Storage` trait for pairings and portal permissions                       |                                       |
+| `underplay-sound`   | PCM conversion to 44.1 kHz stereo, for programs that send their own audio |                                       |
 
 Underplay does not support software encoding, HEVC, Chromecast, or multiple receivers per session.
 
@@ -61,12 +61,12 @@ machine without a screen or encoder.
 A virtual screen or speaker is an additional output device. An existing screen or speaker is captured
 in full, including notifications.
 
-| Source | Linux | Windows |
-|---|---|---|
-| `Screen::Virtual` | Desktop portal, PipeWire | SudoVDA driver, Windows.Graphics.Capture |
-| `Screen::Existing`, `Screen::Window` | Desktop portal, PipeWire | Windows.Graphics.Capture |
-| `Speaker::Virtual` | PipeWire sink | Synchronous Audio Router driver |
-| `Speaker::Existing` | Monitor of the PipeWire sink | WASAPI process loopback |
+| Source                               | Linux                        | Windows                                  |
+| ------------------------------------ | ---------------------------- | ---------------------------------------- |
+| `Screen::Virtual`                    | Desktop portal, PipeWire     | SudoVDA driver, Windows.Graphics.Capture |
+| `Screen::Existing`, `Screen::Window` | Desktop portal, PipeWire     | Windows.Graphics.Capture                 |
+| `Speaker::Virtual`                   | PipeWire sink                | Synchronous Audio Router driver          |
+| `Speaker::Existing`                  | Monitor of the PipeWire sink | WASAPI process loopback                  |
 
 Screens deliver frames in GPU memory. The encoder starts first, because `ScreenOptions` needs the memory
 layouts or the Direct3D device that it accepts. Dropping a `GpuPicture` returns its buffer to the system.
@@ -93,13 +93,13 @@ be used on different threads.
 
 A module depends only on the modules below it in this table.
 
-| Module | Contents |
-|---|---|
-| Crate root | Public API |
-| `engine` | Sockets, timers, session tasks |
-| `airplay` | Pairing, encryption keys, setup messages, streams, receiver quirks |
-| `wire` | RTSP, binary plist, TLV8, DNS, H.264 parsing |
-| `system` | Cryptography, random number generator |
+| Module     | Contents                                                           |
+| ---------- | ------------------------------------------------------------------ |
+| Crate root | Public API                                                         |
+| `engine`   | Sockets, timers, session tasks                                     |
+| `airplay`  | Pairing, encryption keys, setup messages, streams, receiver quirks |
+| `wire`     | RTSP, binary plist, TLV8, DNS, H.264 parsing                       |
+| `system`   | Cryptography, random number generator                              |
 
 `airplay` and `wire` perform no I/O and do not read the clock. Their functions take received bytes and
 the current time, and return bytes to send and the next deadline. The tests run `engine` with an
@@ -108,13 +108,13 @@ in-memory network and a paused clock, which makes them deterministic.
 Each session has one thread with a tokio runtime. It runs these tasks. If one of them stops, the session
 reconnects or ends.
 
-| Task | Trigger |
-|---|---|
-| Input | Frames and PCM from the program |
-| Video and audio output | Queued packets |
-| Feedback request, clock synchronization | Every 2 s |
-| Audio retransmission | Request from the receiver |
-| Connection monitoring | Receiver closes the video connection |
+| Task                                    | Trigger                              |
+| --------------------------------------- | ------------------------------------ |
+| Input                                   | Frames and PCM from the program      |
+| Video and audio output                  | Queued packets                       |
+| Feedback request, clock synchronization | Every 2 s                            |
+| Audio retransmission                    | Request from the receiver            |
+| Connection monitoring                   | Receiver closes the video connection |
 
 Video and audio have separate channels to this thread, so a full video channel does not block audio.
 
@@ -127,12 +127,12 @@ Each application has its own folder in `apps`. Applications do not depend on eac
 applications need belongs in a crate. `packaging` contains the Nix package, the Windows installer and
 the release script.
 
-| Path in `apps/desktop` | Contents |
-|---|---|
-| `src/control` | Application logic without Qt. `state.rs` is a state machine |
-| `src/window.rs` | Bridge between `control` and QML |
-| `src/platform` | All code that differs between Linux and Windows |
-| `qml` | User interface. `Style.qml` defines the colors, `Tap.qml` the button states |
+| Path in `apps/desktop` | Contents                                                                    |
+| ---------------------- | --------------------------------------------------------------------------- |
+| `src/control`          | Application logic without Qt. `state.rs` is a state machine                 |
+| `src/window.rs`        | Bridge between `control` and QML                                            |
+| `src/platform`         | All code that differs between Linux and Windows                             |
+| `qml`                  | User interface. `Style.qml` defines the colors, `Tap.qml` the button states |
 
 `src/rules.rs` tests these boundaries.
 
@@ -153,19 +153,19 @@ signed with the old key at the old address. `packaging/release.sh` signs an inst
 
 ## Platform workarounds
 
-| Platform | Problem | Workaround |
-|---|---|---|
-| Firewalls | Many allow mDNS only on port 5353 | Discovery also sends queries from port 5353 |
-| Windows, Intel encoder | Ignores bitrate changes while encoding | Drain and reconfigure the encoder |
-| Linux, AMD scaler | Fills borders with zeros, which is green in NV12 | Draw borders in RGB before the conversion |
-| Linux, NVENC | The backend does not accept GPU memory yet | Copy frames through system memory |
-| GNOME | Delivers a window inside a frame of the screen's size | Crop to the rectangle in `VideoCrop` |
-| GNOME | Sends no frame if only the pointer moves over a window | None. The pointer lags |
-| GNOME | Pauses the stream if the user stops sharing | Monitor the portal session |
-| Windows | Mirrors the desktop to a new screen | Set the display topology to extended |
-| Windows | Captures 3 to 4 fps while the display sleeps | Keep the display awake |
-| SudoVDA | Keeps screens open while any program uses the driver | None. After a crash, a screen can remain if Apollo runs |
-| Synchronous Audio Router | Uses the program as audio clock | Read one 10 ms period at a time, never early |
+| Platform                 | Problem                                                | Workaround                                                             |
+| ------------------------ | ------------------------------------------------------ | ---------------------------------------------------------------------- |
+| Firewalls                | Many allow mDNS only on port 5353                      | Discovery also sends queries from port 5353                            |
+| Windows, Intel encoder   | Ignores bitrate changes while encoding                 | Drain and reconfigure the encoder                                      |
+| Linux, AMD scaler        | Fills borders with zeros, which is green in NV12       | Draw borders in RGB before the conversion                              |
+| Linux, NVENC             | The backend does not accept GPU memory yet             | Copy frames through system memory                                      |
+| GNOME                    | Delivers a window inside a frame of the screen's size  | Crop to the rectangle in `VideoCrop`                                   |
+| GNOME                    | Sends no frame if only the pointer moves over a window | None. The pointer lags                                                 |
+| GNOME                    | Pauses the stream if the user stops sharing            | Monitor the portal session                                             |
+| Windows                  | Mirrors the desktop to a new screen                    | Set the display topology to extended                                   |
+| Windows                  | Captures 3 to 4 fps while the display sleeps           | Keep the display awake                                                 |
+| SudoVDA                  | Keeps screens open while any program uses the driver   | None. After a crash, a screen can remain if something like Apollo runs |
+| Synchronous Audio Router | Uses the program as audio clock                        | Read one 10 ms period at a time, never early                           |
 
 ## Development
 
