@@ -20,10 +20,10 @@ Window {
     }
 
     onClosing: close => {
-        if (!isQuitting && tray.item?.available && App.phase !== "idle") {
+        if (!isQuitting && tray.item?.isThere && App.phase !== "idle") {
             close.accepted = false;
             hide();
-            if (App.isFirstHide()) tray.item.showMessage("Still showing", "To turn it off, click ^ next to the clock, then Cordless.");
+            if (App.isFirstHide()) tray.item.tell("Still showing", "To turn it off, click ^ next to the clock, then Cordless.");
         }
     }
 
@@ -32,13 +32,12 @@ Window {
         function onCalled() { window.open() }
         function onPhaseChanged() { if (App.phase === "code") window.open() }
         function onHasProblemChanged() {
-            if (App.hasProblem && !window.visible) tray.item.showMessage(App.problem, App.advice);
+            if (App.hasProblem && !window.visible) tray.item.tell(App.problem, App.advice);
         }
     }
     Loader {
         id: tray
-        active: Qt.platform.os === "windows"
-        source: "Tray.qml"
+        source: App.tray
     }
     Connections {
         target: tray.item

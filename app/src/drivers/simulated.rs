@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use super::Outcome;
+use crate::platform::Outcome;
 
 const TAKES: Duration = Duration::from_secs(3);
 const ATTEMPTS: u32 = 2;

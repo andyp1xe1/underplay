@@ -9,7 +9,7 @@ use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, ExitCode};
 use std::time::Duration;
 
 use cordless::{missing_drivers, Driver};
@@ -23,7 +23,7 @@ use windows::Win32::UI::Shell::{
     ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
 };
 
-use super::{are_missing, Outcome};
+use crate::platform::Outcome;
 
 const INSTALL: &str = "--install-drivers";
 const REMOVE: &str = "--remove-drivers";
@@ -73,14 +73,14 @@ fn run_as_administrator() -> Result<u32> {
     Ok(code)
 }
 
-pub fn act_as_administrator() -> Option<i32> {
+pub fn act_as_administrator() -> Option<ExitCode> {
     let act = match std::env::args().nth(1)?.as_str() {
         INSTALL => install_missing,
         REMOVE => remove,
         _ => return None,
     };
     let folder = std::env::current_exe().ok()?.parent()?.join("drivers");
-    Some(i32::from(!act(&folder)))
+    Some(ExitCode::from(u8::from(!act(&folder))))
 }
 
 fn install_missing(folder: &Path) -> bool {
@@ -104,7 +104,7 @@ fn remove(folder: &Path) -> bool {
 #[allow(clippy::disallowed_methods)]
 fn start() -> bool {
     (0..START_CHECKS).any(|_| {
-        let is_ready = !are_missing();
+        let is_ready = missing_drivers().is_empty();
         if !is_ready {
             std::thread::sleep(START_PAUSE);
         }

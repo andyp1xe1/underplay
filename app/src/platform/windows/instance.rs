@@ -19,11 +19,11 @@ pub fn is_first() -> bool {
 }
 
 #[allow(clippy::disallowed_methods)]
-pub fn watch(mut called: impl FnMut() + Send + 'static) {
+pub fn called(mut open: impl FnMut() + Send + 'static) {
     std::thread::spawn(move || {
         if let Ok((event, _)) = event() {
             while unsafe { WaitForSingleObject(event, INFINITE) } == WAIT_OBJECT_0 {
-                called();
+                open();
             }
         }
     });

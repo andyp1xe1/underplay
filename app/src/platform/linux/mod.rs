@@ -3,22 +3,40 @@
 
 use std::future::poll_fn;
 use std::pin::pin;
+use std::process::ExitCode;
 
 use ashpd::desktop::settings::{ColorScheme, Settings};
 use ashpd::desktop::Color;
 use ashpd::zbus::Connection;
 use futures_core::Stream;
 
-use super::app::Look;
+use crate::platform::{Look, Outcome};
+
+/// None. A desktop with one names its QML file, which offers the same as `Tray.qml`.
+pub const TRAY: &str = "";
 
 #[allow(clippy::disallowed_methods)]
-pub fn prepare() {
+pub fn start() -> Option<ExitCode> {
     if std::env::var_os("QT_QPA_PLATFORMTHEME").is_none() {
         std::env::set_var("QT_QPA_PLATFORMTHEME", "xdgdesktopportal");
     }
     if std::env::var_os("QT_WAYLAND_DECORATION").is_none() {
         std::env::set_var("QT_WAYLAND_DECORATION", "adwaita");
     }
+    None
+}
+
+/// The desktop is asked in `watch`, because its answer takes a while.
+pub fn look() -> Look {
+    Look::default()
+}
+
+/// Every start opens its own window.
+pub fn called(_: impl FnMut() + Send + 'static) {}
+
+/// No drivers are needed.
+pub fn install_drivers() -> Outcome {
+    Outcome::Failed
 }
 
 #[allow(clippy::disallowed_methods)]
@@ -37,13 +55,11 @@ async fn follow(mut changed: impl FnMut(Look)) -> ashpd::Result<()> {
     let settings = Settings::with_connection(Connection::session().await?).await?;
     let mut changes = pin!(settings.receive_setting_changed().await?);
     loop {
+        let scheme = settings.color_scheme().await;
+        let is_dark = scheme.is_ok_and(|scheme| scheme == ColorScheme::PreferDark);
         changed(Look {
-            is_dark: settings
-                .color_scheme()
-                .await
-                .ok()
-                .map(|scheme| scheme == ColorScheme::PreferDark),
-            is_bar_dark: None,
+            is_dark,
+            is_bar_dark: is_dark,
             accent: settings.accent_color().await.ok().and_then(hex),
         });
         if poll_fn(|context| changes.as_mut().poll_next(context))

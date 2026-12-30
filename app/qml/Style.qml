@@ -4,7 +4,7 @@ import cordless
 
 // Colours are named by their job. `Over` is the same one under the pointer.
 QtObject {
-    readonly property bool isDark: Qt.platform.os === "linux" ? App.isDark : Application.styleHints.colorScheme === Qt.Dark
+    readonly property bool isDark: App.isDark
     readonly property real dimmed: 0.38
 
     readonly property color back: isDark ? "#242428" : "#f4f4f6"
@@ -15,7 +15,7 @@ QtObject {
 
     readonly property color control: isDark ? "#3a3a40" : "#e2e2e7"
     readonly property color controlOver: isDark ? "#46464d" : "#d2d2d8"
-    readonly property color accent: App.accent !== "" ? App.accent : Qt.platform.os === "windows" ? palette.accent : "#3584e4"
+    readonly property color accent: App.accent !== "" ? App.accent : "#3584e4"
     readonly property color accentOver: Qt.darker(accent, 1.1)
     readonly property color off: isDark ? "#4a4a51" : "#cfcfd5"
     readonly property color knob: "#ffffff"
@@ -28,7 +28,6 @@ QtObject {
     readonly property color bad: isDark ? "#ff7a70" : "#c4281c"
     readonly property color warn: isDark ? "#f0b45a" : "#9a5a00"
 
-    readonly property SystemPalette palette: SystemPalette {}
 
     function luminance(c: color): real {
         const linear = v => v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);

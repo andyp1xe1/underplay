@@ -4,29 +4,18 @@
 mod app;
 mod devices;
 mod drivers;
-#[cfg_attr(windows, path = "instance/windows.rs")]
-#[cfg_attr(not(windows), path = "instance/other.rs")]
-#[cfg_attr(windows, allow(unsafe_code))]
-mod instance;
+mod platform;
 #[cfg(test)]
-mod looks;
-#[cfg_attr(target_os = "linux", path = "style/linux.rs")]
-#[cfg_attr(windows, path = "style/windows.rs")]
-#[cfg_attr(not(any(target_os = "linux", windows)), path = "style/other.rs")]
-#[cfg_attr(windows, allow(unsafe_code))]
-mod style;
+mod rules;
+
+use std::process::ExitCode;
 
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QQuickStyle, QString, QUrl};
 
-fn main() {
-    #[cfg(windows)]
-    if let Some(code) = drivers::act_as_administrator() {
-        std::process::exit(code);
+fn main() -> ExitCode {
+    if let Some(code) = platform::start() {
+        return code;
     }
-    if !instance::is_first() {
-        return;
-    }
-    style::prepare();
     let mut application = QGuiApplication::new();
     QQuickStyle::set_style(&QString::from("Basic"));
     let mut engine = QQmlApplicationEngine::new();
@@ -36,4 +25,5 @@ fn main() {
     if let Some(application) = application.as_mut() {
         application.exec();
     }
+    ExitCode::SUCCESS
 }

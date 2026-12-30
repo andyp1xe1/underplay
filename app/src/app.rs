@@ -25,6 +25,7 @@ mod bridge {
         #[qproperty(bool, is_dark, cxx_name = "isDark")]
         #[qproperty(bool, is_bar_dark, cxx_name = "isBarDark")]
         #[qproperty(QString, accent)]
+        #[qproperty(QString, tray)]
         type App = super::AppState;
 
         #[qinvokable]
@@ -72,8 +73,8 @@ use cordless::{
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QList, QString, QStringList, QVariant};
 
-use crate::drivers::{self, Outcome};
-use crate::{devices, instance, style};
+use crate::platform::{self, Look, Outcome};
+use crate::{devices, drivers};
 
 const IDLE: &str = "idle";
 const CONNECTING: &str = "connecting";
@@ -106,12 +107,6 @@ const NO_ANSWER: Problem = (
 );
 const OTHER: Problem = ("Something went wrong", "Turn it on again.");
 
-pub struct Look {
-    pub is_dark: Option<bool>,
-    pub is_bar_dark: Option<bool>,
-    pub accent: Option<String>,
-}
-
 pub struct AppState {
     receivers: QList<QVariant>,
     opened: QString,
@@ -127,6 +122,7 @@ pub struct AppState {
     is_dark: bool,
     is_bar_dark: bool,
     accent: QString,
+    tray: QString,
     found: Vec<Receiver>,
     watching: CancellationToken,
     tv: Option<Tv>,
@@ -137,6 +133,7 @@ pub struct AppState {
 
 impl Default for AppState {
     fn default() -> AppState {
+        let look = platform::look();
         AppState {
             receivers: QList::default(),
             opened: QString::default(),
@@ -149,9 +146,10 @@ impl Default for AppState {
             drivers: QString::default(),
             is_on: false,
             is_pin: true,
-            is_dark: false,
-            is_bar_dark: true,
-            accent: QString::default(),
+            is_dark: look.is_dark,
+            is_bar_dark: look.is_bar_dark,
+            accent: look.accent.unwrap_or_default().into(),
+            tray: platform::TRAY.into(),
             found: Vec::new(),
             watching: CancellationToken::new(),
             tv: None,
@@ -175,11 +173,11 @@ impl bridge::App {
             self.as_mut().set_drivers(MISSING.into());
         }
         let thread = self.qt_thread();
-        style::watch(move |look| {
+        platform::watch(move |look| {
             let _ = thread.queue(move |app| app.look(look));
         });
         let thread = self.qt_thread();
-        instance::watch(move || {
+        platform::called(move || {
             let _ = thread.queue(|app| app.called());
         });
         let thread = self.qt_thread();
@@ -194,9 +192,8 @@ impl bridge::App {
     }
 
     fn look(mut self: Pin<&mut Self>, look: Look) {
-        self.as_mut().set_is_dark(look.is_dark.unwrap_or(false));
-        let is_bar_dark = look.is_bar_dark.or(look.is_dark);
-        self.as_mut().set_is_bar_dark(is_bar_dark.unwrap_or(true));
+        self.as_mut().set_is_dark(look.is_dark);
+        self.as_mut().set_is_bar_dark(look.is_bar_dark);
         self.set_accent(look.accent.unwrap_or_default().into());
     }
 
