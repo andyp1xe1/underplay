@@ -2,15 +2,15 @@
 # Signs the Windows installer and uploads it as a draft of a release on GitHub. The application finds
 # the release when the draft is published. Requires minisign, gh and strings.
 #
-# Usage: packaging/release.sh PATH/TO/Cordless-setup.exe
+# Usage: packaging/release.sh PATH/TO/Underplay-setup.exe
 #
-# CORDLESS_KEY is the path of the secret key, by default ~/.minisign/cordless.key.
+# UNDERPLAY_KEY is the path of the secret key, by default ~/.minisign/underplay.key.
 set -euo pipefail
 
 installer=$1
-key=${CORDLESS_KEY:-$HOME/.minisign/cordless.key}
+key=${UNDERPLAY_KEY:-$HOME/.minisign/underplay.key}
 app=$(dirname "$0")/../apps/desktop
-file=Cordless-setup.exe
+file=Underplay-setup.exe
 
 value() { sed -n "s/^$1 = \"\(.*\)\"$/\1/p" "$app/Cargo.toml" | head -1; }
 fail() { echo "$1" >&2; exit 1; }
@@ -28,4 +28,4 @@ built=$(strings -el "$installer" | grep -A1 '^ProductVersion$' | tail -1 | tr -d
 minisign -S -s "$key" -m "$installer" -c "signature of $file" -t "$file $version"
 minisign -V -p "$app/update.pub" -m "$installer"
 gh release create "v$version" "$installer" "$installer.minisig" --repo "$repository" \
-    --target "$(git -C "$app" rev-parse HEAD)" --title "Cordless $version" --generate-notes --draft
+    --target "$(git -C "$app" rev-parse HEAD)" --title "Underplay $version" --generate-notes --draft

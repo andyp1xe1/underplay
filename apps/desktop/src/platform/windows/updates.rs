@@ -23,7 +23,7 @@ use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
 
 use crate::platform::Outcome;
 
-pub const INSTALLER: Option<&str> = Some("Cordless-setup.exe");
+pub const INSTALLER: Option<&str> = Some("Underplay-setup.exe");
 
 const OPTIONS: [&str; 4] = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/UPDATE"];
 // Exit codes of Inno Setup.
@@ -106,7 +106,7 @@ fn open(url: &str) -> Result<Download> {
     let none = PCWSTR::null();
     unsafe {
         let proxy = WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
-        let session = Handle::new(WinHttpOpen(w!("Cordless"), proxy, none, none, 0))?;
+        let session = Handle::new(WinHttpOpen(w!("Underplay"), proxy, none, none, 0))?;
         let connection = Handle::new(WinHttpConnect(session.0, &host, parts.nPort, 0))?;
         let get = w!("GET");
         let types = std::ptr::null();

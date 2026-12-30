@@ -1,6 +1,6 @@
 # Third-party notices
 
-Cordless is licensed under GPL-3.0-or-later ([`LICENSE`](LICENSE)) and contains code from the
+Underplay is licensed under GPL-3.0-or-later ([`LICENSE`](LICENSE)) and contains code from the
 following projects.
 
 ## tvpipe
@@ -9,48 +9,48 @@ following projects.
   `22111c0007e4241d7426b7c9e0e54f9859df8c0f` (2026-11-26)
 - License: Apache-2.0, [`LICENSES/Apache-2.0-tvpipe.txt`](LICENSES/Apache-2.0-tvpipe.txt)
 - Adapted in `airplay/`, `engine/`, `fake/`, `testing/`, `wire/` and `system/crypto/srp.rs` in
-  `crates/cordless-send/src/`
-- Test data in `crates/cordless-send/tests/`
+  `crates/underplay-send/src/`
+- Test data in `crates/underplay-send/tests/`
 - tvpipe credits pyatv (MIT) for AirPlay pairing and feature flags
 
 ## tvpipe-fairplay
 
 - Source: tvpipe, as above. Rust port of the FairPlay SAP code in doubletake
 - License: LGPL-3.0-or-later, [`LICENSES/LGPL-3.0.txt`](LICENSES/LGPL-3.0.txt)
-- Adapted in `crates/cordless-send/src/airplay/fairplay/`, which keeps this license
+- Adapted in `crates/underplay-send/src/airplay/fairplay/`, which keeps this license
 
 ## doubletake
 
 - Source: <https://github.com/omarroth/doubletake>
 - License: LGPL-3.0-or-later, as above
-- Encoder settings adapted in `crates/cordless-encode/src/gstreamer.rs`
+- Encoder settings adapted in `crates/underplay-encode/src/gstreamer.rs`
 
 ## RustPlay
 
 - Source: <https://github.com/alvarilloo/rustplay>, commit `fc01f62` (2026-11-21)
 - License: GPL-3.0-or-later
-- Encoder selection and setup adapted in `crates/cordless-encode/src/windows/`
-- Sound capture adapted in `crates/cordless-source/src/windows/existing_speaker.rs`
+- Encoder selection and setup adapted in `crates/underplay-encode/src/windows/`
+- Sound capture adapted in `crates/underplay-source/src/windows/existing_speaker.rs`
 
 ## Luch
 
 - Source: <https://github.com/Luch-stream/luch-win>, commit `938a501` (2026-12-27)
 - License: GPL-3.0
 - Encoder events, driver workarounds and colour conversion adapted in
-  `crates/cordless-encode/src/windows/`
+  `crates/underplay-encode/src/windows/`
 
 ## Synchronous Audio Router
 
 - Source: <https://github.com/eiz/SynchronousAudioRouter>, version 0.14.0
 - License: MIT for the driver, GPL-3.0-or-later or GPL-2.0-or-later for its programs
-- `crates/cordless-source/src/windows/speaker.rs` and `ring.rs` implement the documented interface
+- `crates/underplay-source/src/windows/speaker.rs` and `ring.rs` implement the documented interface
   of the driver
 
 ## SudoVDA
 
 - Source: <https://github.com/SudoMaker/SudoVDA>, commit `a4b09fa`
 - License: MIT or CC0-1.0. The driver is based on Microsoft's IndirectDisplay sample, MS-PL
-- `crates/cordless-source/src/windows/virtual_screen.rs` implements the interface of the driver
+- `crates/underplay-source/src/windows/virtual_screen.rs` implements the interface of the driver
 - `packaging/windows/sudovda/` contains the driver, version 1.10.9.289, unchanged from the installer of
   [Apollo](https://github.com/ClassicOldSong/Apollo) 0.4.6, and the certificate of its author
 - License text: [`packaging/windows/licenses/sudovda.txt`](packaging/windows/licenses/sudovda.txt)

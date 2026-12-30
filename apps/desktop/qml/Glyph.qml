@@ -1,5 +1,5 @@
 import QtQuick
-import cordless
+import underplay
 
 // Lines and corners have the proportions of the icon: a corner is twice as wide as the line.
 

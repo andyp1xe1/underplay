@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use cordless::{Fit, Options, Speaker};
+use underplay::{Fit, Options, Speaker};
 
 const BAD_NETWORK_DELAY: Duration = Duration::from_millis(500);
 

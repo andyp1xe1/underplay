@@ -5,7 +5,7 @@ let
   inherit (gst_all_1) gstreamer gst-plugins-base gst-plugins-bad;
 in
 stdenv.mkDerivation {
-  pname = "cordless-encoders";
+  pname = "underplay-encoders";
   inherit (gst-plugins-bad) version;
 
   dontUnpack = true;

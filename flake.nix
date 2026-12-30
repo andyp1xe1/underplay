@@ -9,7 +9,7 @@
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
     in
     {
-      overlays.default = final: _: { cordless = final.callPackage ./packaging/nix/package.nix { }; };
+      overlays.default = final: _: { underplay = final.callPackage ./packaging/nix/package.nix { }; };
       packages = forAllSystems (pkgs: { default = pkgs.callPackage ./packaging/nix/package.nix { }; });
 
       devShells = forAllSystems (pkgs: {

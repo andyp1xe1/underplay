@@ -1,6 +1,6 @@
 import QtQuick
 import QtQuick.Templates as T
-import cordless
+import underplay
 
 // Text field that accepts `pattern`. With `digits`, each one has its own box.
 T.TextField {

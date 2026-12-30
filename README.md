@@ -1,6 +1,6 @@
-# Cordless
+# Underplay
 
-Cordless sends the screen and sound of a Linux or Windows computer to AirPlay receivers, such as Apple
+Underplay sends the screen and sound of a Linux or Windows computer to AirPlay receivers, such as Apple
 TV, smart TVs with AirPlay, and Macs. This repository contains a desktop application and the Rust
 libraries it is built with.
 
@@ -13,14 +13,14 @@ H.264 encoding requires a GPU with a hardware encoder. The library API is unstab
 
 ### NixOS
 
-Add this repository to your flake inputs as `cordless`, then add the package to your configuration.
+Add this repository to your flake inputs as `underplay`, then add the package to your configuration.
 
 ```nix
-nixpkgs.overlays = [ cordless.overlays.default ];
-environment.systemPackages = [ pkgs.cordless ];
+nixpkgs.overlays = [ underplay.overlays.default ];
+environment.systemPackages = [ pkgs.underplay ];
 ```
 
-Without flakes, use `pkgs.callPackage /path/to/cordless/packaging/nix/package.nix { }`.
+Without flakes, use `pkgs.callPackage /path/to/underplay/packaging/nix/package.nix { }`.
 
 ### Windows
 
@@ -51,7 +51,7 @@ cd apps/desktop && cargo run --release
 
 ## Use the libraries
 
-Most programs need only the [`cordless`](crates/cordless) crate.
+Most programs need only the [`underplay`](crates/underplay) crate.
 
 ```rust
 let receiver = find("Living Room", Duration::from_secs(10), &CancellationToken::new())?;
@@ -61,15 +61,15 @@ for step in steps {
 }
 ```
 
-The [crate documentation](crates/cordless/src/lib.rs) has a complete example. These commands list the
+The [crate documentation](crates/underplay/src/lib.rs) has a complete example. These commands list the
 receivers in your network and show a virtual screen on one of them.
 
 ```sh
-cargo run --release -p cordless-send --example list
-cargo run --release -p cordless --example tv -- "Living Room"
+cargo run --release -p underplay-send --example list
+cargo run --release -p underplay --example tv -- "Living Room"
 ```
 
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) describes the other crates and how to develop Cordless.
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) describes the other crates and how to develop Underplay.
 
 ## License
 

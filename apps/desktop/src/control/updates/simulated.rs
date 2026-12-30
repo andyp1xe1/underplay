@@ -1,9 +1,9 @@
-// `CORDLESS_UPDATE=ready` simulates a new version. The first attempt to install it fails.
+// `UNDERPLAY_UPDATE=ready` simulates a new version. The first attempt to install it fails.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use cordless::CancellationToken;
+use underplay::CancellationToken;
 
 use super::{Step, Version, NOT_INSTALLED};
 
@@ -15,7 +15,7 @@ static HAS_FAILED: AtomicBool = AtomicBool::new(false);
 
 #[allow(clippy::disallowed_methods)]
 pub fn is_wanted() -> bool {
-    std::env::var("CORDLESS_UPDATE").is_ok_and(|value| value == "ready")
+    std::env::var("UNDERPLAY_UPDATE").is_ok_and(|value| value == "ready")
 }
 
 #[allow(clippy::disallowed_methods)]

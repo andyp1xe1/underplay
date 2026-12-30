@@ -12,7 +12,7 @@ use std::collections::VecDeque;
 use std::sync::mpsc::{channel, Receiver as Messages, Sender};
 use std::thread::JoinHandle;
 
-use cordless::{forget, show, Answer, CancellationToken, Code, End, Receiver, Source, Step};
+use underplay::{forget, show, Answer, CancellationToken, Code, End, Receiver, Source, Step};
 
 use crate::platform::Outcome;
 use problem::explain;
@@ -90,7 +90,7 @@ struct Runner {
     machine: Machine,
     messages: Sender<Message>,
     found: Vec<Receiver>,
-    tv: Option<cordless::Tv>,
+    tv: Option<underplay::Tv>,
     answer: Option<Answer>,
     update: CancellationToken,
 }

@@ -1,5 +1,5 @@
 [package]
-name = "cordless-app"
+name = "underplay-app"
 description = "Shows this computer on a TV"
 version = "0.1.0"
 edition = "2021"
@@ -13,11 +13,11 @@ resolver = "3"
 
 [features]
 # Adds simulated receivers to the list.
-fake = ["cordless/fake"]
+fake = ["underplay/fake"]
 
 [dependencies]
-cordless = { path = "../../crates/cordless" }
-cordless-storage = { path = "../../crates/cordless-storage" }
+underplay = { path = "../../crates/underplay" }
+underplay-storage = { path = "../../crates/underplay-storage" }
 cxx = "1"
 cxx-qt = "0.10"
 cxx-qt-lib = { version = "0.10", features = ["qt_gui", "qt_qml", "qt_quickcontrols"] }
@@ -49,7 +49,7 @@ cxx-qt-build = "0.10"
 winresource = "0.1"
 
 [[bin]]
-name = "cordless"
+name = "underplay"
 path = "src/main.rs"
 
 [lints.rust]

@@ -1,4 +1,4 @@
-// `CORDLESS_DRIVERS=missing` simulates missing drivers. The first attempt to install them fails.
+// `UNDERPLAY_DRIVERS=missing` simulates missing drivers. The first attempt to install them fails.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -12,7 +12,7 @@ static DONE: AtomicU32 = AtomicU32::new(0);
 
 #[allow(clippy::disallowed_methods)]
 pub fn are_missing() -> bool {
-    let is_wanted = std::env::var("CORDLESS_DRIVERS").is_ok_and(|value| value == "missing");
+    let is_wanted = std::env::var("UNDERPLAY_DRIVERS").is_ok_and(|value| value == "missing");
     is_wanted && DONE.load(Ordering::Relaxed) < ATTEMPTS
 }
 

@@ -2,22 +2,22 @@
 
 ## Crates
 
-`cordless` is the facade. It opens the source, starts the encoder, connects to the receiver and passes
-the data between them. The desktop application uses only this crate and `cordless-storage`.
+`underplay` is the facade. It opens the source, starts the encoder, connects to the receiver and passes
+the data between them. The desktop application uses only this crate and `underplay-storage`.
 
-`cordless-source`, `cordless-encode` and `cordless-send` do the work. They do not depend on each other,
+`underplay-source`, `underplay-encode` and `underplay-send` do the work. They do not depend on each other,
 so a program can use one without the others. For example, a program with its own encoder needs only
-`cordless-send`.
+`underplay-send`.
 
 ```mermaid
 flowchart LR
     program["Your program"]
     receiver(["AirPlay receiver"])
 
-    subgraph facade["cordless (facade)"]
-        source["cordless-source<br>capture"]
-        encode["cordless-encode<br>H.264 encoding"]
-        send["cordless-send<br>AirPlay"]
+    subgraph facade["underplay (facade)"]
+        source["underplay-source<br>capture"]
+        encode["underplay-encode<br>H.264 encoding"]
+        send["underplay-send<br>AirPlay"]
         source -->|frames| encode
         source -->|PCM| send
         encode -->|H.264| send
@@ -32,17 +32,17 @@ flowchart LR
 
 | Crate | Contents | Depends on |
 |---|---|---|
-| `cordless` | Facade | `source`, `encode`, `send`, `storage` |
-| `cordless-source` | Capture of virtual and existing screens, windows and speakers | `gpu` |
-| `cordless-encode` | Hardware H.264 encoding | `gpu` |
-| `cordless-send` | Receiver discovery, pairing, streaming | `storage` |
-| `cordless-gpu` | `GpuPicture`, a frame in GPU memory | |
-| `cordless-storage` | `Storage` trait for pairings and portal permissions | |
-| `cordless-sound` | PCM conversion to 44.1 kHz stereo, for programs that send their own audio | |
+| `underplay` | Facade | `source`, `encode`, `send`, `storage` |
+| `underplay-source` | Capture of virtual and existing screens, windows and speakers | `gpu` |
+| `underplay-encode` | Hardware H.264 encoding | `gpu` |
+| `underplay-send` | Receiver discovery, pairing, streaming | `storage` |
+| `underplay-gpu` | `GpuPicture`, a frame in GPU memory | |
+| `underplay-storage` | `Storage` trait for pairings and portal permissions | |
+| `underplay-sound` | PCM conversion to 44.1 kHz stereo, for programs that send their own audio | |
 
-Cordless does not support software encoding, HEVC, Chromecast, or multiple receivers per session.
+Underplay does not support software encoding, HEVC, Chromecast, or multiple receivers per session.
 
-## cordless
+## underplay
 
 `show` returns `Tv`, which controls the session, and `Steps`, an iterator over its progress. A session
 always has a source. `Tv::change` replaces it without reconnecting.
@@ -56,7 +56,7 @@ always has a source. `Tv::change` replaces it without reconnecting.
 `plan.rs` is a state machine that returns actions, and `show.rs` executes them. The tests run the state
 machine without a screen or encoder.
 
-## cordless-source
+## underplay-source
 
 A virtual screen or speaker is an additional output device. An existing screen or speaker is captured
 in full, including notifications.
@@ -72,7 +72,7 @@ Screens deliver frames in GPU memory. The encoder starts first, because `ScreenO
 layouts or the Direct3D device that it accepts. Dropping a `GpuPicture` returns its buffer to the system.
 `Pictures` returns the newest frame and drops older ones.
 
-## cordless-encode
+## underplay-encode
 
 `start` returns `Encoder` for input, `Encoded` for output, and `Control` for bitrate and keyframe
 requests. The three can be used on different threads.
@@ -85,7 +85,7 @@ Windows. Frame pacing, scaling rules, keyframes and restarts are shared.
 - If the encoder is busy, a new frame replaces the waiting one. The last frame is always encoded.
 - If the input does not change, the last frame is encoded again every 200 ms.
 
-## cordless-send
+## underplay-send
 
 `find`, `discover` and `watch` search for receivers. `connect` returns an iterator over the steps of the
 connection, such as a request for a PIN. The last step contains `Session`, `Video` and `Sound`, which can
@@ -186,7 +186,7 @@ You can test without a receiver:
   in `target/fake-tv`. The examples accept the address as receiver name. `cargo fake-tv <address>` listens
   on a network address of this computer.
 - `cargo run --features fake` in `apps/desktop` adds simulated receivers to the list. Set
-  `CORDLESS_DRIVERS=missing` to simulate missing drivers, and `CORDLESS_UPDATE=ready` to simulate a new
+  `UNDERPLAY_DRIVERS=missing` to simulate missing drivers, and `UNDERPLAY_UPDATE=ready` to simulate a new
   version.
 
 Clippy and the tests enforce these rules:

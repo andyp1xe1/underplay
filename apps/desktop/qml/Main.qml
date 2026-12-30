@@ -1,13 +1,13 @@
 import QtQuick
 import QtQuick.Window
-import cordless
+import underplay
 
 Window {
     id: window
     width: 360
     height: 440
     visible: true
-    title: "Cordless"
+    title: "Underplay"
     flags: Qt.Window | Qt.FramelessWindowHint
     color: "transparent"
 
@@ -23,7 +23,7 @@ Window {
         if (!isQuitting && tray.item?.isThere && App.phase !== "idle") {
             close.accepted = false;
             hide();
-            if (App.isFirstHide()) tray.item.tell("Still showing", "To turn it off, click ^ next to the clock, then Cordless.");
+            if (App.isFirstHide()) tray.item.tell("Still showing", "To turn it off, click ^ next to the clock, then Underplay.");
         }
     }
 

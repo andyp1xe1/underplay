@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Underplay
+Comment=Show this computer on a TV
+Exec=underplay
+Icon=underplay
+Categories=AudioVideo;Video;
+Keywords=AirPlay;Apple TV;TV;Cast;Screen;Mirror;
+StartupWMClass=underplay

@@ -1,6 +1,6 @@
 import QtQuick
 import Qt.labs.platform
-import cordless
+import underplay
 
 // The icon in the notification area. `Main` needs `isThere`, `tell`, `opened` and `quit` of a tray, and
 // `App.tray` names the one of the system.
@@ -20,7 +20,7 @@ SystemTrayIcon {
     }
 
     visible: true
-    tooltip: isShowing ? "Showing on " + App.target : "Cordless"
+    tooltip: isShowing ? "Showing on " + App.target : "Underplay"
     readonly property Image picture: Image {
         source: "data:image/svg+xml," + encodeURIComponent(
             `<svg xmlns="http://www.w3.org/2000/svg" width="${tray.size}" height="${tray.size}" viewBox="0 0 16 16" stroke="${tray.ink}">`
@@ -35,7 +35,7 @@ SystemTrayIcon {
     menu: Menu {
         MenuItem {
             enabled: false
-            text: App.target !== "" ? App.target : "Cordless"
+            text: App.target !== "" ? App.target : "Underplay"
         }
         MenuSeparator {}
         MenuItem {
@@ -44,7 +44,7 @@ SystemTrayIcon {
             onTriggered: App.turn(false)
         }
         MenuItem {
-            text: "Open Cordless"
+            text: "Open Underplay"
             onTriggered: tray.opened()
         }
         MenuItem {

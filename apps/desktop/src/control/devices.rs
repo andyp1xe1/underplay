@@ -1,15 +1,15 @@
 use std::sync::Arc;
 
-use cordless::{paired, watch, CancellationToken, Options, Receiver};
-use cordless_storage::{Directory, Memory, Storage};
+use underplay::{paired, watch, CancellationToken, Options, Receiver};
+use underplay_storage::{Directory, Memory, Storage};
 
 use super::settings::Settings;
 use crate::platform;
 
 pub const APP: &str = if cfg!(feature = "fake") {
-    "cordless-dev"
+    "underplay-dev"
 } else {
-    "cordless"
+    "underplay"
 };
 
 pub fn storage() -> Arc<dyn Storage> {
@@ -46,7 +46,7 @@ pub fn lists(cancel: &CancellationToken) -> impl Iterator<Item = Vec<Receiver>> 
 
 #[cfg(feature = "fake")]
 fn simulated() -> Vec<Receiver> {
-    let all = cordless::fake::Fake::ALL.into_iter();
+    let all = underplay::fake::Fake::ALL.into_iter();
     all.filter_map(|fake| fake.start().ok()).collect()
 }
 

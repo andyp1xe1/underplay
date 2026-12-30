@@ -1,5 +1,5 @@
 import QtQuick
-import cordless
+import underplay
 
 // Picture of a switch. The button around it is what the user presses.
 Rectangle {

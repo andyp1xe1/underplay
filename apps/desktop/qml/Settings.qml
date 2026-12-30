@@ -1,5 +1,5 @@
 import QtQuick
-import cordless
+import underplay
 
 Item {
     id: page
@@ -65,7 +65,7 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             spacing: 2
             Text {
-                text: "Cordless " + App.version
+                text: "Underplay " + App.version
                 color: Style.ink
                 font.pixelSize: 14
                 font.weight: Font.Medium

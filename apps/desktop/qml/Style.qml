@@ -1,6 +1,6 @@
 pragma Singleton
 import QtQuick
-import cordless
+import underplay
 
 // Colours are named by their job. `Over` is the same one under the pointer.
 QtObject {

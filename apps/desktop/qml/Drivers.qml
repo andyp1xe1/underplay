@@ -1,5 +1,5 @@
 import QtQuick
-import cordless
+import underplay
 
 Rectangle {
     id: card

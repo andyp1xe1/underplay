@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::Duration;
 
-use cordless::{missing_drivers, Driver};
+use underplay::{missing_drivers, Driver};
 use windows::core::{w, Error, Owned, Result, HSTRING, PCWSTR};
 use windows::Win32::Foundation::ERROR_CANCELLED;
 use windows::Win32::System::SystemInformation::GetSystemDirectoryW;

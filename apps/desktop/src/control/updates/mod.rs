@@ -15,8 +15,8 @@ use std::fs::File;
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::PathBuf;
 
-use cordless::CancellationToken;
 use minisign_verify::{PublicKey, Signature};
+use underplay::CancellationToken;
 
 use super::Problem;
 use crate::platform::{self, Download, Outcome};
@@ -230,22 +230,22 @@ fn signature_file() -> PathBuf {
 }
 
 fn folder() -> PathBuf {
-    std::env::temp_dir().join("cordless-update")
+    std::env::temp_dir().join("underplay-update")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const FILE: &str = "Cordless-setup.exe";
+    const FILE: &str = "Underplay-setup.exe";
     const DATA: &[u8] = b"installer";
     // Made with minisign for these tests.
     const TEST_KEY: &str = "untrusted comment: minisign public key 6C0C3A903DE70C36\n\
 RWQ2DOc9kDoMbPDcw6rnghQexrwzzpls3m1Nfw3Z5SqhifFoaRfkdjXx";
     const SIGNATURE: &str = "untrusted comment: signature\n\
 RUQ2DOc9kDoMbHQTj/UYLJH3QHvAacdSgAarLqPC+PwD2CcMoQxl84QGP4Z1vSBjEvhRg7/MNioXpfqXIt9aWwpw4Y2SjgTVFwc=\n\
-trusted comment: Cordless-setup.exe 0.2.0\n\
-1DfRbVSXsN15zvSkJkvuywJ6+E9dsB3LxOHrc7AWFP5SrhRuHPLVCcFonKnaa2IlQrKi12Bm8dGSZht8j/QTBA==";
+trusted comment: Underplay-setup.exe 0.2.0\n\
+VkEucMltPB3ibeWP6Nmaxr++bOQHsSdmr7iZeJA5+inc6ImcJIDbztJNRfQ1akK9J4lAd5WpYOqpOl5IUX9CCw==";
 
     fn check(key: &str, signature: &str, file: &str, version: [u32; 3], data: &[u8]) -> bool {
         let [major, minor, patch] = version;

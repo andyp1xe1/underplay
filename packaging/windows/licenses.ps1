@@ -85,5 +85,5 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 Copy-Item "$Root\LICENSE" "$Out\LICENSE.txt"
 Copy-Item "$Root\THIRD_PARTY_NOTICES.md", "$Root\LICENSES\*", "$PSScriptRoot\licenses\*.txt" $Out
 Copy-Item "$(rustc --print sysroot)\share\doc\rust\COPYRIGHT-library.html" "$Out\rust-standard-library.html"
-"Libraries in cordless.exe, from https://crates.io`n`n$((Get-RustNotices) -join "`n")" | Set-Content "$Out\rust-libraries.txt"
+"Libraries in underplay.exe, from https://crates.io`n`n$((Get-RustNotices) -join "`n")" | Set-Content "$Out\rust-libraries.txt"
 "Qt is under the GNU Lesser General Public License, version 3, in LGPL-3.0.txt.`nSource: https://download.qt.io/official_releases/qt/`n`nIt contains the following parts.`n`n$((Get-QtNotices) -join "`n")" | Set-Content "$Out\qt.txt"

@@ -61,8 +61,8 @@ try {
     Pop-Location
 }
 
-Copy-Item "$Target\release\cordless.exe" $Stage
-Invoke-Step "$Qt\windeployqt.exe" '--release', '--verbose', '0', '--no-translations', '--no-opengl-sw', '--no-compiler-runtime', '--no-system-d3d-compiler', '--no-system-dxc-compiler', '--skip-plugin-types', $UnusedKinds, '--exclude-plugins', $Unused, '--qmldir', "$App\qml", "$Stage\cordless.exe"
+Copy-Item "$Target\release\underplay.exe" $Stage
+Invoke-Step "$Qt\windeployqt.exe" '--release', '--verbose', '0', '--no-translations', '--no-opengl-sw', '--no-compiler-runtime', '--no-system-d3d-compiler', '--no-system-dxc-compiler', '--skip-plugin-types', $UnusedKinds, '--exclude-plugins', $Unused, '--qmldir', "$App\qml", "$Stage\underplay.exe"
 Copy-Item ($Runtime | ForEach-Object { "$Crt\$_" }) $Stage
 
 Copy-Item $Speaker.File "$Stage\drivers\speaker.msi"
@@ -71,5 +71,5 @@ Expand-Archive -Force $Tool.File "$Work\downloads\nefcon"
 Copy-Item "$Work\downloads\nefcon\x64\nefconc.exe" "$Stage\drivers\screen"
 & "$PSScriptRoot\licenses.ps1" -App $App -Qt (Split-Path $Qt) -Out "$Stage\licenses"
 
-Invoke-Step $Compiler '/Qp', "/DVersion=$($package.version)", "/DStage=$Stage", "/DOutput=$Work", "$PSScriptRoot\cordless.iss"
+Invoke-Step $Compiler '/Qp', "/DVersion=$($package.version)", "/DStage=$Stage", "/DOutput=$Work", "$PSScriptRoot\underplay.iss"
 Get-Item "$Work\*-setup.exe"

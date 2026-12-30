@@ -8,7 +8,7 @@ let
   plugins = lib.makeSearchPath "lib/gstreamer-1.0" [ gst_all_1.gstreamer.out gst_all_1.gst-plugins-base encoders ];
 in
 rustPlatform.buildRustPackage {
-  pname = "cordless";
+  pname = "underplay";
   inherit (manifest.package) version;
 
   src = lib.fileset.toSource {
@@ -42,16 +42,16 @@ rustPlatform.buildRustPackage {
     export QMAKE=${qt}/bin/qmake
   '';
   postInstall = ''
-    install -Dm644 packaging/linux/cordless.desktop -t $out/share/applications
-    install -Dm644 apps/desktop/icon/cordless.svg -t $out/share/icons/hicolor/scalable/apps
-    install -Dm644 LICENSE THIRD_PARTY_NOTICES.md LICENSES/* -t $out/share/licenses/cordless
+    install -Dm644 packaging/linux/underplay.desktop -t $out/share/applications
+    install -Dm644 apps/desktop/icon/underplay.svg -t $out/share/icons/hicolor/scalable/apps
+    install -Dm644 LICENSE THIRD_PARTY_NOTICES.md LICENSES/* -t $out/share/licenses/underplay
   '';
   preFixup = ''
     qtWrapperArgs+=(--prefix GST_PLUGIN_SYSTEM_PATH_1_0 : ${plugins})
   '';
 
   postFixup = ''
-    program=$out/bin/.cordless-wrapped
+    program=$out/bin/.underplay-wrapped
     libraries=${lib.makeLibraryPath [ qt6.qtbase qt6.qtdeclarative ]}
     patchelf --set-rpath "$(patchelf --print-rpath $program | sed "s|${qt}/lib|$libraries|")" $program
   '';
@@ -60,7 +60,7 @@ rustPlatform.buildRustPackage {
   meta = {
     description = manifest.package.description;
     license = lib.licenses.gpl3Plus;
-    mainProgram = "cordless";
+    mainProgram = "underplay";
     platforms = [ "x86_64-linux" "aarch64-linux" ];
   };
 }

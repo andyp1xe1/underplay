@@ -1,6 +1,6 @@
 // What the user is told about errors.
 
-use cordless::{Error, ErrorKind};
+use underplay::{Error, ErrorKind};
 
 const TV: &str = "{tv}";
 const NOT_ALLOWED: &str = "Not allowed";

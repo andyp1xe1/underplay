@@ -233,84 +233,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9885fa71e26b8ab7855e2ec7cae6e9b380edff76cd052e07c683a0319d51b3a2"
 
 [[package]]
-name = "cordless"
-version = "0.1.0"
-dependencies = [
- "cordless-encode",
- "cordless-send",
- "cordless-source",
- "cordless-storage",
- "ctrlc",
- "log",
-]
-
-[[package]]
-name = "cordless-encode"
-version = "0.1.0"
-dependencies = [
- "cordless-gpu",
- "cordless-send",
- "ctrlc",
- "gstreamer",
- "gstreamer-allocators",
- "gstreamer-app",
- "gstreamer-video",
- "log",
- "windows",
- "windows-core",
-]
-
-[[package]]
-name = "cordless-gpu"
-version = "0.1.0"
-dependencies = [
- "windows",
-]
-
-[[package]]
-name = "cordless-send"
-version = "0.1.0"
-dependencies = [
- "aes",
- "cbc",
- "cordless-storage",
- "crypto-bigint",
- "ctr",
- "ctrlc",
- "log",
- "ring",
- "socket2",
- "tokio",
- "tokio-util",
- "x25519-dalek",
-]
-
-[[package]]
-name = "cordless-sound"
-version = "0.1.0"
-
-[[package]]
-name = "cordless-source"
-version = "0.1.0"
-dependencies = [
- "ashpd",
- "cordless-encode",
- "cordless-gpu",
- "ctrlc",
- "futures-core",
- "log",
- "pipewire",
- "tokio",
- "tokio-util",
- "windows",
- "windows-core",
-]
-
-[[package]]
-name = "cordless-storage"
-version = "0.1.0"
-
-[[package]]
 name = "cpubits"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1491,6 +1413,84 @@ dependencies = [
  "tempfile",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "underplay"
+version = "0.1.0"
+dependencies = [
+ "ctrlc",
+ "log",
+ "underplay-encode",
+ "underplay-send",
+ "underplay-source",
+ "underplay-storage",
+]
+
+[[package]]
+name = "underplay-encode"
+version = "0.1.0"
+dependencies = [
+ "ctrlc",
+ "gstreamer",
+ "gstreamer-allocators",
+ "gstreamer-app",
+ "gstreamer-video",
+ "log",
+ "underplay-gpu",
+ "underplay-send",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
+name = "underplay-gpu"
+version = "0.1.0"
+dependencies = [
+ "windows",
+]
+
+[[package]]
+name = "underplay-send"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "cbc",
+ "crypto-bigint",
+ "ctr",
+ "ctrlc",
+ "log",
+ "ring",
+ "socket2",
+ "tokio",
+ "tokio-util",
+ "underplay-storage",
+ "x25519-dalek",
+]
+
+[[package]]
+name = "underplay-sound"
+version = "0.1.0"
+
+[[package]]
+name = "underplay-source"
+version = "0.1.0"
+dependencies = [
+ "ashpd",
+ "ctrlc",
+ "futures-core",
+ "log",
+ "pipewire",
+ "tokio",
+ "tokio-util",
+ "underplay-encode",
+ "underplay-gpu",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
+name = "underplay-storage"
+version = "0.1.0"
 
 [[package]]
 name = "unicode-ident"

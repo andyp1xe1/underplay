@@ -19,7 +19,7 @@ fn main() -> ExitCode {
     QQuickStyle::set_style(&QString::from("Basic"));
     let mut engine = QQmlApplicationEngine::new();
     if let Some(engine) = engine.as_mut() {
-        engine.load(&QUrl::from("qrc:/qt/qml/cordless/qml/Main.qml"));
+        engine.load(&QUrl::from("qrc:/qt/qml/underplay/qml/Main.qml"));
     }
     if let Some(application) = application.as_mut() {
         application.exec();

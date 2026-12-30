@@ -19,7 +19,7 @@ pub use updates::{download, lock, update, Download, INSTALLER};
 /// None. A desktop with one names its QML file, which offers the same as `Tray.qml`.
 pub const TRAY: &str = "";
 /// From the folder of the program.
-pub const LICENSES: &str = "../share/licenses/cordless";
+pub const LICENSES: &str = "../share/licenses/underplay";
 
 const NAME: &str = "/proc/sys/kernel/hostname";
 

@@ -23,13 +23,13 @@ const FILES: [&str; 17] = [
 fn main() {
     #[cfg(windows)]
     winresource::WindowsResource::new()
-        .set_icon_with_id("icon/cordless.ico", "IDI_ICON1")
-        .set("ProductName", "Cordless")
-        .set("FileDescription", "Cordless")
+        .set_icon_with_id("icon/underplay.ico", "IDI_ICON1")
+        .set("ProductName", "Underplay")
+        .set("FileDescription", "Underplay")
         .compile()
         .expect("the icon is added with rc.exe");
     let style = QmlFile::from("qml/Style.qml").singleton(true);
-    let module = QmlModule::new("cordless").qml_files(FILES).qml_file(style);
+    let module = QmlModule::new("underplay").qml_files(FILES).qml_file(style);
     CxxQtBuilder::new_qml_module(module)
         .files(["src/window.rs"])
         .build();

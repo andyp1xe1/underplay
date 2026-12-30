@@ -8,7 +8,7 @@ pub fn are_missing() -> bool {
     if simulated::are_missing() {
         return true;
     }
-    !cordless::missing_drivers().is_empty()
+    !underplay::missing_drivers().is_empty()
 }
 
 pub fn install() -> Outcome {

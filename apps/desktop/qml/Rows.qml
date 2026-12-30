@@ -1,5 +1,5 @@
 import QtQuick
-import cordless
+import underplay
 
 // Each row is [id, title, glyph, subtitle]. With `switched`, each has a switch, and those are on.
 ListView {

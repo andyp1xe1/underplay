@@ -1,5 +1,5 @@
 import QtQuick
-import cordless
+import underplay
 
 Item {
     id: header
@@ -23,7 +23,7 @@ Item {
         width: parent.width - 220
         horizontalAlignment: Text.AlignHCenter
         elide: Text.ElideRight
-        text: App.page === "tv" ? App.opened : App.page === "settings" ? "Settings" : "Cordless"
+        text: App.page === "tv" ? App.opened : App.page === "settings" ? "Settings" : "Underplay"
         color: Style.ink
         font.pixelSize: 15
         font.weight: Font.DemiBold

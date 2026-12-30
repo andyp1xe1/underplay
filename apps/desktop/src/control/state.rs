@@ -2,7 +2,7 @@
 //
 // An update is not installed while something is shown, because the installer ends the application.
 
-use cordless::{Kind, Receiver, Source};
+use underplay::{Kind, Receiver, Source};
 
 use super::problem::{Problem, NO_ANSWER};
 use super::settings::{Setting, Settings};

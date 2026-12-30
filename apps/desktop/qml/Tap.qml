@@ -1,6 +1,6 @@
 import QtQuick
 import QtQuick.Controls.Basic
-import cordless
+import underplay
 
 // Every button, and the only place that says how one looks under the pointer, with the keyboard on it
 // and disabled. Qt keeps `hovered` true for disabled buttons.
