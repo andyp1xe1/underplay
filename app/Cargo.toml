@@ -3,10 +3,11 @@ name = "cordless-app"
 description = "Shows this computer on a TV"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.89"
+rust-version = "1.92"
 license = "GPL-3.0-or-later"
 
 [workspace]
+resolver = "3"
 
 [features]
 # Adds simulated receivers to the list.

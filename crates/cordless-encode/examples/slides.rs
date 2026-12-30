@@ -137,7 +137,12 @@ fn draw(picture: &mut [u8], time: Duration) {
     let x = ms % 4000 * (W - 200) / 4000;
     let y = if ms % 1000 < 100 { 0 } else { 440 };
     let row: Vec<u8> = (0..W).flat_map(|i| BARS[i * 6 / W]).collect();
-    for (n, r) in picture.chunks_exact_mut(W * 4).enumerate() {
+    for (n, r) in picture
+        .as_chunks_mut::<{ W * 4 }>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
         r.copy_from_slice(&row);
         if (y..y + 200).contains(&n) {
             r[x * 4..(x + 200) * 4].fill(255);

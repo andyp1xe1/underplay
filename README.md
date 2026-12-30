@@ -21,7 +21,7 @@ The API is unstable.
 
 ## Requirements
 
-- Rust 1.85, or 1.89 for `cordless` and `cordless-source`
+- Rust 1.85, 1.89 for `cordless-source`, or 1.92 for `cordless-encode`, `cordless` and `app`
 - `cordless-encode` on Linux: GStreamer 1.24 or later with the plugins from `gst-plugins-bad`, and a GPU with
   VA-API or NVENC H.264 encoding
 - `cordless-encode` on Windows: Windows 10 1709 or later, and a GPU driver with an H.264 encoder
@@ -38,6 +38,20 @@ The API is unstable.
 - `app` with the feature `fake` simulates missing drivers if `CORDLESS_DRIVERS=missing` is set
 
 `nix develop` provides everything except the drivers.
+
+## Installation
+
+On NixOS, with the path of this repository in `configuration.nix`:
+
+```nix
+environment.systemPackages = [ (pkgs.callPackage /path/to/cordless/nix/package.nix { }) ];
+```
+
+In a flake, with this repository as the input `cordless`, add `cordless.overlays.default` to
+`nixpkgs.overlays` and use `pkgs.cordless`. Both build it with the Nixpkgs of the configuration, so
+that it shares its dependencies. `nix run` in this folder uses the Nixpkgs of this repository instead.
+
+On Windows, `app/installer/build.ps1` builds an installer, see [Development](#development).
 
 ## Examples
 

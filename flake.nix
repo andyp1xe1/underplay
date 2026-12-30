@@ -1,5 +1,5 @@
 {
-  description = "AirPlay sender libraries";
+  description = "AirPlay sender libraries and application";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
 
@@ -9,6 +9,9 @@
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
     in
     {
+      overlays.default = final: _: { cordless = final.callPackage ./nix/package.nix { }; };
+      packages = forAllSystems (pkgs: { default = pkgs.callPackage ./nix/package.nix { }; });
+
       devShells = forAllSystems (pkgs: {
         default = let qt = pkgs.qt6.env "qt" (with pkgs.qt6; [ qtdeclarative qtsvg qtwayland ]); in pkgs.mkShell {
           # Debug builds of the C++ code warn about it.

@@ -1,0 +1,62 @@
+{ lib, rustPlatform, callPackage, pkg-config, qt6, gst_all_1, pipewire, libGL }:
+
+let
+  manifest = lib.importTOML ../app/Cargo.toml;
+  # cxx-qt expects all modules of Qt in one prefix. The hook of qtbase sets QMAKE to its own.
+  qt = qt6.env "qt" (with qt6; [ qtdeclarative qtsvg qtwayland ]);
+  encoders = callPackage ./encoders.nix { };
+  plugins = lib.makeSearchPath "lib/gstreamer-1.0" [ gst_all_1.gstreamer.out gst_all_1.gst-plugins-base encoders ];
+in
+rustPlatform.buildRustPackage {
+  pname = "cordless";
+  inherit (manifest.package) version;
+
+  src = lib.fileset.toSource {
+    root = ../.;
+    fileset = lib.fileset.unions [
+      ../Cargo.toml
+      ../crates
+      ../tools
+      ../vendor
+      ../app/Cargo.toml
+      ../app/Cargo.lock
+      ../app/build.rs
+      ../app/icon
+      ../app/linux
+      ../app/qml
+      ../app/src
+    ];
+  };
+  cargoRoot = "app";
+  buildAndTestSubdir = "app";
+  cargoLock.lockFile = ../app/Cargo.lock;
+
+  nativeBuildInputs = [ pkg-config rustPlatform.bindgenHook qt6.wrapQtAppsHook ];
+  buildInputs = [ pipewire libGL qt6.qtbase qt6.qtdeclarative qt6.qtsvg qt6.qtwayland ]
+    ++ (with gst_all_1; [ gstreamer gst-plugins-base ]);
+
+  preBuild = ''
+    export QMAKE=${qt}/bin/qmake
+  '';
+  postInstall = ''
+    install -Dm644 app/linux/cordless.desktop -t $out/share/applications
+    install -Dm644 app/icon/cordless.svg -t $out/share/icons/hicolor/scalable/apps
+  '';
+  preFixup = ''
+    qtWrapperArgs+=(--prefix GST_PLUGIN_SYSTEM_PATH_1_0 : ${plugins})
+  '';
+
+  postFixup = ''
+    program=$out/bin/.cordless-wrapped
+    libraries=${lib.makeLibraryPath [ qt6.qtbase qt6.qtdeclarative ]}
+    patchelf --set-rpath "$(patchelf --print-rpath $program | sed "s|${qt}/lib|$libraries|")" $program
+  '';
+  disallowedReferences = [ qt ];
+
+  meta = {
+    description = manifest.package.description;
+    license = lib.licenses.gpl3Plus;
+    mainProgram = "cordless";
+    platforms = [ "x86_64-linux" "aarch64-linux" ];
+  };
+}

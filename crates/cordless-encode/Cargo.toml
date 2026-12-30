@@ -3,7 +3,7 @@ name = "cordless-encode"
 description = "Hardware H.264 encoding"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+rust-version = "1.92"
 license.workspace = true
 
 [dependencies]

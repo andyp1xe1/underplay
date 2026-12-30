@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Cordless
+Comment=Show this computer on a TV
+Exec=cordless
+Icon=cordless
+Categories=AudioVideo;Video;
+Keywords=AirPlay;Apple TV;TV;Cast;Screen;Mirror;
+StartupWMClass=cordless
