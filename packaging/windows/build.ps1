@@ -48,7 +48,7 @@ $Compiler = Find-Newest "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:
 $Crt = Find-Newest "$env:ProgramFiles\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" 'The Visual C++ runtime'
 
 if (Test-Path $Stage) { Remove-Item -Recurse $Stage }
-New-Item -ItemType Directory -Force "$Work\downloads", "$Stage\drivers\screen", "$Stage\licenses" | Out-Null
+New-Item -ItemType Directory -Force "$Work\downloads", "$Stage\drivers\screen" | Out-Null
 Get-Download $Speaker
 Get-Download $Tool
 
@@ -69,8 +69,7 @@ Copy-Item $Speaker.File "$Stage\drivers\speaker.msi"
 Copy-Item "$PSScriptRoot\sudovda\*" "$Stage\drivers\screen"
 Expand-Archive -Force $Tool.File "$Work\downloads\nefcon"
 Copy-Item "$Work\downloads\nefcon\x64\nefconc.exe" "$Stage\drivers\screen"
-Copy-Item "$Root\LICENSE", "$Root\THIRD_PARTY_NOTICES.md" "$Stage\licenses"
-Copy-Item "$Root\LICENSES\*" "$Stage\licenses"
+& "$PSScriptRoot\licenses.ps1" -App $App -Qt (Split-Path $Qt) -Out "$Stage\licenses"
 
 Invoke-Step $Compiler '/Qp', "/DVersion=$($package.version)", "/DStage=$Stage", "/DOutput=$Work", "$PSScriptRoot\cordless.iss"
 Get-Item "$Work\*-setup.exe"
