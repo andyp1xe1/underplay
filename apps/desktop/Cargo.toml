@@ -14,8 +14,8 @@ resolver = "3"
 fake = ["cordless/fake"]
 
 [dependencies]
-cordless = { path = "../crates/cordless" }
-cordless-storage = { path = "../crates/cordless-storage" }
+cordless = { path = "../../crates/cordless" }
+cordless-storage = { path = "../../crates/cordless-storage" }
 cxx = "1"
 cxx-qt = "0.10"
 cxx-qt-lib = { version = "0.10", features = ["qt_gui", "qt_qml", "qt_quickcontrols"] }

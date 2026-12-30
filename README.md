@@ -14,14 +14,15 @@ from Linux and Windows.
 | [`cordless-source`](crates/cordless-source) | Pictures and sound of virtual or existing screens and speakers | yes | yes |
 | `cordless-play` | URL playback on the receiver | planned | planned |
 
-[`app`](app) is a small application built with them: it shows a second screen, this screen or one
-window on a receiver. On Windows it has no installer yet.
+[`apps/desktop`](apps/desktop) is an application built with them: it shows a second screen, this
+screen or one window on a receiver. [`packaging`](packaging) contains its Windows installer and its
+Nix package.
 
 The API is unstable.
 
 ## Requirements
 
-- Rust 1.85, 1.89 for `cordless-source`, or 1.92 for `cordless-encode`, `cordless` and `app`
+- Rust 1.85, 1.89 for `cordless-source`, or 1.92 for `cordless-encode`, `cordless` and `apps/desktop`
 - `cordless-encode` on Linux: GStreamer 1.24 or later with the plugins from `gst-plugins-bad`, and a GPU with
   VA-API or NVENC H.264 encoding
 - `cordless-encode` on Windows: Windows 10 1709 or later, and a GPU driver with an H.264 encoder
@@ -31,11 +32,11 @@ The API is unstable.
   [Synchronous Audio Router](https://github.com/eiz/SynchronousAudioRouter) 0.14 for
   speakers and [SudoVDA](https://github.com/SudoMaker/SudoVDA) for screens, Windows 10 2004 or later
 
-- `app`: Qt 6.8 or later, on Windows with Qt SVG
-- `app` on Windows installs missing drivers from the folder `drivers` next to it, which its installer adds:
+- `apps/desktop`: Qt 6.8 or later, on Windows with Qt SVG
+- `apps/desktop` on Windows installs missing drivers from the folder `drivers` next to it, which its installer adds:
   `speaker.msi` is the installer of Synchronous Audio Router, and `screen` contains `SudoVDA.inf`,
   `SudoVDA.dll`, `sudovda.cat`, `sudovda.cer` and [`nefconc.exe`](https://github.com/nefarius/nefcon)
-- `app` with the feature `fake` simulates missing drivers if `CORDLESS_DRIVERS=missing` is set
+- `apps/desktop` with the feature `fake` simulates missing drivers if `CORDLESS_DRIVERS=missing` is set
 
 `nix develop` provides everything except the drivers.
 
@@ -44,14 +45,14 @@ The API is unstable.
 On NixOS, with the path of this repository in `configuration.nix`:
 
 ```nix
-environment.systemPackages = [ (pkgs.callPackage /path/to/cordless/nix/package.nix { }) ];
+environment.systemPackages = [ (pkgs.callPackage /path/to/cordless/packaging/nix/package.nix { }) ];
 ```
 
 In a flake, with this repository as the input `cordless`, add `cordless.overlays.default` to
 `nixpkgs.overlays` and use `pkgs.cordless`. Both build it with the Nixpkgs of the configuration, so
 that it shares its dependencies. `nix run` in this folder uses the Nixpkgs of this repository instead.
 
-On Windows, `app/installer/build.ps1` builds an installer, see [Development](#development).
+On Windows, `packaging/windows/build.ps1` builds an installer, see [Development](#development).
 
 ## Examples
 
@@ -93,11 +94,11 @@ cargo test -p cordless-source -- --ignored    # requires PipeWire or the Windows
 The application is a separate workspace, so that the libraries do not require Qt:
 
 ```sh
-cd app && cargo run --release
-cd app && cargo run --release --features fake    # with simulated receivers in the list
+cd apps/desktop && cargo run --release
+cd apps/desktop && cargo run --release --features fake    # with simulated receivers in the list
 ```
 
-On Windows, `app/installer/build.ps1` builds the installer with the drivers. It requires
+On Windows, `packaging/windows/build.ps1` builds the installer with the drivers. It requires
 [Inno Setup](https://jrsoftware.org/isinfo.php) 6.7, and the path of Qt's `qmake.exe` in `QMAKE`. The
 installer accepts `/VERYSILENT`, and its uninstaller also `/REMOVEDRIVERS`.
 

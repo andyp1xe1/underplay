@@ -2,4 +2,4 @@
 /crates/*/target/
 /result
 /result-*
-/app/target/
+/apps/*/target/

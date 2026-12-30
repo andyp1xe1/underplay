@@ -33,7 +33,7 @@ const DEVICE: [&str; 4] = [
     "--class-guid",
     "4D36E968-E325-11CE-BFC1-08002BE10318",
 ];
-/// SHA-1 of `sudovda.cer`.
+// SHA-1 of `sudovda.cer`.
 const CERTIFICATE: &str = "3c918fc73525ad8b1521b6db26b71f694277cc49";
 const STORES: [&str; 2] = ["root", "TrustedPublisher"];
 const START_CHECKS: u32 = 50;

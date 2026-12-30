@@ -5,8 +5,8 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $PSNativeCommandUseErrorActionPreference = $false
 
-$App = Split-Path $PSScriptRoot
-$Root = Split-Path $App
+$Root = Split-Path (Split-Path $PSScriptRoot)
+$App = "$Root\apps\desktop"
 $Target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "$App\target" }
 $Work = "$Target\installer"
 $Stage = "$Work\app"

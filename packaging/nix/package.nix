@@ -1,7 +1,7 @@
 { lib, rustPlatform, callPackage, pkg-config, qt6, gst_all_1, pipewire, libGL }:
 
 let
-  manifest = lib.importTOML ../app/Cargo.toml;
+  manifest = lib.importTOML ../../apps/desktop/Cargo.toml;
   # cxx-qt expects all modules of Qt in one prefix. The hook of qtbase sets QMAKE to its own.
   qt = qt6.env "qt" (with qt6; [ qtdeclarative qtsvg qtwayland ]);
   encoders = callPackage ./encoders.nix { };
@@ -12,24 +12,24 @@ rustPlatform.buildRustPackage {
   inherit (manifest.package) version;
 
   src = lib.fileset.toSource {
-    root = ../.;
+    root = ../../.;
     fileset = lib.fileset.unions [
-      ../Cargo.toml
-      ../crates
-      ../tools
-      ../vendor
-      ../app/Cargo.toml
-      ../app/Cargo.lock
-      ../app/build.rs
-      ../app/icon
-      ../app/linux
-      ../app/qml
-      ../app/src
+      ../../Cargo.toml
+      ../../crates
+      ../../tools
+      ../../vendor
+      ../../apps/desktop/Cargo.toml
+      ../../apps/desktop/Cargo.lock
+      ../../apps/desktop/build.rs
+      ../../apps/desktop/icon
+      ../linux
+      ../../apps/desktop/qml
+      ../../apps/desktop/src
     ];
   };
-  cargoRoot = "app";
-  buildAndTestSubdir = "app";
-  cargoLock.lockFile = ../app/Cargo.lock;
+  cargoRoot = "apps/desktop";
+  buildAndTestSubdir = "apps/desktop";
+  cargoLock.lockFile = ../../apps/desktop/Cargo.lock;
 
   nativeBuildInputs = [ pkg-config rustPlatform.bindgenHook qt6.wrapQtAppsHook ];
   buildInputs = [ pipewire libGL qt6.qtbase qt6.qtdeclarative qt6.qtsvg qt6.qtwayland ]
@@ -39,8 +39,8 @@ rustPlatform.buildRustPackage {
     export QMAKE=${qt}/bin/qmake
   '';
   postInstall = ''
-    install -Dm644 app/linux/cordless.desktop -t $out/share/applications
-    install -Dm644 app/icon/cordless.svg -t $out/share/icons/hicolor/scalable/apps
+    install -Dm644 packaging/linux/cordless.desktop -t $out/share/applications
+    install -Dm644 apps/desktop/icon/cordless.svg -t $out/share/icons/hicolor/scalable/apps
   '';
   preFixup = ''
     qtWrapperArgs+=(--prefix GST_PLUGIN_SYSTEM_PATH_1_0 : ${plugins})

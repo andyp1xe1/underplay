@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 const APP: &str = env!("CARGO_MANIFEST_DIR");
 const SYSTEMS: [&str; 4] = ["windows", "unix", "target_os", "target_family"];
-/// Hides the console, and must be in the root of the crate.
+// Hides the console, and must be in the root of the crate.
 const NO_CONSOLE: &str = "windows_subsystem";
 const COLOUR_FUNCTIONS: [&str; 7] = [
     "Qt.rgba",

@@ -9,8 +9,8 @@
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
     in
     {
-      overlays.default = final: _: { cordless = final.callPackage ./nix/package.nix { }; };
-      packages = forAllSystems (pkgs: { default = pkgs.callPackage ./nix/package.nix { }; });
+      overlays.default = final: _: { cordless = final.callPackage ./packaging/nix/package.nix { }; };
+      packages = forAllSystems (pkgs: { default = pkgs.callPackage ./packaging/nix/package.nix { }; });
 
       devShells = forAllSystems (pkgs: {
         default = let qt = pkgs.qt6.env "qt" (with pkgs.qt6; [ qtdeclarative qtsvg qtwayland ]); in pkgs.mkShell {

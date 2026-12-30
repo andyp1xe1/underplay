@@ -18,12 +18,12 @@ const THEME: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Pers
 const ARE_APPS_LIGHT: PCWSTR = w!("AppsUseLightTheme");
 const IS_BAR_LIGHT: PCWSTR = w!("SystemUsesLightTheme");
 const ACCENT: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent");
-/// Eight colours from light to dark, each with red, green, blue and an unused byte.
+// Eight colours from light to dark, each with red, green, blue and an unused byte.
 const PALETTE: PCWSTR = w!("AccentPalette");
 const ON_DARK: usize = 1;
 const ON_LIGHT: usize = 4;
 
-/// `SetPreferredAppMode`, since Windows 10 1903.
+// `SetPreferredAppMode`, since Windows 10 1903.
 const SET_MENU_COLOURS: usize = 135;
 const LIKE_APPLICATIONS: i32 = 1;
 

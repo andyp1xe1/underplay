@@ -51,7 +51,7 @@ following projects.
 - Source: <https://github.com/SudoMaker/SudoVDA>, commit `a4b09fa`
 - License: MIT or CC0-1.0
 - `crates/cordless-source/src/windows/virtual_screen.rs` implements the interface of the driver
-- `app/installer/sudovda/` contains the driver, version 1.10.9.289, unchanged from the installer of
+- `packaging/windows/sudovda/` contains the driver, version 1.10.9.289, unchanged from the installer of
   [Apollo](https://github.com/ClassicOldSong/Apollo) 0.4.6. It is signed with a certificate of its
   author, `sudovda.cer`
 

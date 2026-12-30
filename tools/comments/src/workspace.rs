@@ -3,6 +3,9 @@ use std::path::{Path, PathBuf};
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
+        if path.ends_with("target") {
+            continue;
+        }
         if path.is_dir() {
             sources(&path, out);
         } else if path.extension().is_some_and(|e| e == "rs") {
@@ -15,7 +18,7 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
 fn workspace_follows_the_comment_rules() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut files = Vec::new();
-    for dir in ["crates", "tools"] {
+    for dir in ["apps", "crates", "tools"] {
         sources(&root.join(dir), &mut files);
     }
     assert!(!files.is_empty());

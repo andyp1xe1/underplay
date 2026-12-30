@@ -52,12 +52,10 @@ mod bridge {
         #[qinvokable]
         fn enter(self: Pin<&mut App>, code: &QString);
 
-        /// Whether the window is hidden for the first time.
         #[qinvokable]
         #[cxx_name = "isFirstHide"]
         fn is_first_hide(self: &App) -> bool;
 
-        /// The application was started again.
         #[qsignal]
         fn called(self: Pin<&mut App>);
     }
