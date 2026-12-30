@@ -5,7 +5,7 @@ import cordless
 QtObject {
     readonly property bool isDark: Qt.platform.os === "linux" ? App.isDark : Application.styleHints.colorScheme === Qt.Dark
     readonly property color accent: App.accent !== "" ? App.accent : Qt.platform.os === "windows" ? palette.accent : "#3584e4"
-    readonly property color onAccent: luminance(accent) > 0.3 ? "#16181a" : "#ffffff"
+    readonly property color accentInk: luminance(accent) > 0.3 ? "#16181a" : "#ffffff"
     readonly property color back: isDark ? "#242428" : "#f4f4f6"
     readonly property color raised: isDark ? "#303035" : "#ffffff"
     readonly property color hover: isDark ? "#3a3a40" : "#ececef"

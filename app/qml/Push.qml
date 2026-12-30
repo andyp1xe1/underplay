@@ -5,7 +5,7 @@ Tap {
     id: push
     property bool isMain: false
     property bool isBusy: false
-    readonly property color ink: isMain ? Style.onAccent : Style.ink
+    readonly property color ink: isMain ? Style.accentInk : Style.ink
     enabled: !isBusy
     implicitHeight: 38
     leftPadding: isBusy ? 40 : 18

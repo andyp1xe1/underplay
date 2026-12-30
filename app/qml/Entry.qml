@@ -27,7 +27,7 @@ T.TextField {
     verticalAlignment: TextInput.AlignVCenter
     color: hasBoxes ? "transparent" : isWrong ? Style.bad : Style.ink
     selectionColor: hasBoxes ? "transparent" : Style.accent
-    selectedTextColor: hasBoxes ? "transparent" : Style.onAccent
+    selectedTextColor: hasBoxes ? "transparent" : Style.accentInk
     selectByMouse: !hasBoxes
     font.pixelSize: 16
     opacity: readOnly ? 0.55 : 1
