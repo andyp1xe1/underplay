@@ -4,12 +4,24 @@ import cordless
 Tap {
     id: button
     property string sign
+    property bool isMarked: false
     width: 28
     height: 28
     Accessible.name: ({ close: "Close", back: "Back", settings: "Settings" })[sign]
     background: Rectangle {
         radius: 14
         color: button.fill
+        Rectangle {
+            visible: button.isMarked
+            x: 20
+            y: -1
+            width: 9
+            height: 9
+            radius: 4.5
+            color: Style.accent
+            border.width: 1
+            border.color: Style.back
+        }
     }
     contentItem: Canvas {
         property color ink: Style.ink

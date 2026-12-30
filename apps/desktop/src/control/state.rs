@@ -1,9 +1,12 @@
 // Decides what follows from an event, without doing it.
+//
+// An update is not installed while something is shown, because the installer ends the application.
 
 use cordless::{Kind, Receiver, Source};
 
 use super::problem::{Problem, NO_ANSWER};
 use super::settings::{Setting, Settings};
+use super::updates::{Step, Version};
 use crate::platform::Outcome;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +26,22 @@ pub struct State {
     /// Changed settings that are used from the next show on.
     pub waiting: Vec<Setting>,
     pub are_tvs_saved: bool,
+    pub update: Option<Update>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Update {
+    pub version: Version,
+    pub stage: Stage,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    Ready,
+    /// In percent.
+    Downloading(u8),
+    Stopping,
+    Installing,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,6 +96,8 @@ pub enum Request {
     Install,
     Set(Setting, bool),
     Forget,
+    Update,
+    StopUpdate,
 }
 
 #[derive(Debug)]
@@ -92,6 +113,8 @@ pub enum Event {
     Saved {
         are_tvs_saved: bool,
     },
+    Released(Version),
+    Update(Step),
 }
 
 #[derive(Debug)]
@@ -117,6 +140,10 @@ pub enum Action {
     Fit,
     SaveSettings,
     Forget,
+    FindUpdate,
+    FetchUpdate(Version),
+    StopUpdate,
+    InstallUpdate(Version),
 }
 
 pub struct Machine {
@@ -147,6 +174,7 @@ impl Machine {
                 settings,
                 waiting: Vec::new(),
                 are_tvs_saved: false,
+                update: None,
             },
             used: None,
             is_asked: false,
@@ -183,6 +211,12 @@ impl Machine {
                 self.state.are_tvs_saved = are_tvs_saved;
                 None
             }
+            Event::Released(version) => {
+                let stage = Stage::Ready;
+                self.state.update.get_or_insert(Update { version, stage });
+                None
+            }
+            Event::Update(step) => self.update(step),
         };
         action.into_iter().collect()
     }
@@ -197,6 +231,7 @@ impl Machine {
                     {
                         self.show(name)
                     }
+                    Page::Settings if self.state.update.is_none() => Some(Action::FindUpdate),
                     _ => None,
                 }
             }
@@ -229,6 +264,18 @@ impl Machine {
                 return fit.into_iter().chain([Action::SaveSettings]).collect();
             }
             Request::Forget => (!self.is_running()).then_some(Action::Forget),
+            Request::Update if self.is_running() => None,
+            Request::Update => {
+                let version = self.move_update(Stage::Ready, Stage::Downloading(0));
+                version.map(Action::FetchUpdate)
+            }
+            Request::StopUpdate => match self.stage() {
+                Some(stage @ Stage::Downloading(_)) => {
+                    let version = self.move_update(stage, Stage::Stopping);
+                    version.map(|_| Action::StopUpdate)
+                }
+                _ => None,
+            },
         };
         action.into_iter().collect()
     }
@@ -238,13 +285,52 @@ impl Machine {
         self.state.waiting = used.map_or_else(Vec::new, |used| self.state.settings.waiting(used));
     }
 
+    fn stage(&self) -> Option<Stage> {
+        self.state.update.map(|update| update.stage)
+    }
+
+    fn move_update(&mut self, from: Stage, to: Stage) -> Option<Version> {
+        let update = self.state.update.as_mut()?;
+        (update.stage == from).then(|| {
+            update.stage = to;
+            update.version
+        })
+    }
+
+    fn update(&mut self, step: Step) -> Option<Action> {
+        let from = self.stage()?;
+        let is_downloading = matches!(from, Stage::Downloading(_));
+        match step {
+            Step::Percent(percent) if is_downloading => {
+                self.move_update(from, Stage::Downloading(percent));
+            }
+            Step::Percent(_) => {}
+            Step::Fetched if is_downloading && !self.is_running() => {
+                let version = self.move_update(from, Stage::Installing);
+                return version.map(Action::InstallUpdate);
+            }
+            Step::Fetched => {
+                self.move_update(from, Stage::Ready);
+            }
+            Step::Ended(problem) => {
+                self.move_update(from, Stage::Ready);
+                if let Some(problem) = problem {
+                    self.report(problem);
+                }
+            }
+        }
+        None
+    }
+
     fn is_running(&self) -> bool {
         self.state.phase != Phase::Idle
     }
 
     fn turn(&mut self, is_on: bool) -> Option<Action> {
         self.next = None;
-        self.state.is_on = is_on && self.state.drivers == Drivers::Ready;
+        let is_ready =
+            self.state.drivers == Drivers::Ready && self.stage() != Some(Stage::Installing);
+        self.state.is_on = is_on && is_ready;
         match self.state.page.clone() {
             _ if !self.state.is_on => self.stop(),
             Page::Tv(name) => self.show(name),
@@ -615,6 +701,72 @@ mod tests {
         assert_eq!(ask(&mut machine, Request::Forget), []);
         end(&mut machine, None);
         assert_eq!(ask(&mut machine, Request::Forget), [Action::Forget]);
+    }
+
+    const NEW: Version = Version::new(0, 2, 0);
+
+    fn stage(machine: &Machine) -> Stage {
+        machine.state().update.unwrap().stage
+    }
+
+    fn fetching(mut machine: Machine) -> Machine {
+        machine.handle(Event::Released(NEW));
+        assert_eq!(stage(&machine), Stage::Ready);
+        let actions = ask(&mut machine, Request::Update);
+        assert_eq!(actions, [Action::FetchUpdate(NEW)]);
+        machine.handle(Event::Update(Step::Percent(40)));
+        assert_eq!(stage(&machine), Stage::Downloading(40));
+        machine
+    }
+
+    #[test]
+    fn an_update_is_fetched_and_installed() {
+        let mut machine = fetching(machine());
+        assert_eq!(ask(&mut machine, Request::Update), []);
+        let actions = machine.handle(Event::Update(Step::Fetched));
+        assert_eq!(actions, [Action::InstallUpdate(NEW)]);
+        assert_eq!(stage(&machine), Stage::Installing);
+        assert_eq!(ask(&mut machine, Request::StopUpdate), []);
+        open(&mut machine, FIRST);
+        assert_eq!(ask(&mut machine, Request::Turn(true)), []);
+        assert!(!machine.state().is_on);
+
+        machine.handle(Event::Update(Step::Ended(Some(NO_ANSWER))));
+        assert_eq!(stage(&machine), Stage::Ready);
+        assert!(machine.state().problem.is_some());
+    }
+
+    #[test]
+    fn an_update_can_be_stopped() {
+        let mut machine = fetching(machine());
+        let actions = ask(&mut machine, Request::StopUpdate);
+        assert_eq!(actions, [Action::StopUpdate]);
+        assert_eq!(ask(&mut machine, Request::StopUpdate), []);
+        machine.handle(Event::Update(Step::Percent(41)));
+        assert_eq!(stage(&machine), Stage::Stopping);
+        assert_eq!(machine.handle(Event::Update(Step::Ended(None))), []);
+        assert_eq!(stage(&machine), Stage::Ready);
+        assert!(machine.state().problem.is_none());
+    }
+
+    #[test]
+    fn an_update_never_ends_a_show() {
+        let mut machine = fetching(machine());
+        open(&mut machine, FIRST);
+        ask(&mut machine, Request::Turn(true));
+        assert_eq!(machine.handle(Event::Update(Step::Fetched)), []);
+        assert_eq!(stage(&machine), Stage::Ready);
+        assert_eq!(ask(&mut machine, Request::Update), []);
+        assert_eq!(stage(&machine), Stage::Ready);
+    }
+
+    #[test]
+    fn the_settings_look_for_an_update_until_there_is_one() {
+        let mut machine = machine();
+        let settings = || Request::Open(Page::Settings);
+        assert_eq!(ask(&mut machine, settings()), [Action::FindUpdate]);
+        machine.handle(Event::Released(NEW));
+        assert_eq!(ask(&mut machine, settings()), []);
     }
 
     #[test]

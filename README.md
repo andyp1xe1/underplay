@@ -33,6 +33,9 @@ $env:QMAKE = "C:\Qt\6.8.0\msvc2022_64\bin\qmake.exe"
 packaging\windows\build.ps1
 ```
 
+The application looks for a new version when it starts and when you open its settings. It installs one only
+when you click Update.
+
 ### Other Linux distributions
 
 Build the application from source. It requires:

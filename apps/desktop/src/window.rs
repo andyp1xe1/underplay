@@ -34,6 +34,9 @@ mod bridge {
         #[qproperty(QStringList, settings)]
         #[qproperty(QStringList, waiting)]
         #[qproperty(bool, are_tvs_saved, cxx_name = "areTvsSaved")]
+        #[qproperty(QString, update)]
+        #[qproperty(i32, percent)]
+        #[qproperty(QString, new_version, cxx_name = "newVersion")]
         #[qproperty(QString, version, READ, CONSTANT)]
         #[qproperty(QString, licenses, READ, CONSTANT)]
         type App = super::Window;
@@ -56,6 +59,14 @@ mod bridge {
 
         #[qinvokable]
         fn forget(self: Pin<&mut App>);
+
+        #[qinvokable]
+        #[cxx_name = "startUpdate"]
+        fn start_update(self: Pin<&mut App>);
+
+        #[qinvokable]
+        #[cxx_name = "stopUpdate"]
+        fn stop_update(self: Pin<&mut App>);
 
         #[qinvokable]
         fn choose(self: Pin<&mut App>, mode: &QString);
@@ -89,7 +100,7 @@ use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QList, QString, QStringList, QUrl, QVariant};
 
 use crate::control::{
-    devices, start, Control, Drivers, Mode, Page, Phase, Request, Setting, State, Tv,
+    devices, start, Control, Drivers, Mode, Page, Phase, Request, Setting, Stage, State, Tv,
 };
 use crate::platform::{self, Look};
 
@@ -115,6 +126,9 @@ pub struct Window {
     settings: QStringList,
     waiting: QStringList,
     are_tvs_saved: bool,
+    update: QString,
+    percent: i32,
+    new_version: QString,
     version: QString,
     licenses: QString,
     control: Option<Control>,
@@ -144,6 +158,9 @@ impl Default for Window {
             settings: QStringList::default(),
             waiting: QStringList::default(),
             are_tvs_saved: false,
+            update: QString::default(),
+            percent: 0,
+            new_version: QString::default(),
             version: env!("CARGO_PKG_VERSION").into(),
             licenses: licenses().unwrap_or_default(),
             control: None,
@@ -196,6 +213,14 @@ impl bridge::App {
         self.as_mut().set_settings(texts(state.settings.names()));
         self.as_mut().set_waiting(texts(waiting));
         self.as_mut().set_are_tvs_saved(state.are_tvs_saved);
+        if let Some(update) = state.update {
+            if let Stage::Downloading(percent) = update.stage {
+                self.as_mut().set_percent(percent.into());
+            }
+            let version = update.version.to_string();
+            self.as_mut().set_new_version(version.into());
+            self.as_mut().set_update(stage(update.stage).into());
+        }
         self.as_mut()
             .set_target(state.target.unwrap_or_default().into());
         self.as_mut().set_mode(state.mode.name().into());
@@ -251,6 +276,14 @@ impl bridge::App {
         self.ask(Request::Forget);
     }
 
+    fn start_update(self: Pin<&mut Self>) {
+        self.ask(Request::Update);
+    }
+
+    fn stop_update(self: Pin<&mut Self>) {
+        self.ask(Request::StopUpdate);
+    }
+
     fn choose(self: Pin<&mut Self>, mode: &QString) {
         self.ask(Request::Choose(Mode::named(&mode.to_string())));
     }
@@ -296,6 +329,15 @@ fn page(page: &Page) -> &'static str {
         Page::Tvs => "tvs",
         Page::Tv(_) => "tv",
         Page::Settings => "settings",
+    }
+}
+
+fn stage(stage: Stage) -> &'static str {
+    match stage {
+        Stage::Ready => "ready",
+        Stage::Downloading(_) => "downloading",
+        Stage::Stopping => "stopping",
+        Stage::Installing => "installing",
     }
 }
 

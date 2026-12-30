@@ -1,6 +1,8 @@
 // Qt uses its GTK 3 theme in GNOME, which reports the wrong colour scheme. The accent colour is not
 // known to any of its themes. Both are read from the desktop portal.
 
+mod updates;
+
 use std::future::poll_fn;
 use std::pin::pin;
 use std::process::ExitCode;
@@ -11,6 +13,8 @@ use ashpd::zbus::Connection;
 use futures_core::Stream;
 
 use crate::platform::{Look, Outcome};
+
+pub use updates::{download, lock, update, Download, INSTALLER};
 
 /// None. A desktop with one names its QML file, which offers the same as `Tray.qml`.
 pub const TRAY: &str = "";

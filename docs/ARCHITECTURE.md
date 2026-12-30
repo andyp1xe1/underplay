@@ -124,7 +124,8 @@ setup runs if the receiver announces it.
 ## Applications
 
 Each application has its own folder in `apps`. Applications do not depend on each other. Code that two
-applications need belongs in a crate. `packaging` contains the Nix package and the Windows installer.
+applications need belongs in a crate. `packaging` contains the Nix package, the Windows installer and
+the release script.
 
 | Path in `apps/desktop` | Contents |
 |---|---|
@@ -134,6 +135,21 @@ applications need belongs in a crate. `packaging` contains the Nix package and t
 | `qml` | User interface. `Style.qml` defines the colors, `Tap.qml` the button states |
 
 `src/rules.rs` tests these boundaries.
+
+### Updates
+
+On Windows, the application updates itself from the releases of the GitHub repository in
+`apps/desktop/Cargo.toml`. Packages for Linux are updated by the system.
+
+1. The application downloads the signature of the latest installer. The signature contains the version.
+2. After the user clicks Update, it downloads the installer of that version.
+3. It checks the signature with the key in `apps/desktop/update.pub`, and that the signature names this
+   file and version.
+4. It runs the installer, which replaces the application and opens it again.
+
+Installed copies accept only this key and this address, so changing either requires a release that is
+signed with the old key at the old address. `packaging/release.sh` signs an installer with
+[minisign](https://jedisct1.github.io/minisign/) and uploads it as a draft.
 
 ## Platform workarounds
 
@@ -170,7 +186,8 @@ You can test without a receiver:
   in `target/fake-tv`. The examples accept the address as receiver name. `cargo fake-tv <address>` listens
   on a network address of this computer.
 - `cargo run --features fake` in `apps/desktop` adds simulated receivers to the list. Set
-  `CORDLESS_DRIVERS=missing` to simulate missing drivers.
+  `CORDLESS_DRIVERS=missing` to simulate missing drivers, and `CORDLESS_UPDATE=ready` to simulate a new
+  version.
 
 Clippy and the tests enforce these rules:
 

@@ -9,6 +9,7 @@ use std::path::PathBuf;
 mod system;
 
 pub use system::{called, computer_name, install_drivers, look, start, watch, TRAY};
+pub use system::{download, lock, update, Download, INSTALLER};
 
 /// Folder with the licenses of everything in the package, if it has one.
 #[allow(clippy::disallowed_methods)]

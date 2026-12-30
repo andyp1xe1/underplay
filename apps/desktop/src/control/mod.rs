@@ -6,6 +6,7 @@ mod drivers;
 mod problem;
 mod settings;
 mod state;
+mod updates;
 
 use std::collections::VecDeque;
 use std::sync::mpsc::{channel, Receiver as Messages, Sender};
@@ -16,10 +17,11 @@ use cordless::{forget, show, Answer, CancellationToken, Code, End, Receiver, Sou
 use crate::platform::Outcome;
 use problem::explain;
 use state::{Action, Event, Machine, Progress};
+use updates::Version;
 
 pub use problem::Problem;
 pub use settings::{Setting, Settings};
-pub use state::{Drivers, Mode, Page, Phase, Request, State, Tv};
+pub use state::{Drivers, Mode, Page, Phase, Request, Stage, State, Tv};
 
 const SAVED_MODE: &str = "mode";
 const SAVED_SETTINGS: &str = "settings";
@@ -29,6 +31,8 @@ enum Message {
     Found(Vec<Receiver>),
     Step(Step),
     Installed(Outcome),
+    Released(Version),
+    Update(updates::Step),
     Quit,
 }
 
@@ -69,9 +73,11 @@ pub fn start() -> (Control, States) {
         found: Vec::new(),
         tv: None,
         answer: None,
+        update: CancellationToken::new(),
     };
     let thread = std::thread::spawn(move || runner.run(queue, states));
     forward(devices::lists(&watching), &messages, Message::Found);
+    find_update(&messages);
     let control = Control {
         messages,
         watching,
@@ -86,6 +92,7 @@ struct Runner {
     found: Vec<Receiver>,
     tv: Option<cordless::Tv>,
     answer: Option<Answer>,
+    update: CancellationToken,
 }
 
 impl Runner {
@@ -121,6 +128,8 @@ impl Runner {
             }
             Message::Step(step) => self.step(step),
             Message::Installed(outcome) => Event::Installed(outcome),
+            Message::Released(version) => Event::Released(version),
+            Message::Update(step) => Event::Update(step),
             Message::Quit => return None,
         })
     }
@@ -195,6 +204,17 @@ impl Runner {
                 }
                 return Some(saved_tvs());
             }
+            Action::FindUpdate => find_update(&self.messages),
+            Action::FetchUpdate(version) => {
+                self.update = CancellationToken::new();
+                let steps = updates::fetch(version, self.update.clone());
+                forward(steps, &self.messages, Message::Update);
+            }
+            Action::StopUpdate => self.update.cancel(),
+            Action::InstallUpdate(version) => {
+                let step = std::iter::once_with(move || updates::install(version));
+                forward(step, &self.messages, Message::Update);
+            }
         }
         None
     }
@@ -236,6 +256,11 @@ fn forward<T: 'static>(
             }
         }
     });
+}
+
+fn find_update(messages: &Sender<Message>) {
+    let version = std::iter::once_with(updates::find).flatten();
+    forward(version, messages, Message::Released);
 }
 
 fn saved_tvs() -> Event {

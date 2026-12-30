@@ -32,7 +32,8 @@ UninstallDisplayName={#Name}
 Compression=lzma2/ultra64
 SolidCompression=yes
 OutputDir={#Output}
-OutputBaseFilename={#Name}-{#Version}-setup
+; The application downloads its updates by this name.
+OutputBaseFilename={#Name}-setup
 
 [Messages]
 SetupWindowTitle=%1
@@ -65,6 +66,7 @@ Filename: "{app}\{#Program}"; Parameters: "--install-drivers"; StatusMsg: "Insta
 Filename: "{#Netsh}"; Parameters: "advfirewall firewall delete rule name=""{#Name}"""; Flags: runhidden; StatusMsg: "Allowing {#Name} in the network..."
 Filename: "{#Netsh}"; Parameters: "advfirewall firewall add rule name=""{#Name}"" dir=in action=allow program=""{app}\{#Program}"" profile=any remoteip=localsubnet"; Flags: runhidden
 Filename: "{app}\{#Program}"; Description: "Open {#Name}"; Flags: nowait postinstall skipifsilent runasoriginaluser
+Filename: "{app}\{#Program}"; Check: IsUpdate; Flags: nowait runasoriginaluser
 
 [UninstallRun]
 Filename: "{#Netsh}"; Parameters: "advfirewall firewall delete rule name=""{#Name}"""; Flags: runhidden; RunOnceId: "Firewall"
@@ -79,6 +81,11 @@ var
 begin
   if Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /im {#Program}', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0) then
     Sleep(500);
+end;
+
+function IsUpdate: Boolean;
+begin
+  Result := Pos('/UPDATE', Uppercase(GetCmdTail)) > 0;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;

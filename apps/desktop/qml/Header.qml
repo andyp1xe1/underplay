@@ -14,6 +14,7 @@ Item {
     Round {
         x: 12
         anchors.verticalCenter: parent.verticalCenter
+        isMarked: App.page === "tvs" && App.update !== ""
         sign: App.page === "tvs" ? "settings" : "back"
         onClicked: App.page === "tvs" ? App.openSettings() : App.back()
     }
@@ -37,7 +38,7 @@ Item {
             visible: App.page !== "settings"
             width: 46
             height: 28
-            enabled: App.drivers === ""
+            enabled: App.drivers === "" && App.update !== "installing"
             onClicked: App.turn(!App.isOn)
             Accessible.role: Accessible.CheckBox
             Accessible.name: "Show"

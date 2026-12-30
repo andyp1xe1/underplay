@@ -12,6 +12,23 @@ Item {
         "bad-network": ["Weak Wi-Fi", "Fewer gaps, but the TV is further behind"]
     })
 
+    readonly property var states: ({
+        "": "Free software under the GPL",
+        "ready": "Version " + App.newVersion + " is ready",
+        "downloading": "Downloading " + App.percent + "%",
+        "stopping": "Cancelling",
+        "installing": "Installing " + App.newVersion
+    })
+
+    component Small: Push {
+        anchors.right: parent.right
+        anchors.verticalCenter: parent.verticalCenter
+        implicitHeight: 30
+        leftPadding: 12
+        rightPadding: 12
+        font.pixelSize: 13
+    }
+
     Rows {
         id: rows
         x: 18
@@ -54,19 +71,33 @@ Item {
                 font.weight: Font.Medium
             }
             Text {
-                text: "Free software under the GPL"
+                text: page.states[App.update]
                 color: Style.quiet
                 font.pixelSize: 13
             }
         }
-        Push {
-            visible: App.licenses !== ""
+        Small {
+            visible: App.update === "ready"
+            enabled: App.phase === "idle"
+            isMain: true
+            text: "Update"
+            onClicked: App.startUpdate()
+        }
+        Small {
+            visible: App.update === "downloading" || App.update === "stopping"
+            enabled: App.update === "downloading"
+            text: "Cancel"
+            onClicked: App.stopUpdate()
+        }
+        Spinner {
+            visible: App.update === "installing"
             anchors.right: parent.right
+            anchors.rightMargin: 8
             anchors.verticalCenter: parent.verticalCenter
-            implicitHeight: 30
-            leftPadding: 12
-            rightPadding: 12
-            font.pixelSize: 13
+            ink: Style.ink
+        }
+        Small {
+            visible: App.update === "" && App.licenses !== ""
             text: "Licenses"
             onClicked: Qt.openUrlExternally(App.licenses)
         }

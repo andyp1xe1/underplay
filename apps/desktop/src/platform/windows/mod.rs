@@ -1,6 +1,7 @@
 mod colours;
 mod drivers;
 mod instance;
+mod updates;
 
 use std::process::ExitCode;
 
@@ -12,6 +13,7 @@ use windows::Win32::System::SystemInformation::{
 pub use colours::{look, watch};
 pub use drivers::install as install_drivers;
 pub use instance::called;
+pub use updates::{download, lock, update, Download, INSTALLER};
 
 pub const TRAY: &str = "Tray.qml";
 /// From the folder of the program.
