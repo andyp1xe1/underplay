@@ -6,12 +6,9 @@ A static page without a build step. To see it, run this command and open <http:/
 python3 -m http.server -d website 8080
 ```
 
-It is at <https://underplay.chillguys.studio>, as a Cloudflare Worker with only static files. To publish it, run
-this command in this directory. `.assetsignore` lists the files that are not published.
-
-```sh
-npx wrangler deploy
-```
+It is at <https://underplay.chillguys.studio>, as a Cloudflare Worker with only static files. A change
+on `main` publishes it, with `.github/workflows/website.yml`. `.assetsignore` lists the files that are not
+published.
 
 | File        | Contents                                                              |
 | ----------- | --------------------------------------------------------------------- |
