@@ -46,7 +46,7 @@ Item {
             visible: App.page !== "settings"
             width: 46
             height: 28
-            enabled: App.drivers === "" && App.update !== "installing"
+            enabled: App.drivers !== "installing" && App.update !== "installing"
             onClicked: App.turn(!App.isOn)
             Accessible.role: Accessible.CheckBox
             Accessible.name: "Show"

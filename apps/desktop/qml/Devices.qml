@@ -1,33 +1,39 @@
 import QtQuick
 import underplay
 
-Item {
+Flickable {
     id: page
-    readonly property bool isLocked: App.drivers !== ""
+    contentHeight: content.height + 28
+    boundsBehavior: Flickable.StopAtBounds
+    clip: true
 
-    Drivers {
-        id: drivers
-        visible: page.isLocked
+    Column {
+        id: content
         x: 18
         y: 10
         width: parent.width - 36
-    }
-    Rows {
-        id: rows
-        x: 18
-        y: page.isLocked ? drivers.y + drivers.height + 14 : 10
-        width: parent.width - 36
-        enabled: !page.isLocked
-        height: Math.min(implicitHeight, parent.height - y - 18)
-        rowHeight: 58
-        model: App.receivers.map(r => [r[0], r[0], r[1], r[1]])
-        active: App.phase === "showing" ? App.target : ""
-        onPicked: name => App.open(name)
+        spacing: 14
+        Drivers {
+            id: drivers
+            visible: App.drivers !== "" && !App.areDriversHidden
+            width: parent.width
+        }
+        Rows {
+            id: rows
+            visible: count > 0
+            width: parent.width
+            rowHeight: 58
+            model: App.receivers.map(r => [r[0], r[0], r[1], r[1]])
+            active: App.phase === "showing" ? App.target : ""
+            onPicked: name => App.open(name)
+        }
     }
     Column {
-        visible: rows.count === 0 && !page.isLocked
-        anchors.centerIn: parent
-        width: parent.width - 80
+        readonly property real start: App.drivers !== "" && !App.areDriversHidden ? drivers.height + 10 : 0
+        visible: rows.count === 0
+        x: 40
+        y: start + (page.height - start - height) / 2
+        width: page.width - 80
         spacing: 8
         Glyph {
             anchors.horizontalCenter: parent.horizontalCenter

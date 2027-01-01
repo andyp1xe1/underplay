@@ -16,6 +16,8 @@ pub use instance::called;
 pub use updates::{download, lock, update, Download, INSTALLER};
 
 pub const TRAY: &str = "Tray.qml";
+pub const IS_POINTER_LIVE: bool = true;
+pub const NEEDS_DRIVERS: bool = true;
 /// From the folder of the program.
 pub const LICENSES: &str = "licenses";
 

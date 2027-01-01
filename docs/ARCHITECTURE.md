@@ -51,7 +51,10 @@ always has a source. `Tv::change` replaces it without reconnecting.
   cancels, nothing changes.
 - A virtual screen closes before that dialog opens, because the dialog would list it. The receiver shows
   black until the user selects a source. If the user cancels, the virtual screen opens again.
-- The virtual speaker stays open for the whole session.
+- The speaker stays open for the whole session, unless `Tv::set_speaker` replaces it. The old one closes
+  after the new one is open.
+- `Tv::set_pointer` applies at once on Windows. The Linux portal accepts the pointer mode only when a
+  capture starts, so it applies to the next source.
 
 `plan.rs` is a state machine that returns actions, and `show.rs` executes them. The tests run the state
 machine without a screen or encoder.
@@ -71,6 +74,9 @@ in full, including notifications.
 Screens deliver frames in GPU memory. The encoder starts first, because `ScreenOptions` needs the memory
 layouts or the Direct3D device that it accepts. Dropping a `GpuPicture` returns its buffer to the system.
 `Pictures` returns the newest frame and drops older ones.
+
+`supported` returns the virtual devices that can be created. On Windows, it looks for the drivers. On
+Linux, it asks the desktop portal for its source types and connects to PipeWire.
 
 ## underplay-encode
 

@@ -24,7 +24,9 @@ mod bridge {
         #[qproperty(bool, has_problem, cxx_name = "hasProblem")]
         #[qproperty(QString, problem)]
         #[qproperty(QString, advice)]
+        #[qproperty(QStringList, supported)]
         #[qproperty(QString, drivers)]
+        #[qproperty(bool, are_drivers_hidden, cxx_name = "areDriversHidden")]
         #[qproperty(bool, is_on, cxx_name = "isOn")]
         #[qproperty(bool, is_pin, cxx_name = "isPin")]
         #[qproperty(bool, is_dark, cxx_name = "isDark")]
@@ -86,6 +88,10 @@ mod bridge {
         fn install(self: Pin<&mut App>);
 
         #[qinvokable]
+        #[cxx_name = "hideDrivers"]
+        fn hide_drivers(self: Pin<&mut App>);
+
+        #[qinvokable]
         fn enter(self: Pin<&mut App>, code: &QString);
 
         #[qinvokable]
@@ -103,6 +109,7 @@ use std::pin::Pin;
 
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QList, QString, QStringList, QUrl, QVariant};
+use underplay::Virtual;
 
 use crate::control::{
     devices, start, Control, Drivers, Mode, Page, Phase, Request, Setting, State, Tv, Update,
@@ -121,7 +128,9 @@ pub struct Window {
     has_problem: bool,
     problem: QString,
     advice: QString,
+    supported: QStringList,
     drivers: QString,
+    are_drivers_hidden: bool,
     is_on: bool,
     is_pin: bool,
     is_dark: bool,
@@ -155,7 +164,9 @@ impl Default for Window {
             has_problem: false,
             problem: QString::default(),
             advice: QString::default(),
+            supported: QStringList::default(),
             drivers: QString::default(),
+            are_drivers_hidden: false,
             is_on: false,
             is_pin: true,
             is_dark: look.is_dark,
@@ -212,14 +223,15 @@ impl bridge::App {
 
     fn draw(mut self: Pin<&mut Self>, state: State) {
         if state.tvs != self.listed {
-            self.as_mut().list(state.tvs);
+            self.as_mut().list(state.tvs.clone());
         }
         self.as_mut().set_page(page(&state.page).into());
-        if let Page::Tv(name) = state.page {
-            self.as_mut().set_opened(name.into());
+        if let Page::Tv(name) = &state.page {
+            self.as_mut().set_opened(name.as_str().into());
         }
+        self.as_mut().set_mode(state.mode().name().into());
+        self.as_mut().set_settings(texts(state.settings().names()));
         let waiting = state.waiting.into_iter().map(Setting::name);
-        self.as_mut().set_settings(texts(state.settings.names()));
         self.as_mut().set_waiting(texts(waiting));
         self.as_mut().set_are_tvs_saved(state.are_tvs_saved);
         if let Update::Downloading(_, percent) = state.update {
@@ -231,9 +243,12 @@ impl bridge::App {
         self.as_mut().set_update(update(state.update).into());
         self.as_mut()
             .set_target(state.target.unwrap_or_default().into());
-        self.as_mut().set_mode(state.mode.name().into());
         self.as_mut().set_is_pin(state.is_pin);
         self.as_mut().set_is_on(state.is_on);
+        let supported = state.supported.into_iter().map(device);
+        self.as_mut().set_supported(texts(supported));
+        self.as_mut()
+            .set_are_drivers_hidden(state.are_drivers_hidden);
         self.as_mut().set_drivers(drivers(state.drivers).into());
         self.as_mut().set_phase(phase(state.phase).into());
         let has_problem = state.problem.is_some();
@@ -312,6 +327,10 @@ impl bridge::App {
         self.ask(Request::Install);
     }
 
+    fn hide_drivers(self: Pin<&mut Self>) {
+        self.ask(Request::HideDrivers);
+    }
+
     fn enter(self: Pin<&mut Self>, code: &QString) {
         self.ask(Request::Enter(code.to_string()));
     }
@@ -372,11 +391,18 @@ fn phase(phase: Phase) -> &'static str {
     }
 }
 
+fn device(device: Virtual) -> &'static str {
+    match device {
+        Virtual::Screen => "screen",
+        Virtual::Speaker => "speaker",
+        _ => "",
+    }
+}
+
 fn drivers(drivers: Drivers) -> &'static str {
     match drivers {
-        Drivers::Ready => "",
+        Drivers::Unneeded | Drivers::Ready => "",
         Drivers::Missing => "missing",
         Drivers::Installing => "installing",
-        Drivers::Failed => "failed",
     }
 }

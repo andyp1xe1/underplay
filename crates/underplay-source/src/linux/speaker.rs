@@ -54,6 +54,15 @@ impl OpenSpeaker {
     }
 }
 
+pub(crate) fn is_supported() -> bool {
+    init();
+    let connect = || {
+        let main = MainLoopRc::new(None)?;
+        ContextRc::new(&main, None)?.connect_rc(None)
+    };
+    connect().inspect_err(|e| debug!("PipeWire: {e}")).is_ok()
+}
+
 impl Drop for OpenSpeaker {
     fn drop(&mut self) {
         let _ = self.quit.send(());

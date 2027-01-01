@@ -1,13 +1,18 @@
 import QtQuick
 import underplay
 
-// Each row is [id, title, glyph, subtitle]. With `switched`, each has a switch, and those are on. `opens`
-// is what a click leads to, "outside" for other programs and "more" for a dialog.
+// Each row is [id, title, glyph, subtitle]. With `switched`, each has a switch, and those are on. Those
+// in `blocked` cannot be used, and the one in `busy` is being done. `opens` is what a click leads to, "outside" for other programs and "more"
+// for a dialog.
 ListView {
     id: list
     property string chosen
     property string active
     property var switched
+    property var blocked: []
+    property string busy
+    property bool joinsAbove: false
+    property bool joinsBelow: false
     property string opens
     property color ink: Style.quiet
     property int rowHeight: 50
@@ -22,9 +27,9 @@ ListView {
         z: -1
         width: list.width
         height: list.height
-        topLeftRadius: list.atYBeginning ? 12 : 0
+        topLeftRadius: list.atYBeginning && !list.joinsAbove ? 12 : 0
         topRightRadius: topLeftRadius
-        bottomLeftRadius: list.atYEnd ? 12 : 0
+        bottomLeftRadius: list.atYEnd && !list.joinsBelow ? 12 : 0
         bottomRightRadius: bottomLeftRadius
         color: Style.raised
         parent: list
@@ -39,6 +44,9 @@ ListView {
         readonly property int inset: modelData[2] ? 54 : 16
         width: list.width
         height: list.rowHeight
+        readonly property bool isBusy: list.busy === modelData[0]
+        enabled: !isBusy && !list.blocked.includes(modelData[0])
+        isDimmed: !enabled && !isBusy
         rest: Style.raised
         over: Style.raisedOver
         onClicked: list.picked(modelData[0])
@@ -46,13 +54,13 @@ ListView {
         Accessible.role: list.switched ? Accessible.CheckBox : Accessible.Button
         Accessible.checked: toggle.isOn
         background: Rectangle {
-            topLeftRadius: row.index === 0 ? 12 : 0
+            topLeftRadius: row.index === 0 && !list.joinsAbove ? 12 : 0
             topRightRadius: topLeftRadius
-            bottomLeftRadius: row.index === list.count - 1 ? 12 : 0
+            bottomLeftRadius: row.index === list.count - 1 && !list.joinsBelow ? 12 : 0
             bottomRightRadius: bottomLeftRadius
             color: row.fill
             Rectangle {
-                visible: row.index > 0
+                visible: row.index > 0 || list.joinsAbove
                 x: row.inset
                 width: parent.width - x
                 height: 1
@@ -87,6 +95,13 @@ ListView {
                     color: row.isActive ? Style.accent : Style.quiet
                     font.pixelSize: 13
                 }
+            }
+            Spinner {
+                visible: row.isBusy
+                anchors.right: parent.right
+                anchors.rightMargin: 16
+                anchors.verticalCenter: parent.verticalCenter
+                ink: Style.ink
             }
             Toggle {
                 id: toggle

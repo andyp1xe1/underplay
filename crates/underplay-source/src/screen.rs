@@ -1,7 +1,9 @@
 use std::sync::mpsc::{self, Sender};
 use std::thread::JoinHandle;
 
+use tokio::runtime::{Builder, Runtime};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use underplay_gpu::{Gpu, GpuPicture};
 
@@ -56,6 +58,7 @@ impl ScreenOptions {
 /// [`Screen`] in use. Dropping it ends the pictures and removes a virtual screen.
 pub struct OpenScreen {
     remembered: Option<String>,
+    cursor: watch::Sender<bool>,
     cancel: CancellationToken,
     thread: Option<JoinHandle<()>>,
 }
@@ -65,6 +68,12 @@ impl OpenScreen {
     /// one can be used once. `None` if the system does not ask for permission.
     pub fn remembered(&self) -> Option<&str> {
         self.remembered.as_deref()
+    }
+
+    /// Changes [`ScreenOptions::shows_cursor`]. Does nothing on Linux, where the desktop does not
+    /// allow it after the screen was opened.
+    pub fn set_cursor(&self, is_shown: bool) {
+        self.cursor.send_replace(is_shown);
     }
 }
 
@@ -114,16 +123,22 @@ impl Iterator for Pictures {
 #[allow(clippy::disallowed_methods)]
 pub fn screen(screen: Screen, options: ScreenOptions) -> Result<(OpenScreen, Pictures)> {
     let cancel = options.cancel.child_token();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| Error::Failed(format!("cannot start tokio: {e}")))?;
+    let runtime = runtime()?;
+    let (cursor, shows_cursor) = watch::channel(options.shows_cursor);
     let (wants, wanted) = unbounded_channel();
     let (output, pictures) = mpsc::channel();
     let (ready, started) = mpsc::channel();
     let cancelled = cancel.clone();
     let run = move || {
-        let run = platform::screen::run(screen, options, &cancelled, wanted, output, &ready);
+        let run = platform::screen::run(
+            screen,
+            options,
+            &cancelled,
+            wanted,
+            shows_cursor,
+            output,
+            &ready,
+        );
         if let Err(e) = runtime.block_on(run) {
             debug!("screen: {e}");
             let _ = ready.send(Err(e));
@@ -135,6 +150,7 @@ pub fn screen(screen: Screen, options: ScreenOptions) -> Result<(OpenScreen, Pic
         .map_err(|e| Error::Failed(format!("cannot start a thread: {e}")))?;
     let mut open = OpenScreen {
         remembered: None,
+        cursor,
         cancel,
         thread: Some(thread),
     };
@@ -143,10 +159,21 @@ pub fn screen(screen: Screen, options: ScreenOptions) -> Result<(OpenScreen, Pic
     Ok((open, Pictures { wants, pictures }))
 }
 
+pub(crate) fn runtime() -> Result<Runtime> {
+    let runtime = Builder::new_current_thread().enable_all().build();
+    runtime.map_err(|e| Error::Failed(format!("cannot start tokio: {e}")))
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use crate::Error;
+
+    #[test]
+    #[ignore]
+    fn the_desktop_tells_what_it_supports() {
+        assert!(crate::supported().contains(&crate::Virtual::Screen));
+    }
 
     #[test]
     #[ignore]

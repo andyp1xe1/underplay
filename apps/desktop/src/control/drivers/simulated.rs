@@ -11,9 +11,12 @@ const ATTEMPTS: u32 = 2;
 static DONE: AtomicU32 = AtomicU32::new(0);
 
 #[allow(clippy::disallowed_methods)]
+pub fn are_needed() -> bool {
+    std::env::var("UNDERPLAY_DRIVERS").is_ok_and(|value| value == "missing")
+}
+
 pub fn are_missing() -> bool {
-    let is_wanted = std::env::var("UNDERPLAY_DRIVERS").is_ok_and(|value| value == "missing");
-    is_wanted && DONE.load(Ordering::Relaxed) < ATTEMPTS
+    are_needed() && DONE.load(Ordering::Relaxed) < ATTEMPTS
 }
 
 #[allow(clippy::disallowed_methods)]

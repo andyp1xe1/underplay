@@ -3,6 +3,7 @@ import underplay
 
 Rectangle {
     id: card
+    property bool joinsAbove: false
     readonly property var says: ({
         "checking": "Checking",
         "unknown": "Could not check",
@@ -21,9 +22,19 @@ Rectangle {
     }
 
     height: 58
-    radius: 12
+    topLeftRadius: joinsAbove ? 0 : 12
+    topRightRadius: topLeftRadius
+    bottomLeftRadius: 12
+    bottomRightRadius: 12
     color: Style.raised
 
+    Rectangle {
+        visible: card.joinsAbove
+        x: 16
+        width: parent.width - x
+        height: 1
+        color: Style.line
+    }
     Column {
         x: 16
         anchors.verticalCenter: parent.verticalCenter
@@ -62,7 +73,7 @@ Rectangle {
     Spinner {
         visible: App.update === "installing"
         anchors.right: parent.right
-        anchors.rightMargin: 18
+        anchors.rightMargin: 16
         anchors.verticalCenter: parent.verticalCenter
         ink: Style.ink
     }

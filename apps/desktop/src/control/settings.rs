@@ -1,18 +1,19 @@
-// What the user can switch on the settings page. All of it is saved in one entry, as the names of what
-// is on.
+// What the user can switch. All of it is saved in one entry, as the names of what is on.
 
 use std::collections::BTreeSet;
 use std::time::Duration;
 
 use underplay::{Fit, Options, Speaker};
 
+use crate::platform;
+
 const BAD_NETWORK_DELAY: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Setting {
-    Fill,
+    Speaker,
     Pointer,
-    SoundHere,
+    Fill,
     BadNetwork,
 }
 
@@ -21,7 +22,7 @@ pub struct Settings(BTreeSet<Setting>);
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings([Setting::Pointer].into())
+        Settings([Setting::Speaker, Setting::Pointer].into())
     }
 }
 
@@ -52,13 +53,17 @@ impl Settings {
         }
     }
 
+    pub fn speaker(&self) -> Speaker {
+        match self.is_on(Setting::Speaker) {
+            true => Speaker::Virtual,
+            false => Speaker::Existing,
+        }
+    }
+
     pub fn apply(&self, options: &mut Options) {
         options.fit = self.fit();
         options.pointer = self.is_on(Setting::Pointer);
-        options.speaker = match self.is_on(Setting::SoundHere) {
-            true => Speaker::Existing,
-            false => Speaker::Virtual,
-        };
+        options.speaker = self.speaker();
         options.delay = self.is_on(Setting::BadNetwork).then_some(BAD_NETWORK_DELAY);
     }
 
@@ -71,17 +76,17 @@ impl Settings {
 
 impl Setting {
     const ALL: [Setting; 4] = [
-        Setting::Fill,
+        Setting::Speaker,
         Setting::Pointer,
-        Setting::SoundHere,
+        Setting::Fill,
         Setting::BadNetwork,
     ];
 
     pub fn name(self) -> &'static str {
         match self {
-            Setting::Fill => "fill",
+            Setting::Speaker => "virtual-speaker",
             Setting::Pointer => "pointer",
-            Setting::SoundHere => "sound-here",
+            Setting::Fill => "fill",
             Setting::BadNetwork => "bad-network",
         }
     }
@@ -92,8 +97,12 @@ impl Setting {
             .find(|setting| setting.name() == name)
     }
 
-    fn is_live(self) -> bool {
-        self == Setting::Fill
+    pub fn is_live(self) -> bool {
+        match self {
+            Setting::Speaker | Setting::Fill => true,
+            Setting::Pointer => platform::IS_POINTER_LIVE,
+            Setting::BadNetwork => false,
+        }
     }
 }
 
@@ -104,9 +113,10 @@ mod tests {
     #[test]
     fn are_saved_by_name() {
         let mut settings = Settings::default();
-        assert_eq!(settings.names(), ["pointer"]);
+        assert_eq!(settings.names(), ["virtual-speaker", "pointer"]);
         settings.set(Setting::BadNetwork, true);
         settings.set(Setting::Pointer, false);
+        settings.set(Setting::Speaker, false);
         settings.set(Setting::Fill, true);
         let saved = settings.names().join(" ");
         assert_eq!(Settings::named(&saved), settings);
@@ -123,7 +133,7 @@ mod tests {
         Settings::default().apply(&mut options);
         assert!(options.fit == Fit::Whole && options.pointer && options.delay.is_none());
         assert_eq!(options.speaker, Speaker::Virtual);
-        Settings::named("fill sound-here bad-network").apply(&mut options);
+        Settings::named("fill bad-network").apply(&mut options);
         assert!(options.fit == Fit::Fill && !options.pointer);
         assert_eq!(options.speaker, Speaker::Existing);
         assert_eq!(options.delay, Some(BAD_NETWORK_DELAY));

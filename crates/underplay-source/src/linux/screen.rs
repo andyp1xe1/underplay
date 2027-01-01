@@ -41,12 +41,13 @@ use pipewire::{init, keys};
 use tokio::io::unix::AsyncFd;
 use tokio::io::Interest;
 use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use underplay_gpu::{GpuPicture, Layout, Memory, Part, Plane};
 
 use super::lent::{Lent, Loan};
 use crate::latest::Latest;
-use crate::screen::{Ready, Screen, ScreenOptions};
+use crate::screen::{runtime, Ready, Screen, ScreenOptions};
 use crate::{Error, Result};
 
 const BUFFERS: i32 = 8;
@@ -61,22 +62,17 @@ pub(crate) async fn run(
     options: ScreenOptions,
     cancel: &CancellationToken,
     mut wanted: UnboundedReceiver<()>,
+    _: watch::Receiver<bool>,
     output: Sender<GpuPicture>,
     ready: &Ready,
 ) -> Result<()> {
-    let bus = Connection::session().await.map_err(bus_error)?;
-    let portal = Screencast::with_connection(bus).await;
-    let portal = portal.map_err(portal_error)?;
-    let kinds = portal
-        .available_source_types()
-        .await
-        .map_err(portal_error)?;
     let kind = match screen {
         Screen::Virtual { .. } => SourceType::VIRTUAL,
         Screen::Existing => SourceType::MONITOR,
         Screen::Window => SourceType::WINDOW,
     };
-    if !kinds.contains(kind) {
+    let (portal, is_offered) = portal(kind).await?;
+    if !is_offered {
         let message = format!("the desktop does not support {screen:?}");
         return Err(Error::Unavailable(message));
     }
@@ -100,6 +96,26 @@ pub(crate) async fn run(
     };
     let _ = session.close().await;
     result
+}
+
+async fn portal(kind: SourceType) -> Result<(Screencast, bool)> {
+    let bus = Connection::session().await.map_err(bus_error)?;
+    let portal = Screencast::with_connection(bus).await;
+    let portal = portal.map_err(portal_error)?;
+    let kinds = portal.available_source_types().await;
+    let is_offered = kinds.map_err(portal_error)?.contains(kind);
+    Ok((portal, is_offered))
+}
+
+#[allow(clippy::disallowed_methods)]
+pub(crate) fn is_virtual_supported() -> bool {
+    let ask = || {
+        let answer = runtime().and_then(|runtime| runtime.block_on(portal(SourceType::VIRTUAL)));
+        answer
+            .inspect_err(|e| debug!("screen: {e}"))
+            .is_ok_and(|(_, is_offered)| is_offered)
+    };
+    std::thread::spawn(ask).join().unwrap_or(false)
 }
 
 struct Chosen {

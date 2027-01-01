@@ -30,8 +30,9 @@ pub struct Options {
     /// How a source of another shape than the receiver is fitted. Changed by [`Tv::set_fit`].
     pub fit: Fit,
     /// Shows the mouse pointer. In GNOME, a window's pointer follows only when the window changes.
+    /// Changed by [`Tv::set_pointer`].
     pub pointer: bool,
-    /// Where the sound comes from.
+    /// Where the sound comes from. Changed by [`Tv::set_speaker`].
     pub speaker: Speaker,
     /// Time from capture until the receiver plays it, from 50 ms to 2 s. `None` uses what is known to
     /// work. More helps on a bad network, less makes gaps in the sound more likely.
@@ -66,6 +67,8 @@ impl Default for Options {
 enum Signal {
     Change(Source),
     Fit(Fit),
+    Speaker(Speaker),
+    Pointer(bool),
     Opened(u32, source::Result<Capture>),
     PicturesEnded(u32, Option<Error>),
     Session(Event),
@@ -92,6 +95,17 @@ impl Tv {
     /// Changes how the source is fitted.
     pub fn set_fit(&self, fit: Fit) {
         let _ = self.signals.send(Signal::Fit(fit));
+    }
+
+    /// Changes where the sound comes from. If the new speaker cannot be opened, the old one stays and
+    /// [`Step::Problem`] follows.
+    pub fn set_speaker(&self, speaker: Speaker) {
+        let _ = self.signals.send(Signal::Speaker(speaker));
+    }
+
+    /// Shows or hides the mouse pointer. On Linux, this applies to the next source.
+    pub fn set_pointer(&self, is_shown: bool) {
+        let _ = self.signals.send(Signal::Pointer(is_shown));
     }
 
     /// Returns the size of the video in pixels. `None` until the receiver is connected.
@@ -251,13 +265,6 @@ impl Run {
         let _ = self.size.set(size);
         let gpu = encoder.gpu()?;
         let (heard, sounds) = mpsc::channel();
-        let speaker = match self.open_speaker(heard.clone()) {
-            Ok(speaker) => Some(speaker),
-            Err(error) => {
-                self.step(Step::Problem(Error::Speaker(error)));
-                None
-            }
-        };
         let ended = self.ended.clone();
         let events = self.signals.clone();
         let settings = control.clone();
@@ -266,7 +273,8 @@ impl Run {
             spawn(move || play(sounds, sound)),
             spawn(move || watch(&session, &control, &events)),
         ];
-        let stage = Stage {
+        let speaker = self.speaker;
+        let mut stage = Stage {
             run: self,
             gpu,
             size,
@@ -280,23 +288,23 @@ impl Run {
             refusal: None,
             app: None,
             live: None,
+            speaker: None,
         };
+        stage.set_speaker(speaker);
         let end = stage.run(signals);
         ended.cancel();
-        drop(speaker);
+        drop(stage);
         for thread in threads {
             let _ = thread.join();
         }
         end
     }
 
-    fn open_speaker(&self, heard: Sender<Heard>) -> source::Result<OpenSpeaker> {
-        let (speaker, sound) = source::speaker(match self.speaker {
+    fn open_speaker(&self, speaker: Speaker) -> source::Result<(OpenSpeaker, Sound)> {
+        source::speaker(match speaker {
             Speaker::Virtual => source::Speaker::Virtual(&self.name),
             Speaker::Existing => source::Speaker::Existing,
-        })?;
-        spawn(move || listen(sound, &heard));
-        Ok(speaker)
+        })
     }
 }
 
@@ -308,8 +316,8 @@ fn send(encoded: Encoded, mut video: Video) {
     }
 }
 
-fn listen(sound: Sound, heard: &Sender<Heard>) {
-    for pcm in sound {
+fn listen(sound: Sound, from: Instant, heard: &Sender<Heard>) {
+    for pcm in sound.filter(|(_, time)| *time >= from) {
         if heard.send(Heard::Speaker(pcm)).is_err() {
             return;
         }
@@ -404,10 +412,32 @@ struct Stage {
     refusal: Option<source::Error>,
     app: Option<App>,
     live: Option<Live>,
+    speaker: Option<(Speaker, OpenSpeaker)>,
 }
 
 impl Stage {
-    fn run(mut self, signals: Queue<Signal>) -> Result<End> {
+    fn set_speaker(&mut self, speaker: Speaker) {
+        if self.speaker.as_ref().is_some_and(|open| open.0 == speaker) {
+            return;
+        }
+        match self.run.open_speaker(speaker) {
+            Ok((open, sound)) => {
+                self.speaker = Some((speaker, open));
+                let (from, heard) = (now(), self.heard.clone());
+                spawn(move || listen(sound, from, &heard));
+            }
+            Err(error) => self.run.step(Step::Problem(Error::Speaker(error))),
+        }
+    }
+
+    fn set_pointer(&mut self, is_shown: bool) {
+        self.run.pointer = is_shown;
+        if let Some(Live::Capture(screen, _)) = &self.live {
+            screen.set_cursor(is_shown);
+        }
+    }
+
+    fn run(&mut self, signals: Queue<Signal>) -> Result<End> {
         for signal in signals {
             let actions = match signal {
                 Signal::Change(source) => {
@@ -419,6 +449,14 @@ impl Stage {
                 }
                 Signal::Fit(fit) => {
                     self.control.set_fit(fit);
+                    continue;
+                }
+                Signal::Speaker(speaker) => {
+                    self.set_speaker(speaker);
+                    continue;
+                }
+                Signal::Pointer(is_shown) => {
+                    self.set_pointer(is_shown);
                     continue;
                 }
                 Signal::Opened(id, result) => {
@@ -545,6 +583,7 @@ impl Stage {
             return Ok(());
         }
         let (screen, pictures) = self.opened.take().ok_or(Error::NotShown)?;
+        screen.set_cursor(self.run.pointer);
         let signals = self.run.signals.clone();
         let pictures = spawn(move || {
             let result = pictures.into_iter().try_for_each(|p| encoder.push_gpu(p));
@@ -605,6 +644,35 @@ mod tests {
         let end = show_app(Fake::Declines, false);
         let refused = |e: &underplay_send::Error| e.kind() == ErrorKind::NotAccepted;
         assert!(matches!(end, End::Failed(Error::Send(e)) if refused(&e)));
+    }
+
+    #[test]
+    #[ignore = "needs an encoder and a speaker"]
+    fn the_speaker_changes_during_the_show() {
+        let black = [0; 64 * 36 * 4];
+        let (app, _video, _sound) = from_app(&Frame::new(&black, 64, 36, Format::Bgra));
+        let options = Options {
+            storage: Arc::new(Memory::default()),
+            ..Options::default()
+        };
+        let receiver = Fake::Accepts.start().unwrap();
+        let (tv, steps) = show(&receiver, Source::App(app), options).unwrap();
+        for step in steps {
+            match step {
+                Step::Showing(_) => {
+                    for speaker in [Speaker::Existing, Speaker::Existing, Speaker::Virtual] {
+                        tv.set_speaker(speaker);
+                    }
+                    tv.set_pointer(false);
+                    let _ = tv
+                        .signals
+                        .send(Signal::Session(Event::Stopped(StopReason::EndedByReceiver)));
+                }
+                Step::Problem(error) => panic!("{error}"),
+                Step::Ended(end) => return assert_eq!(end, End::ByReceiver),
+                _ => {}
+            }
+        }
     }
 
     #[test]

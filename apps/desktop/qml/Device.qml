@@ -7,6 +7,7 @@ Item {
     readonly property string phase: isMine ? App.phase : "idle"
     readonly property bool isShowing: phase === "showing"
     readonly property bool isBusy: phase !== "idle" && !isShowing
+    readonly property bool canExtend: App.supported.includes("screen")
     readonly property color glow: isShowing ? Style.accent : Style.off
 
     readonly property var says: ({
@@ -23,7 +24,7 @@ Item {
     })
 
     Row {
-        y: 22
+        y: 14
         anchors.horizontalCenter: parent.horizontalCenter
         spacing: 8
         Rectangle {
@@ -62,7 +63,7 @@ Item {
         }
     }
     Text {
-        y: 128
+        y: 116
         width: parent.width
         leftPadding: 18
         rightPadding: 18
@@ -73,24 +74,29 @@ Item {
         font.pixelSize: 14
     }
     Rows {
+        id: modes
         x: 18
-        y: 166
+        y: 150
         width: parent.width - 36
-        model: [["second", "Second screen", "second"], ["this", "This screen", "this"], ["window", "One window", "window"]]
+        rowHeight: 52
+        model: [["second", "Second screen", "second", page.canExtend ? "" : App.drivers !== "" ? "Driver missing" : "Not supported by this desktop"], ["this", "This screen", "this"], ["window", "One window", "window"]]
         chosen: App.mode
+        blocked: page.canExtend ? [] : ["second"]
         onPicked: mode => { if (mode !== App.mode) App.choose(mode) }
     }
-    Push {
-        y: 336
-        anchors.horizontalCenter: parent.horizontalCenter
-        implicitWidth: 120
-        implicitHeight: 36
-        text: "Cancel"
-        visible: page.isBusy && page.phase !== "stopping"
-        onClicked: App.turn(false)
+    Rows {
+        id: switches
+        x: 18
+        y: modes.y + modes.height + 14
+        width: parent.width - 36
+        rowHeight: 50
+        model: [["virtual-speaker", "Virtual speaker"], ["pointer", "Show pointer"], ["fill", "Fill the TV"]].map(([id, title]) => [id, title, "", App.waiting.includes(id) ? "Changes the next time you turn it on" : ""])
+        switched: App.settings
+        blocked: (App.supported.includes("speaker") ? [] : ["virtual-speaker"]).concat(App.mode === "second" ? ["fill"] : [])
+        onPicked: id => App.set(id, !App.settings.includes(id))
     }
     Push {
-        y: 336
+        y: switches.y + switches.height + 10
         anchors.horizontalCenter: parent.horizontalCenter
         implicitHeight: 36
         text: App.mode === "this" ? "Choose another screen" : "Choose another window"

@@ -12,11 +12,13 @@ use std::collections::VecDeque;
 use std::sync::mpsc::{channel, Receiver as Messages, Sender};
 use std::thread::JoinHandle;
 
-use underplay::{forget, show, Answer, CancellationToken, Code, End, Receiver, Source, Step};
+use underplay::{
+    forget, show, Answer, CancellationToken, Code, End, Receiver, Source, Step, Virtual,
+};
 
 use crate::platform::Outcome;
 use problem::explain;
-use state::{Action, Event, Machine, Progress};
+use state::{Action, Event, Machine, Progress, Saved};
 use updates::Check;
 
 pub use problem::Problem;
@@ -25,12 +27,14 @@ pub use state::{Drivers, Mode, Page, Phase, Request, State, Tv, Update};
 
 const SAVED_MODE: &str = "mode";
 const SAVED_SETTINGS: &str = "settings";
+const SAVED_DRIVERS_HIDDEN: &str = "drivers-hidden";
 
 enum Message {
     Request(Request),
     Found(Vec<Receiver>),
     Step(Step),
-    Installed(Outcome),
+    Supported(Vec<Virtual>),
+    Installed((Outcome, Vec<Virtual>)),
     Checked(Check),
     Update(updates::Step),
     Quit,
@@ -71,13 +75,12 @@ pub fn start() -> (Control, States) {
         true => Update::Checking,
         false => Update::Elsewhere,
     };
+    let drivers = match drivers::are_needed() {
+        true => Drivers::Ready,
+        false => Drivers::Unneeded,
+    };
     let runner = Runner {
-        machine: Machine::new(
-            saved_mode(),
-            saved_settings(),
-            drivers::are_missing(),
-            update,
-        ),
+        machine: Machine::new(load(), drivers, update),
         messages: messages.clone(),
         found: Vec::new(),
         tv: None,
@@ -86,6 +89,7 @@ pub fn start() -> (Control, States) {
     };
     let thread = std::thread::spawn(move || runner.run(queue, states));
     forward(devices::lists(&watching), &messages, Message::Found);
+    support(&messages);
     if update == Update::Checking {
         check(&messages);
     }
@@ -117,7 +121,7 @@ impl Runner {
             };
             let mut events = VecDeque::from([event]);
             while let Some(event) = events.pop_front() {
-                let has_ended = matches!(event, Event::Ended { .. });
+                let has_ended = matches!(event, Event::Ended(_));
                 let actions = self.machine.handle(event);
                 events.extend(has_ended.then(saved_tvs));
                 events.extend(actions.into_iter().filter_map(|action| self.act(action)));
@@ -138,7 +142,8 @@ impl Runner {
                 Event::Found(tvs)
             }
             Message::Step(step) => self.step(step),
-            Message::Installed(outcome) => Event::Installed(outcome),
+            Message::Supported(supported) => Event::Supported(supported),
+            Message::Installed((outcome, supported)) => Event::Installed(outcome, supported),
             Message::Checked(check) => Event::Checked(check),
             Message::Update(step) => Event::Update(step),
             Message::Quit => return None,
@@ -158,7 +163,10 @@ impl Runner {
             Step::Opening(_) => Progress::Choosing,
             Step::Showing(kind) => Progress::Showing(Mode::from(kind)),
             Step::Interrupted => Progress::Interrupted,
-            Step::Problem(error) => Progress::Problem(explain(&error)),
+            Step::Problem(error) => {
+                support(&self.messages);
+                Progress::Problem(explain(&error))
+            }
             Step::Ended(End::Failed(error)) => return self.ended(Some(explain(&error))),
             Step::Ended(_) => return self.ended(None),
             _ => Progress::Other,
@@ -167,11 +175,10 @@ impl Runner {
 
     fn ended(&mut self, problem: Option<Problem>) -> Event {
         (self.tv, self.answer) = (None, None);
-        let are_drivers_missing = problem.is_some() && drivers::are_missing();
-        Event::Ended {
-            problem,
-            are_drivers_missing,
+        if problem.is_some() {
+            support(&self.messages);
         }
+        Event::Ended(problem)
     }
 
     fn act(&mut self, action: Action) -> Option<Event> {
@@ -200,13 +207,12 @@ impl Runner {
                 let outcome = std::iter::once_with(drivers::install);
                 forward(outcome, &self.messages, Message::Installed);
             }
-            Action::Fit => {
-                if let Some(tv) = &self.tv {
-                    tv.set_fit(self.settings().fit());
-                }
+            Action::SaveDriversHidden => {
+                let _ = devices::storage().save(SAVED_DRIVERS_HIDDEN, b"1");
             }
-            Action::SaveSettings => {
-                let names = self.settings().names().join(" ");
+            Action::Apply(setting) => self.apply(setting),
+            Action::SaveSettings(settings) => {
+                let names = settings.names().join(" ");
                 let _ = devices::storage().save(SAVED_SETTINGS, names.as_bytes());
             }
             Action::Forget => {
@@ -230,8 +236,17 @@ impl Runner {
         None
     }
 
-    fn settings(&self) -> &Settings {
-        &self.machine.state().settings
+    fn apply(&self, setting: Setting) {
+        let settings = self.machine.state().settings();
+        let Some(tv) = &self.tv else {
+            return;
+        };
+        match setting {
+            Setting::Speaker => tv.set_speaker(settings.speaker()),
+            Setting::Pointer => tv.set_pointer(settings.is_on(setting)),
+            Setting::Fill => tv.set_fit(settings.fit()),
+            Setting::BadNetwork => {}
+        }
     }
 
     fn show(&mut self, name: &str, mode: Mode) -> Option<Event> {
@@ -241,7 +256,7 @@ impl Runner {
         match show(
             receiver,
             Source::from(mode),
-            devices::options(self.settings()),
+            devices::options(&self.machine.state().settings()),
         ) {
             Err(error) => Some(self.ended(Some(explain(&error)))),
             Ok((tv, steps)) => {
@@ -274,18 +289,24 @@ fn check(messages: &Sender<Message>) {
     forward(check, messages, Message::Checked);
 }
 
+fn support(messages: &Sender<Message>) {
+    let supported = std::iter::once_with(drivers::supported);
+    forward(supported, messages, Message::Supported);
+}
+
 fn saved_tvs() -> Event {
     Event::Saved {
         are_tvs_saved: devices::are_saved(),
     }
 }
 
-fn saved_mode() -> Mode {
-    Mode::named(&saved(SAVED_MODE).unwrap_or_default())
-}
-
-fn saved_settings() -> Settings {
-    saved(SAVED_SETTINGS).map_or_else(Settings::default, |names| Settings::named(&names))
+fn load() -> Saved {
+    let settings = saved(SAVED_SETTINGS);
+    Saved {
+        mode: Mode::named(&saved(SAVED_MODE).unwrap_or_default()),
+        settings: settings.map_or_else(Settings::default, |names| Settings::named(&names)),
+        are_drivers_hidden: saved(SAVED_DRIVERS_HIDDEN).is_some(),
+    }
 }
 
 fn saved(name: &str) -> Option<String> {

@@ -8,6 +8,10 @@ pub const NO_ANSWER: Problem = Problem::new(
     "No answer",
     "Check that {tv} is on, and on the same network.",
 );
+pub const NO_DRIVERS: Problem = Problem::new(
+    "Not installed",
+    "Windows could not install the drivers. Restart the computer, then try again.",
+);
 const OTHER: Problem = Problem::new("Something went wrong", "Turn it on again.");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -1,20 +1,32 @@
 #[cfg(feature = "fake")]
 mod simulated;
 
+use underplay::Virtual;
+
 use crate::platform::{self, Outcome};
 
-pub fn are_missing() -> bool {
+/// Whether virtual devices need drivers on this system.
+pub fn are_needed() -> bool {
     #[cfg(feature = "fake")]
-    if simulated::are_missing() {
+    if simulated::are_needed() {
         return true;
     }
-    !underplay::missing_drivers().is_empty()
+    platform::NEEDS_DRIVERS
 }
 
-pub fn install() -> Outcome {
+pub fn supported() -> Vec<Virtual> {
     #[cfg(feature = "fake")]
     if simulated::are_missing() {
-        return simulated::install();
+        return Vec::new();
     }
-    platform::install_drivers()
+    underplay::supported()
+}
+
+/// Returns what is supported afterwards.
+pub fn install() -> (Outcome, Vec<Virtual>) {
+    #[cfg(feature = "fake")]
+    if simulated::are_missing() {
+        return (simulated::install(), supported());
+    }
+    (platform::install_drivers(), supported())
 }

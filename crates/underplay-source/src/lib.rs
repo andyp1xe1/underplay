@@ -27,7 +27,7 @@
 //! # Ok::<(), source::Error>(())
 //! ```
 //!
-//! [`missing_drivers`] tells which of the two drivers are not installed.
+//! [`supported`] tells which virtual devices this computer can create.
 //!
 //! The features `screen` and `speaker` are enabled by default.
 
@@ -69,19 +69,22 @@ pub use tokio_util::sync::CancellationToken;
 #[cfg(feature = "screen")]
 pub use underplay_gpu::{Gpu, GpuPicture};
 
-/// Driver that is installed separately.
+/// Virtual device. See [`supported`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum Driver {
-    /// SudoVDA, for virtual screens.
+pub enum Virtual {
+    /// [`Screen::Virtual`]
     Screen,
-    /// Synchronous Audio Router, for virtual speakers.
+    /// [`Speaker::Virtual`]
     Speaker,
 }
 
-/// Returns the drivers that are not installed or not running. Only Windows needs any.
-pub fn missing_drivers() -> Vec<Driver> {
-    platform::missing_drivers()
+/// Returns the virtual devices that this computer can create.
+///
+/// On Windows, each one needs its driver. On Linux, the desktop portal tells whether it offers virtual
+/// screens, and the speaker needs PipeWire. Blocks until the portal has answered.
+pub fn supported() -> Vec<Virtual> {
+    platform::supported()
 }
 
 /// Error returned by this crate.

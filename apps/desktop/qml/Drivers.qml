@@ -4,7 +4,7 @@ import underplay
 Rectangle {
     id: card
     readonly property bool isInstalling: App.drivers === "installing"
-    height: content.implicitHeight + 32
+    implicitHeight: content.implicitHeight + 32
     radius: 12
     color: Style.raised
 
@@ -14,28 +14,39 @@ Rectangle {
         anchors.right: parent.right
         anchors.verticalCenter: parent.verticalCenter
         anchors.margins: 16
-        spacing: 12
-        Text {
+        spacing: 14
+        Column {
             width: parent.width
-            wrapMode: Text.WordWrap
-            lineHeight: 1.25
-            text: "Windows needs two drivers to use a TV as a screen and speaker. An administrator installs them once."
-            color: Style.ink
-            font.pixelSize: 14
+            spacing: 4
+            Text {
+                text: "Install missing drivers"
+                color: Style.ink
+                font.pixelSize: 15
+                font.weight: Font.Medium
+            }
+            Text {
+                width: parent.width
+                wrapMode: Text.WordWrap
+                text: "Enables second screen and virtual speaker. Runs as administrator."
+                color: Style.quiet
+                font.pixelSize: 13
+            }
         }
-        Text {
-            visible: App.drivers === "failed"
-            width: parent.width
-            wrapMode: Text.WordWrap
-            text: "They could not be installed."
-            color: Style.bad
-            font.pixelSize: 13
-        }
-        Push {
-            isMain: true
-            isBusy: card.isInstalling
-            text: card.isInstalling ? "Installing" : App.drivers === "failed" ? "Try again" : "Install the drivers"
-            onClicked: App.install()
+        Row {
+            spacing: 8
+            Push {
+                isMain: true
+                isBusy: card.isInstalling
+                isDimmed: App.phase !== "idle"
+                enabled: !isBusy && App.phase === "idle"
+                text: "Install"
+                onClicked: App.install()
+            }
+            Push {
+                enabled: !card.isInstalling
+                text: "Not now"
+                onClicked: App.hideDrivers()
+            }
         }
     }
 }

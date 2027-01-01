@@ -26,7 +26,8 @@
 //!
 //! Something is shown as long as the show lasts: there is no connection without a source, and a
 //! source ends only when it is replaced. The receiver is a speaker of this computer in the meantime,
-//! unless [`Options::speaker`] is changed.
+//! unless [`Options::speaker`] is changed. [`supported`] tells whether this computer can create a virtual
+//! screen and speaker.
 //!
 //! The feature `fake` adds simulated receivers to try an application with.
 //!
@@ -53,7 +54,7 @@ pub use underplay_send::{
     discover, find, forget, paired, watch, Answer, CancellationToken, Code, ErrorKind, Receiver,
     Receivers,
 };
-pub use underplay_source::{missing_drivers, Driver};
+pub use underplay_source::{supported, Virtual};
 
 /// Where the pictures come from.
 #[non_exhaustive]
@@ -109,7 +110,7 @@ impl Kind {
     }
 }
 
-/// Source of the sound of a show. See [`Options::speaker`].
+/// Source of the sound of a show. See [`Options::speaker`] and [`Tv::set_speaker`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Speaker {

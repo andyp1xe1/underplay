@@ -7,6 +7,7 @@ use std::sync::mpsc::Sender;
 use std::time::Instant;
 
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use underplay_gpu::{Gpu, GpuPicture, Memory, Part};
 use windows::core::Interface;
@@ -41,6 +42,7 @@ pub(crate) async fn run(
     options: ScreenOptions,
     cancel: &CancellationToken,
     wanted: UnboundedReceiver<()>,
+    cursor: watch::Receiver<bool>,
     output: Sender<GpuPicture>,
     ready: &Ready,
 ) -> Result<()> {
@@ -55,7 +57,7 @@ pub(crate) async fn run(
     let item = item(screen, added.as_ref(), cancel).await?;
     let capture = Capture::start(item, &options).map_err(failed)?;
     let _ = ready.send(Ok(None));
-    let pictures = deliver(capture, wanted, output);
+    let pictures = deliver(capture, wanted, cursor, output);
     match &added {
         Some(added) => tokio::select! {
             () = pictures => {}
@@ -85,6 +87,7 @@ async fn item(
 async fn deliver(
     mut capture: Capture,
     mut wanted: UnboundedReceiver<()>,
+    mut cursor: watch::Receiver<bool>,
     output: Sender<GpuPicture>,
 ) {
     let mut latest = Latest::default();
@@ -98,6 +101,10 @@ async fn deliver(
                 None | Some(Event::Closed) => return,
                 Some(Event::Arrived) => capture.newest().and_then(|picture| latest.put(picture)),
             },
+            Ok(()) = cursor.changed() => {
+                capture.show_cursor(*cursor.borrow_and_update());
+                None
+            }
         };
         if let Some(picture) = next {
             let _ = output.send(picture);
@@ -167,6 +174,12 @@ impl Capture {
             size,
             _item: item,
         })
+    }
+
+    fn show_cursor(&self, is_shown: bool) {
+        if let Err(e) = self.session.SetIsCursorCaptureEnabled(is_shown) {
+            warn!("screen capture: {e}");
+        }
     }
 
     #[allow(clippy::disallowed_methods)]
