@@ -1,0 +1,18 @@
+name: Prepare Windows
+description: Installs Rust and Qt
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        RUST: 1.99.1
+        QT: 6.10.3
+        AQT: 3.3.0
+      run: |
+        rustup toolchain install "$RUST" --profile minimal --component clippy,rustfmt,rust-docs
+        rustup default "$RUST"
+        python -m pip install --quiet "aqtinstall==$AQT"
+        python -m aqt install-qt windows desktop "$QT" win64_msvc2022_64 \
+            --archives qtbase qtdeclarative qtsvg --outputdir 'C:\Qt'
+        echo "QMAKE=C:\\Qt\\$QT\\msvc2022_64\\bin\\qmake.exe" >> "$GITHUB_ENV"
+        echo "C:\\Qt\\$QT\\msvc2022_64\\bin" >> "$GITHUB_PATH"

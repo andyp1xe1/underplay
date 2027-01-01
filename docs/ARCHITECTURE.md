@@ -165,8 +165,17 @@ On Windows, the application updates itself from the releases of the GitHub repos
 4. It runs the installer, which replaces the application and opens it again.
 
 Installed copies accept only this key and this address, so changing either requires a release that is
-signed with the old key at the old address. `packaging/release.sh` signs an installer with
-[minisign](https://jedisct1.github.io/minisign/) and uploads it as a draft.
+signed with the old key at the old address.
+
+### Releases
+
+1. Set the version in `apps/desktop/Cargo.toml`, then push a tag with the same version, for example
+   `v0.1.0`. GitHub builds the installer and creates a draft.
+2. Run `packaging/release.sh v0.1.0`. It signs the installer with
+   [minisign](https://jedisct1.github.io/minisign/) and uploads the signature.
+3. Test the installer, then publish the draft.
+
+The secret key is not on GitHub, so nobody can send an update with access to the repository alone.
 
 ## Platform workarounds
 
@@ -193,6 +202,14 @@ Cargo workspaces, so building the libraries does not require Qt. Run these comma
 cargo fmt --check
 cargo clippy --all-targets
 cargo test
+```
+
+`packaging/check.sh` runs all checks that need no special hardware. GitHub runs it on Linux and Windows
+for every push, and builds the Nix package and the installer. To also run it before each push, and a
+quick part of it before each commit, enable the Git hooks:
+
+```sh
+git config core.hooksPath .githooks
 ```
 
 `cargo test -- --ignored` runs the tests that need a hardware encoder, PipeWire or the Windows drivers.
