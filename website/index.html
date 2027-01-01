@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Underplay</title>
+<meta name="description" content="Use a TV as a second screen for your Linux or Windows computer. Underplay sends screen and sound to Apple TV, AirPlay TVs and Macs. Free software.">
+<meta name="theme-color" content="#1b5fc4">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="preload" href="fonts/plex-mono-700.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div class="room" id="top">
+  <canvas id="wall" aria-hidden="true"></canvas>
+  <header class="nav">
+    <a class="logo" href="#top">
+      <svg viewBox="0 0 28 22" aria-hidden="true"><rect x="2.9" y="1.9" width="22.2" height="13.6" rx="2.6"/><path d="M8.9 20.6h10.2"/></svg>
+      Underplay
+    </a>
+    <nav aria-label="Main">
+      <a href="#parts">Crates</a>
+      <a href="#install">Install</a>
+      <a href="https://github.com/andyp1xe1/underplay">GitHub</a>
+    </nav>
+  </header>
+
+  <main>
+    <h1>Use your TV as a second screen</h1>
+    <div class="scene" id="scene">
+      <div class="laptop">
+        <div class="lid"><div class="screen" id="laptop"></div></div>
+        <div class="deck"></div>
+      </div>
+      <div class="tv">
+        <div class="panel"><div class="screen" id="tv" aria-hidden="true"></div></div>
+        <div class="foot"></div>
+      </div>
+    </div>
+  </main>
+  <div class="table">
+    <p>For Linux and Windows. Works with Apple TV, AirPlay TVs and Macs.</p>
+    <a class="button" href="#install">Install Underplay</a>
+  </div>
+</div>
+
+<section class="parts" id="parts">
+  <div class="title">
+    <h2>Underplay is also a set of crates</h2>
+    <p class="links"><a href="https://github.com/andyp1xe1/underplay/blob/main/docs/ARCHITECTURE.md">Architecture</a> <a href="https://github.com/andyp1xe1/underplay/tree/main/crates">Examples</a></p>
+  </div>
+  <fieldset class="tabs" id="ways" aria-label="Example">
+    <label><input type="radio" name="way" value="screen" checked>Show a screen</label>
+    <label><input type="radio" name="way" value="pictures">Bring your own video</label>
+    <label><input type="radio" name="way" value="encoder">Bring your own encoder</label>
+  </fieldset>
+  <div id="graph"></div>
+  <div class="way">
+    <pre class="terminal" tabindex="0" aria-label="Terminal"><code id="way-add"></code></pre>
+    <pre tabindex="0" aria-label="Rust"><code id="way-code"></code></pre>
+  </div>
+</section>
+
+<section class="install" id="install">
+  <canvas id="night" aria-hidden="true"></canvas>
+  <h2>Install</h2>
+  <fieldset class="tabs" id="systems" aria-label="System">
+    <label><input type="radio" name="system" value="windows" checked>Windows</label>
+    <label><input type="radio" name="system" value="nixos">NixOS</label>
+    <label><input type="radio" name="system" value="linux">Other Linux</label>
+  </fieldset>
+  <div class="steps">
+    <article class="windows">
+      <div class="step"><a class="button" href="https://github.com/andyp1xe1/underplay/releases/latest">Download</a></div>
+      <dl>
+        <dt>System</dt><dd>Windows 10 (2004) or later, 64-bit</dd>
+        <dt>Graphics</dt><dd>GPU that encodes H.264</dd>
+      </dl>
+    </article>
+    <article class="nixos">
+      <pre class="step" tabindex="0"><code>inputs.underplay.<i>url</i> = <q>"github:andyp1xe1/underplay"</q>;
+
+nixpkgs.<i>overlays</i> = [ underplay.overlays.default ];
+environment.<i>systemPackages</i> = [ pkgs.underplay ];</code></pre>
+      <dl>
+        <dt>System</dt><dd>PipeWire, desktop portal</dd>
+        <dt>Graphics</dt><dd>GPU that encodes H.264</dd>
+        <dt>Second screen</dt><dd>GNOME, or a desktop with virtual screens</dd>
+      </dl>
+    </article>
+    <article class="linux">
+      <pre class="step terminal" tabindex="0"><code><u></u><b>git</b> clone <q>https://github.com/andyp1xe1/underplay</q>
+<u></u><b>cd</b> underplay/apps/desktop
+<u></u><b>cargo</b> run <i>--release</i></code></pre>
+      <dl>
+        <dt>System</dt><dd>PipeWire, GStreamer 1.24, desktop portal</dd>
+        <dt>Graphics</dt><dd>GPU that encodes H.264</dd>
+        <dt>Second screen</dt><dd>GNOME, or a desktop with virtual screens</dd>
+        <dt>Build</dt><dd><a href="https://github.com/andyp1xe1/underplay#other-linux-distributions">Rust 1.92, Qt 6.8 and libraries</a></dd>
+      </dl>
+    </article>
+  </div>
+</section>
+
+<footer>
+  <p>GPL-3.0-or-later</p>
+  <p><a href="https://github.com/andyp1xe1/underplay">Source code</a> <a href="https://github.com/andyp1xe1/underplay/issues">Report a problem</a></p>
+</footer>
+
+<script>
+  // Shows the system of the visitor first.
+  if (/Linux/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent)) document.querySelector("[value=linux]").checked = true;
+</script>
+<script src="dither.js"></script>
+<script src="life.js"></script>
+<script src="video.js"></script>
+<script src="scene.js"></script>
+<script src="graph.js"></script>
+</body>
+</html>
