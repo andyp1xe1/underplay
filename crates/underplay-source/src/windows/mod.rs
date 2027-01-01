@@ -1,6 +1,7 @@
 #[cfg(feature = "screen")]
 #[allow(unsafe_code)]
 mod choice;
+#[cfg(any(feature = "screen", feature = "speaker"))]
 #[allow(unsafe_code)]
 mod driver;
 #[cfg(feature = "speaker")]
@@ -21,14 +22,20 @@ mod virtual_screen;
 mod virtual_speaker;
 
 pub(crate) fn supported() -> crate::Result<Vec<crate::Capability>> {
-    let drivers: &[(crate::Capability, windows::core::GUID)] = &[
+    let all: &[(crate::Capability, bool)] = &[
         #[cfg(feature = "screen")]
-        (crate::Capability::VirtualScreen, virtual_screen::DRIVER),
+        (
+            crate::Capability::VirtualScreen,
+            driver::path(&virtual_screen::DRIVER).is_some(),
+        ),
+        #[cfg(feature = "screen")]
+        (crate::Capability::LivePointer, true),
         #[cfg(feature = "speaker")]
-        (crate::Capability::VirtualSpeaker, virtual_speaker::DRIVER),
+        (
+            crate::Capability::VirtualSpeaker,
+            driver::path(&virtual_speaker::DRIVER).is_some(),
+        ),
     ];
-    let installed = drivers.iter().filter(|(_, id)| driver::path(id).is_some());
-    let installed = installed.map(|(capability, _)| *capability);
-    let pointer = cfg!(feature = "screen").then_some(crate::Capability::LivePointer);
-    Ok(installed.chain(pointer).collect())
+    let supported = all.iter().filter(|(_, is_supported)| *is_supported);
+    Ok(supported.map(|(capability, _)| *capability).collect())
 }
