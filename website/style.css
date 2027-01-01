@@ -203,6 +203,8 @@ section { position: relative; overflow: clip; }
 .steps dl { display: grid; grid-template-columns: 13ch minmax(0, 1fr); gap: 10px 32px; }
 .steps dt { font-weight: 600; }
 .steps dd { color: #c3d2ee; }
+.hint { margin-top: 16px; color: #c3d2ee; font-size: 16px; }
+.hint b { color: #fff; font-weight: 600; }
 pre { overflow-x: auto; padding: 22px; color: #e7eefc; font-size: 14px; line-height: 1.6; }
 code { font: inherit; }
 
