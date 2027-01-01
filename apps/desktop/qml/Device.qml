@@ -81,11 +81,12 @@ Item {
         rowHeight: 52
         model: [["second", "Second screen", "second", page.canExtend ? "" : App.drivers !== "" ? "Driver missing" : "Not supported by this desktop"], ["this", "This screen", "this"], ["window", "One window", "window"]]
         chosen: App.mode
+        action: page.isShowing && (App.mode === "window" || App.mode === "this" && Application.screens.length > 1) ? "Change" : ""
+        onActed: App.choose(App.mode)
         blocked: page.canExtend ? [] : ["second"]
         onPicked: mode => { if (mode !== App.mode) App.choose(mode) }
     }
     Rows {
-        id: switches
         x: 18
         y: modes.y + modes.height + 14
         width: parent.width - 36
@@ -94,13 +95,5 @@ Item {
         switched: App.settings
         blocked: (App.supported.includes("speaker") ? [] : ["virtual-speaker"]).concat(App.mode === "second" ? ["fill"] : [])
         onPicked: id => App.set(id, !App.settings.includes(id))
-    }
-    Push {
-        y: switches.y + switches.height + 10
-        anchors.horizontalCenter: parent.horizontalCenter
-        implicitHeight: 36
-        text: App.mode === "this" ? "Choose another screen" : "Choose another window"
-        visible: page.isShowing && (App.mode === "window" || App.mode === "this" && Application.screens.length > 1)
-        onClicked: App.choose(App.mode)
     }
 }

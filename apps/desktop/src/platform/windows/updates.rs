@@ -152,7 +152,7 @@ pub fn update(installer: &Path) -> Outcome {
         Ok(Some(INSTALLED)) => Outcome::Installed,
         Ok(Some(DECLINED)) => Outcome::Declined,
         other => {
-            eprintln!("{}: {other:?}", installer.display());
+            log::warn!("installer: {other:?}");
             Outcome::Failed
         }
     }

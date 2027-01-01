@@ -1,3 +1,5 @@
+use std::fmt::Debug;
+use std::ops::RangeInclusive;
 use std::sync::{mpsc, Arc};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -7,14 +9,17 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 use underplay_storage::{Memory, Storage};
 
 use crate::engine::connect::{self as pairings, Connector, Progress};
-use crate::engine::Engine;
+use crate::engine::{Engine, BITRATES_KBPS};
 use crate::error::{Error, ErrorKind, Result};
 use crate::receiver::Receiver;
 use crate::session::{channel, Parts, Session, Sound, Video};
 use crate::system::random::SystemRandom;
 use crate::types::Code;
 
-/// Session options.
+const VOLUMES_DB: RangeInclusive<f64> = -30.0..=0.0;
+const DELAYS: RangeInclusive<Duration> = Duration::from_millis(50)..=Duration::from_secs(2);
+
+/// Session options. Values outside the limits are changed to the nearest possible one.
 #[derive(Clone)]
 pub struct Options {
     /// Sender name shown by the receiver.
@@ -34,7 +39,7 @@ pub struct Options {
     ///
     /// Less makes gaps in the sound more likely, more helps on a bad network.
     pub delay: Option<Duration>,
-    /// Initial and maximum video bitrate.
+    /// Initial and maximum video bitrate, from 500 to 25000.
     pub bitrate_kbps: u32,
     /// Time to keep reconnecting after a lost connection. Zero ends the session.
     pub reconnect_for: Duration,
@@ -145,6 +150,17 @@ impl Iterator for Connecting {
     }
 }
 
+fn limited<T: PartialOrd + Copy + Debug>(option: &str, wanted: T, limits: RangeInclusive<T>) -> T {
+    let (least, most) = limits.into_inner();
+    let used = match wanted {
+        _ if wanted < least => least,
+        _ if wanted > most => most,
+        _ => return wanted,
+    };
+    warn!("{option} cannot be {wanted:?}, using {used:?}");
+    used
+}
+
 /// Connects to a receiver, pairing first if required.
 ///
 /// Returns at once. The connection attempt runs in the background.
@@ -157,8 +173,10 @@ pub fn connect(receiver: &Receiver, options: Options) -> Result<Connecting> {
         receiver.target.clone(),
         options.name,
         options.sound,
-        options.volume_db.map(|v| v.clamp(-30.0, 0.0)),
-        options.delay,
+        options
+            .volume_db
+            .map(|v| limited("volume_db", v, VOLUMES_DB)),
+        options.delay.map(|delay| limited("delay", delay, DELAYS)),
         options.storage,
         Box::new(SystemRandom),
     )?;
@@ -166,7 +184,7 @@ pub fn connect(receiver: &Receiver, options: Options) -> Result<Connecting> {
     let guard = front.cancel.clone().drop_guard();
     let engine = Engine {
         connector,
-        bitrate_kbps: options.bitrate_kbps,
+        bitrate_kbps: limited("bitrate_kbps", options.bitrate_kbps, BITRATES_KBPS),
         reconnect_for: options.reconnect_for,
         inbox,
         front,
@@ -182,4 +200,21 @@ pub fn connect(receiver: &Receiver, options: Options) -> Result<Connecting> {
             guard,
         }),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn options_stay_within_their_limits() {
+        for (wanted, used) in [(0, 500), (6000, 6000), (90_000, 25_000)] {
+            assert_eq!(limited("bitrate_kbps", wanted, BITRATES_KBPS), used);
+        }
+        for (wanted, used) in [(1, 50), (170, 170), (9000, 2000)] {
+            let (wanted, used) = (Duration::from_millis(wanted), Duration::from_millis(used));
+            assert_eq!(limited("delay", wanted, DELAYS), used);
+        }
+        assert_eq!(limited("volume_db", 3.0, VOLUMES_DB), 0.0);
+    }
 }

@@ -1693,6 +1693,7 @@ dependencies = [
  "cxx-qt-build",
  "cxx-qt-lib",
  "futures-core",
+ "log",
  "minisign-verify",
  "tokio",
  "underplay",

@@ -3,11 +3,11 @@ use std::time::Duration;
 /// Video limits of a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VideoFormat {
-    /// Maximum width.
+    /// Width of the receiver's screen, or less if that is larger than 1920x1080.
     pub width: u32,
-    /// Maximum height.
+    /// Height that belongs to `width`.
     pub height: u32,
-    /// Maximum frame rate.
+    /// Maximum frame rate, up to 60.
     pub max_fps: u32,
     /// Initial bitrate. Changed by [`Event::Bitrate`].
     pub bitrate_kbps: u32,

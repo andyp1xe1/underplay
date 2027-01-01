@@ -80,7 +80,7 @@ fn newest() -> Option<Version> {
     let file = platform::INSTALLER?;
     let url = format!("{REPOSITORY}/releases/latest/download/{file}.minisig");
     let signature = platform::download(&url).and_then(read);
-    let signature = signature.inspect_err(|e| eprintln!("{url}: {e}")).ok()?;
+    let signature = signature.inspect_err(|e| log::warn!("{url}: {e}")).ok()?;
     named_version(file, &Signature::decode(&signature).ok()?)
 }
 
@@ -110,7 +110,7 @@ pub fn install(version: Version) -> Step {
         Ok(Outcome::Installed | Outcome::Declined) => None,
         Ok(Outcome::Failed) => Some(NOT_INSTALLED),
         Err(error) => {
-            eprintln!("{error}");
+            log::warn!("{error}");
             let is_damaged = error.kind() == ErrorKind::InvalidData;
             Some(if is_damaged { DAMAGED } else { NOT_INSTALLED })
         }
@@ -142,7 +142,7 @@ impl Iterator for Fetch {
             _ if self.cancel.is_cancelled() => Step::Ended(None),
             Ok(step) => step,
             Err(error) => {
-                eprintln!("{error}");
+                log::warn!("{error}");
                 Step::Ended(Some(NOT_DOWNLOADED))
             }
         };

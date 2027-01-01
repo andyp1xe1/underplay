@@ -6,6 +6,7 @@ Sheet {
     readonly property var links: ({
         "website": ["Website", App.website],
         "problem": ["Report a problem", App.website && App.website + "/issues/new?body=" + encodeURIComponent("\n\nVersion " + App.version)],
+        "log": ["Open log", App.log],
         "licenses": ["Licenses", App.licenses]
     })
     onIsShownChanged: if (isShown) forceActiveFocus()

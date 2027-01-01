@@ -141,9 +141,17 @@ the release script.
 | `src/control`          | Application logic without Qt. `state.rs` is a state machine                 |
 | `src/window.rs`        | Bridge between `control` and QML                                            |
 | `src/platform`         | All code that differs between Linux and Windows                             |
+| `src/logs.rs`          | Log file                                                                    |
 | `qml`                  | User interface. `Style.qml` defines the colors, `Tap.qml` the button states |
 
 `src/rules.rs` tests these boundaries.
+
+### Log
+
+The libraries write messages with the `log` crate. The application saves those of its own and of the
+libraries in `log.txt`, in the folder of its settings: `~/.config/underplay` or `%APPDATA%\underplay`. At
+1 MB, the file replaces `log.old.txt`. `UNDERPLAY_LOG=debug` adds the protocol. Messages can contain the
+names and addresses of receivers, but never codes or keys. The application does not send the log anywhere.
 
 ### Updates
 

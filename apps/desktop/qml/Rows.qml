@@ -3,7 +3,7 @@ import underplay
 
 // Each row is [id, title, glyph, subtitle]. With `switched`, each has a switch, and those are on. Those
 // in `blocked` cannot be used, and the one in `busy` is being done. `opens` is what a click leads to, "outside" for other programs and "more"
-// for a dialog.
+// for a dialog. With `action`, the chosen row has a button with this text instead of its checkmark.
 ListView {
     id: list
     property string chosen
@@ -14,9 +14,11 @@ ListView {
     property bool joinsAbove: false
     property bool joinsBelow: false
     property string opens
+    property string action
     property color ink: Style.quiet
     property int rowHeight: 50
     signal picked(string id)
+    signal acted()
 
     implicitHeight: contentHeight
     interactive: contentHeight > height
@@ -96,6 +98,15 @@ ListView {
                     font.pixelSize: 13
                 }
             }
+            Push {
+                visible: row.isChosen && list.action !== ""
+                isSmall: true
+                text: list.action
+                anchors.right: parent.right
+                anchors.rightMargin: 14
+                anchors.verticalCenter: parent.verticalCenter
+                onClicked: list.acted()
+            }
             Spinner {
                 visible: row.isBusy
                 anchors.right: parent.right
@@ -155,7 +166,7 @@ ListView {
             }
             Canvas {
                 property color ink: Style.accent
-                scale: row.isChosen ? 1 : 0
+                scale: row.isChosen && list.action === "" ? 1 : 0
                 visible: scale > 0
                 Behavior on scale { Spring {} }
                 width: 16

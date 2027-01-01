@@ -87,8 +87,8 @@ fn main() -> Result<()> {
     let format = video.format();
     let picture = source.within(format);
     let (mut encoder, control, encoded) = start(Options {
-        width: format.width.min(1920),
-        height: format.height.min(1080),
+        width: format.width,
+        height: format.height,
         fps: picture.fps().ceil() as u32,
         bitrate_kbps: format.bitrate_kbps,
         keyframe_every: format.keyframe_every,
@@ -209,8 +209,8 @@ impl Picture {
 
     fn within(self, format: VideoFormat) -> Picture {
         let (width, height) = (f64::from(self.width), f64::from(self.height));
-        let across = f64::from(format.width.min(1920)) / width;
-        let down = f64::from(format.height.min(1080)) / height;
+        let across = f64::from(format.width) / width;
+        let down = f64::from(format.height) / height;
         let scale = across.min(down).min(1.0);
         let even = |size: f64| ((size * scale / 2.0).round() as u32 * 2).max(2);
         Picture {

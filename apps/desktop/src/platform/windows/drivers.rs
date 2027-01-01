@@ -46,7 +46,7 @@ pub fn install() -> Outcome {
         Ok(_) => Outcome::Failed,
         Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => Outcome::Declined,
         Err(e) => {
-            eprintln!("{e}");
+            log::warn!("{e}");
             Outcome::Failed
         }
     }
@@ -170,9 +170,10 @@ fn run_driver_file(tool: &Path, action: &str, folder: &Path) {
 fn run<'a>(program: &Path, arguments: impl Iterator<Item = &'a OsStr>) {
     let mut command = Command::new(program);
     command.args(arguments).creation_flags(CREATE_NO_WINDOW.0);
+    let program = program.file_name().unwrap_or_default().to_string_lossy();
     match command.status() {
-        Ok(status) => eprintln!("{}: {status}", program.display()),
-        Err(e) => eprintln!("{}: {e}", program.display()),
+        Ok(status) => log::info!("{program}: {status}"),
+        Err(e) => log::warn!("{program}: {e}"),
     }
 }
 

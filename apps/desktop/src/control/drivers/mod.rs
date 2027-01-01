@@ -26,9 +26,12 @@ pub fn supported() -> Option<Vec<Capability>> {
         );
     }
     match underplay::supported() {
-        Ok(supported) => Some(supported),
+        Ok(supported) => {
+            log::info!("supported: {supported:?}");
+            Some(supported)
+        }
         Err(error) => {
-            eprintln!("{error}");
+            log::warn!("{error}");
             None
         }
     }

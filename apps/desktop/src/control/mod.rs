@@ -162,7 +162,10 @@ impl Runner {
             }
             Step::WrongCode => Progress::WrongCode,
             Step::Opening(_) => Progress::Choosing,
-            Step::Showing(kind) => Progress::Showing(Mode::from(kind)),
+            Step::Showing(kind) => {
+                log::info!("showing {kind:?}");
+                Progress::Showing(Mode::from(kind))
+            }
             Step::Speaker(speaker) => Progress::Speaker(speaker),
             Step::Interrupted => Progress::Interrupted,
             Step::Problem(error) => {
@@ -177,7 +180,10 @@ impl Runner {
                 }
                 return self.ended(Some(explain(&error)));
             }
-            Step::Ended(_) => return self.ended(None),
+            Step::Ended(end) => {
+                log::info!("ended: {end:?}");
+                return self.ended(None);
+            }
             _ => Progress::Other,
         })
     }
@@ -223,7 +229,7 @@ impl Runner {
             }
             Action::Forget => {
                 if let Err(error) = forget(&*devices::storage()) {
-                    eprintln!("{error}");
+                    log::warn!("{error}");
                 }
                 return Some(saved_tvs());
             }
@@ -259,11 +265,10 @@ impl Runner {
         let Some(receiver) = self.found.iter().find(|r| r.name() == name) else {
             return Some(self.ended(Some(problem::NO_ANSWER)));
         };
-        match show(
-            receiver,
-            Source::from(mode),
-            devices::options(&self.machine.state().settings()),
-        ) {
+        let settings = self.machine.state().settings();
+        let (model, names) = (receiver.model().unwrap_or("unknown"), settings.names());
+        log::info!("connecting to {model}, {} with {names:?}", mode.name());
+        match show(receiver, Source::from(mode), devices::options(&settings)) {
             Err(error) => Some(self.ended(Some(explain(&error)))),
             Ok((tv, steps)) => {
                 self.tv = Some(tv);

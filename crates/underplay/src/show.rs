@@ -43,10 +43,6 @@ pub struct Options {
     pub reconnect_for: Duration,
     /// Initial and maximum video bitrate.
     pub bitrate_kbps: u32,
-    /// Maximum width and height of the video in pixels. It is not larger than the receiver's screen.
-    pub max_size: (u32, u32),
-    /// Maximum frame rate of the video, up to 60.
-    pub max_fps: u32,
     /// Ends the show, like dropping [`Tv`].
     pub cancel: CancellationToken,
 }
@@ -62,8 +58,6 @@ impl Default for Options {
             delay: None,
             reconnect_for: Duration::from_secs(60),
             bitrate_kbps: 10_000,
-            max_size: (1920, 1080),
-            max_fps: 60,
             cancel: CancellationToken::new(),
         }
     }
@@ -177,8 +171,6 @@ pub fn show(receiver: &Receiver, source: Source, options: Options) -> Result<(Tv
         fit: options.fit,
         pointer: options.pointer,
         speaker: options.speaker,
-        max_size: options.max_size,
-        max_fps: options.max_fps,
         size: size.clone(),
         stopped: stopped.clone(),
         ended,
@@ -211,8 +203,6 @@ struct Run {
     fit: Fit,
     pointer: bool,
     speaker: Speaker,
-    max_size: (u32, u32),
-    max_fps: u32,
     size: Arc<OnceLock<(u32, u32)>>,
     stopped: CancellationToken,
     ended: CancellationToken,
@@ -276,12 +266,11 @@ impl Run {
             }
         }
         let format = video.format();
-        let size = within((format.width, format.height), self.max_size);
-        let fps = format.max_fps.min(self.max_fps.max(1));
+        let size = (format.width, format.height);
         let (encoder, control, encoded) = start(underplay_encode::Options {
             width: size.0,
             height: size.1,
-            fps,
+            fps: format.max_fps,
             bitrate_kbps: format.bitrate_kbps,
             keyframe_every: format.keyframe_every,
             fit: self.fit,
@@ -302,7 +291,7 @@ impl Run {
             run: self,
             gpu,
             size,
-            fps,
+            fps: format.max_fps,
             heard,
             control: settings,
             plan: Plan::default(),
@@ -660,15 +649,6 @@ impl Stage {
     }
 }
 
-fn within((width, height): (u32, u32), most: (u32, u32)) -> (u32, u32) {
-    let (width, height) = (width.max(1), height.max(1));
-    let across = f64::from(most.0) / f64::from(width);
-    let down = f64::from(most.1) / f64::from(height);
-    let scale = across.min(down).min(1.0);
-    let even = |side: u32| ((f64::from(side) * scale / 2.0).round() as u32).max(1) * 2;
-    (even(width), even(height))
-}
-
 fn is_problem(error: &source::Error) -> bool {
     !matches!(error, source::Error::Cancelled)
 }
@@ -755,15 +735,5 @@ mod tests {
             }
             assert_eq!(cancel.is_cancelled(), !finishes);
         }
-    }
-
-    #[test]
-    fn keeps_the_shape_of_the_receiver() {
-        let limited = |size| within(size, Options::default().max_size);
-        assert_eq!(limited((1920, 1080)), (1920, 1080));
-        assert_eq!(limited((3840, 2160)), (1920, 1080));
-        assert_eq!(limited((1280, 720)), (1280, 720));
-        assert_eq!(limited((3024, 1964)), (1662, 1080));
-        assert_eq!(limited((1080, 1920)), (608, 1080));
     }
 }

@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use underplay::{paired, watch, CancellationToken, Directory, Memory, Options, Receiver, Storage};
@@ -10,6 +11,10 @@ pub const APP: &str = if cfg!(feature = "fake") {
 } else {
     "underplay"
 };
+
+pub fn folder() -> Option<PathBuf> {
+    Some(Directory::for_app(APP)?.path().to_owned())
+}
 
 pub fn storage() -> Arc<dyn Storage> {
     match Directory::for_app(APP) {
@@ -39,7 +44,7 @@ pub fn lists(cancel: &CancellationToken) -> impl Iterator<Item = Vec<Receiver>> 
     let lists = match watch(cancel) {
         Ok(lists) => Some(lists),
         Err(error) => {
-            eprintln!("{error}");
+            log::warn!("{error}");
             None
         }
     };

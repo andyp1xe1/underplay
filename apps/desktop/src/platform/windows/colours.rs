@@ -56,7 +56,7 @@ pub fn look() -> Look {
 pub fn watch(changed: impl FnMut(Look) + Send + 'static) {
     std::thread::spawn(move || {
         if let Err(e) = follow(changed) {
-            eprintln!("{e}");
+            log::warn!("{e}");
         }
     });
 }

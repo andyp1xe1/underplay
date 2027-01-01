@@ -31,7 +31,7 @@ impl Problem {
 }
 
 pub fn explain(error: &Error) -> Problem {
-    eprintln!("{error}");
+    log::warn!("{error}");
     let (title, advice) = match error {
         Error::Send(error) => match error.kind() {
             ErrorKind::NotAccepted => ("Not accepted", "Choose Accept on {tv} when it asks."),

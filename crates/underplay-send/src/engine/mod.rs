@@ -15,6 +15,7 @@ pub(crate) mod target;
 mod tests;
 
 use std::future::Future;
+use std::ops::RangeInclusive;
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::thread::JoinHandle;
@@ -36,8 +37,8 @@ use crate::airplay::discovery::Advertisement;
 use crate::error::{Error, ErrorKind, Result};
 use crate::types::{Event, StopReason, VideoFormat};
 
-const MIN_KBPS: u32 = 500;
-const MAX_KBPS: u32 = 25_000;
+pub(crate) const BITRATES_KBPS: RangeInclusive<u32> = 500..=25_000;
+const MAX_SIZE: (u32, u32) = (1920, 1080);
 const DEFAULT_FPS: u32 = 60;
 const MAX_FPS: u32 = 60;
 const KEYFRAME_EVERY: Duration = Duration::from_millis(500);
@@ -180,11 +181,21 @@ async fn reconnect(
 fn video_format(live: &Live, bitrate_kbps: u32) -> VideoFormat {
     let screen = live.info.screen;
     info!("connected: {screen:?}, latency {:?}", live.latency);
+    let (width, height) = within((screen.width, screen.height), MAX_SIZE);
     VideoFormat {
-        width: screen.width,
-        height: screen.height,
+        width,
+        height,
         max_fps: screen.max_fps.unwrap_or(DEFAULT_FPS).clamp(1, MAX_FPS),
-        bitrate_kbps: bitrate_kbps.clamp(MIN_KBPS, MAX_KBPS),
+        bitrate_kbps,
         keyframe_every: KEYFRAME_EVERY,
     }
+}
+
+fn within((width, height): (u32, u32), most: (u32, u32)) -> (u32, u32) {
+    let (width, height) = (width.max(1), height.max(1));
+    let across = f64::from(most.0) / f64::from(width);
+    let down = f64::from(most.1) / f64::from(height);
+    let scale = across.min(down).min(1.0);
+    let even = |side: u32| ((f64::from(side) * scale / 2.0).round() as u32).max(1) * 2;
+    (even(width), even(height))
 }

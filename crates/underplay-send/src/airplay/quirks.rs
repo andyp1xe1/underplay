@@ -42,7 +42,7 @@ impl Latency {
 
     pub(crate) fn from_delay(delay: Duration) -> Latency {
         Latency {
-            ms: delay.as_millis().clamp(50, 2000) as u32,
+            ms: delay.as_millis() as u32,
         }
     }
 

@@ -5,7 +5,7 @@ import underplay
 Window {
     id: window
     width: 360
-    height: 584
+    height: 540
     visible: true
     title: "Underplay"
     flags: Qt.Window | Qt.FramelessWindowHint

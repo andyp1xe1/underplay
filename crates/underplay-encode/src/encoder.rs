@@ -9,9 +9,9 @@ use crate::{platform, Error, Gpu, GpuPicture, Result};
 /// Encoder settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Options {
-    /// Output width. Rounded down to an even number.
+    /// Output width, at least 64. Rounded down to an even number. Hardware encoders can need more.
     pub width: u32,
-    /// Output height. Rounded down to an even number.
+    /// Output height, like `width`.
     pub height: u32,
     /// Maximum frame rate. Of pictures that come faster, the newest is shown.
     pub fps: u32,
@@ -132,6 +132,9 @@ pub fn start(options: Options) -> Result<(Encoder, Control, Encoded)> {
         bitrate_kbps: options.bitrate_kbps,
         keyframe_every: ((fps as f64 * options.keyframe_every.as_secs_f64()) as u32).max(1),
     };
+    if options.width < settings.width || options.height < settings.height || options.fps == 0 {
+        warn!("{options:?} is not possible, using {settings:?}");
+    }
     let (encoder, control, encoded) = start_with(settings, platform::open)?;
     control.set_fit(options.fit);
     Ok((encoder, control, encoded))

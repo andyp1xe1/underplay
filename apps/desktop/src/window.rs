@@ -43,6 +43,7 @@ mod bridge {
         #[qproperty(QString, author, READ, CONSTANT)]
         #[qproperty(QString, website, READ, CONSTANT)]
         #[qproperty(QString, licenses, READ, CONSTANT)]
+        #[qproperty(QString, log, READ, CONSTANT)]
         type App = super::Window;
 
         #[qinvokable]
@@ -105,6 +106,7 @@ mod bridge {
     impl cxx_qt::Threading for App {}
 }
 
+use std::path::PathBuf;
 use std::pin::Pin;
 
 use cxx_qt::{CxxQtType, Threading};
@@ -114,6 +116,7 @@ use underplay::Capability;
 use crate::control::{
     devices, start, Control, Drivers, Mode, Page, Phase, Request, Setting, State, Tv, Update,
 };
+use crate::logs;
 use crate::platform::{self, Look};
 
 const SAVED_HIDE: &str = "hidden";
@@ -147,6 +150,7 @@ pub struct Window {
     author: QString,
     website: QString,
     licenses: QString,
+    log: QString,
     control: Option<Control>,
     listed: Vec<Tv>,
 }
@@ -182,7 +186,8 @@ impl Default for Window {
             version: env!("CARGO_PKG_VERSION").into(),
             author: env!("CARGO_PKG_AUTHORS").into(),
             website: env!("CARGO_PKG_REPOSITORY").into(),
-            licenses: licenses().unwrap_or_default(),
+            licenses: platform::licenses().and_then(link).unwrap_or_default(),
+            log: logs::file().and_then(link).unwrap_or_default(),
             control: None,
             listed: Vec::new(),
         }
@@ -342,9 +347,8 @@ impl bridge::App {
     }
 }
 
-fn licenses() -> Option<QString> {
-    let folder = platform::licenses()?;
-    Some(QUrl::from_local_file(&folder.to_str()?.into()).to_qstring())
+fn link(file: PathBuf) -> Option<QString> {
+    Some(QUrl::from_local_file(&file.to_str()?.into()).to_qstring())
 }
 
 fn texts(texts: impl IntoIterator<Item = &'static str>) -> QStringList {

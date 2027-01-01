@@ -14,7 +14,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{Error, ErrorKind, Result, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 /// Keeps data under names.
@@ -72,6 +72,11 @@ impl Directory {
     pub fn for_app(app: &str) -> Option<Directory> {
         let directory = config_directory(|name| std::env::var_os(name))?;
         Some(Directory::new(directory.join(app)))
+    }
+
+    /// Returns the path, e.g. for files that the application writes itself.
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 
     fn file(&self, name: &str) -> Result<PathBuf> {

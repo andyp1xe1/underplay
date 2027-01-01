@@ -76,8 +76,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (session, mut video, mut sound) = wait(connect(&receiver, options)?)?;
     let format = video.format();
     let (mut encoder, control, encoded) = start(Options {
-        width: format.width.min(1920),
-        height: format.height.min(1080),
+        width: format.width,
+        height: format.height,
         fps: format.max_fps.min(30),
         bitrate_kbps: format.bitrate_kbps,
         keyframe_every: format.keyframe_every,

@@ -268,6 +268,16 @@ fn person(answer: &'static str) -> Person {
 }
 
 #[test]
+fn keeps_the_shape_of_the_receiver() {
+    let limited = |size| super::within(size, super::MAX_SIZE);
+    assert_eq!(limited((1920, 1080)), (1920, 1080));
+    assert_eq!(limited((3840, 2160)), (1920, 1080));
+    assert_eq!(limited((1280, 720)), (1280, 720));
+    assert_eq!(limited((3024, 1964)), (1662, 1080));
+    assert_eq!(limited((1080, 1920)), (608, 1080));
+}
+
+#[test]
 fn streams_video_and_sound() {
     simulate(async {
         let world = World::new(|b| b.nack_after = Some(5));
@@ -552,7 +562,7 @@ fn plays_after_the_requested_delay() {
         };
         let usual = shown_after(None).await;
         assert_eq!(shown_after(Some(ms(400))).await - usual, 230);
-        assert_eq!(shown_after(Some(ms(1))).await - usual, -120);
+        assert_eq!(shown_after(Some(ms(50))).await - usual, -120);
     });
 }
 
