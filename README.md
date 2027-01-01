@@ -12,6 +12,13 @@ libraries do the same for other programs, and can also send frames that a progra
 
 ## Install the application
 
+### Requirements
+
+- a GPU that encodes H.264. On Linux, GStreamer uses it with VA-API or NVENC
+- Windows 10 version 2004 or later on x64, or Linux with PipeWire, GStreamer 1.24 or later with
+  `gst-plugins-bad`, and a desktop portal with ScreenCast
+- for a second screen on Linux, a desktop that supports virtual screens, for example GNOME
+
 ### NixOS
 
 Add this repository to your flake inputs as `underplay`, then add the package to your configuration.
@@ -25,9 +32,8 @@ Without flakes, use `pkgs.callPackage /path/to/underplay/packaging/nix/package.n
 
 ### Windows
 
-The installer requires Windows 10 version 2004 or later on x64. It includes the drivers for virtual
-screens and speakers. Building it requires Rust, Visual Studio with C++, Qt 6.8 or later with Qt SVG,
-and [Inno Setup](https://jrsoftware.org/isinfo.php) 6.7.
+The installer includes the drivers for virtual screens and speakers. Building it requires Rust, Visual
+Studio with C++, Qt 6.8 or later with Qt SVG, and [Inno Setup](https://jrsoftware.org/isinfo.php) 6.7.
 
 ```powershell
 $env:QMAKE = "C:\Qt\6.8.0\msvc2022_64\bin\qmake.exe"
@@ -36,12 +42,10 @@ packaging\windows\build.ps1
 
 ### Other Linux distributions
 
-Build the application from source. It requires:
+Build the application from source. This also requires:
 
 - Rust 1.92 and Qt 6.8 or later
-- PipeWire, including its headers, and libclang
-- GStreamer 1.24 or later with `gst-plugins-bad`, and a GPU with VA-API or NVENC
-- a desktop portal with ScreenCast. Only some desktops support virtual screens, for example GNOME
+- the headers of PipeWire and GStreamer, and libclang
 
 ```sh
 cd apps/desktop && cargo run --release
