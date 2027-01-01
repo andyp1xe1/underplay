@@ -205,8 +205,8 @@ cargo test
 ```
 
 `packaging/check.sh` runs all checks that need no special hardware. GitHub runs it on Linux and Windows
-for every push, and builds the Nix package and the installer. To also run it before each push, and a
-quick part of it before each commit, enable the Git hooks:
+for every push. On `main`, it also builds the Nix package and the installer. To also run it before each
+push, and a quick part of it before each commit, enable the Git hooks:
 
 ```sh
 git config core.hooksPath .githooks

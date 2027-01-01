@@ -1,16 +1,24 @@
 name: Prepare Windows
 description: Installs Rust and Qt
+inputs:
+  qt:
+    description: Whether to install Qt
+    default: "true"
 runs:
   using: composite
   steps:
     - shell: bash
       env:
         RUST: 1.99.1
-        QT: 6.10.3
-        AQT: 3.3.0
       run: |
         rustup toolchain install "$RUST" --profile minimal --component clippy,rustfmt,rust-docs
         rustup default "$RUST"
+    - if: inputs.qt == 'true'
+      shell: bash
+      env:
+        QT: 6.10.3
+        AQT: 3.3.0
+      run: |
         python -m pip install --quiet "aqtinstall==$AQT"
         python -m aqt install-qt windows desktop "$QT" win64_msvc2022_64 \
             --archives qtbase qtdeclarative qtsvg --outputdir 'C:\Qt'

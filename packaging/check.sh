@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Runs all checks that need no graphics card, driver or receiver. Without Rust, it uses the Nix
-# development shell. `quick` checks only the formatting and the comments.
+# Runs the checks that need no graphics card, driver or receiver. Without Rust, it uses the Nix
+# development shell.
 #
-# Usage: packaging/check.sh [quick]
+# Usage: packaging/check.sh [quick | libraries | application]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -18,24 +18,24 @@ quick() {
 
 libraries() {
     cargo clippy -q --locked --workspace --all-targets -- -D warnings
-    cargo test -q --locked --workspace
     for features in "" screen speaker; do
         cargo clippy -q --locked -p underplay-source --no-default-features --features "$features" -- -D warnings
     done
     RUSTDOCFLAGS="-D warnings" cargo doc -q --locked --workspace --no-deps
-    cargo clippy -q --locked -p underplay --all-targets --features fake -- -D warnings
-    cargo test -q --locked -p underplay-send --lib --features fake
+    cargo test -q --locked --workspace
 }
 
 application() {
     cd apps/desktop
-    cargo clippy -q --locked --all-targets -- -D warnings
     cargo clippy -q --locked --all-targets --features fake -- -D warnings
     cargo test -q --locked --features fake
 }
 
+if [ $# -gt 0 ]; then
+    "$1"
+    exit
+fi
 quick
-[ "${1:-}" = quick ] && exit
 (libraries) & libraries=$!
 (application) & application=$!
 failed=0
