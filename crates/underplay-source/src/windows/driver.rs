@@ -10,7 +10,9 @@ use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_OVERLAPPED, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 use windows::Win32::System::Com::CoIncrementMTAUsage;
-use windows::Win32::System::Threading::{CreateEventW, SetEvent};
+use windows::Win32::System::Threading::CreateEventW;
+#[cfg(feature = "speaker")]
+use windows::Win32::System::Threading::SetEvent;
 use windows::Win32::System::IO::{DeviceIoControl, GetOverlappedResult, OVERLAPPED};
 
 use crate::{Error, Result};
@@ -34,7 +36,10 @@ impl Event {
     pub(super) fn new() -> windows::core::Result<Event> {
         unsafe { Ok(Event(Owned::new(CreateEventW(None, true, false, None)?))) }
     }
+}
 
+#[cfg(feature = "speaker")]
+impl Event {
     pub(super) fn automatic() -> windows::core::Result<Event> {
         unsafe { Ok(Event(Owned::new(CreateEventW(None, false, false, None)?))) }
     }
