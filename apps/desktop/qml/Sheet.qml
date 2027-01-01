@@ -13,7 +13,7 @@ Rectangle {
     color: Style.shade
     opacity: isShown ? 1 : 0
     visible: opacity > 0
-    Behavior on opacity { NumberAnimation { duration: 160 } }
+    Behavior on opacity { Fade {} }
     Keys.onEscapePressed: closed()
 
     MouseArea {
@@ -25,9 +25,9 @@ Rectangle {
         width: 296
         height: content.implicitHeight + 52
         radius: 14
-        color: Style.overlay
-        scale: sheet.isShown ? 1 : 0.94
-        Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+        color: Style.back
+        scale: sheet.isShown ? 1 : 0.9
+        Behavior on scale { Spring {} }
 
         Column {
             id: content
@@ -35,6 +35,7 @@ Rectangle {
             width: parent.width
             spacing: 20
             Column {
+                visible: sheet.title !== ""
                 width: parent.width
                 spacing: 5
                 Text {

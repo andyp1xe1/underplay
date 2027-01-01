@@ -8,6 +8,7 @@ T.TextField {
     property int digits: 0
     property var pattern: /.+/
     property bool isWrong: false
+    property real swing: 1
     readonly property bool hasBoxes: digits > 0
     readonly property color edge: isWrong ? Style.bad : Style.accent
     signal entered(string text)
@@ -47,13 +48,14 @@ T.TextField {
     }
     onAccepted: if (!hasBoxes) submit()
 
-    transform: Translate { id: place }
-    SequentialAnimation {
+    transform: Translate { x: 6 * Math.pow(1 - field.swing, 2) * Math.sin(6 * Math.PI * field.swing) }
+    NumberAnimation {
         id: shake
-        loops: 3
-        NumberAnimation { target: place; property: "x"; to: -7; duration: 45; easing.type: Easing.OutQuad }
-        NumberAnimation { target: place; property: "x"; to: 7; duration: 70; easing.type: Easing.InOutQuad }
-        NumberAnimation { target: place; property: "x"; to: 0; duration: 45; easing.type: Easing.InQuad }
+        target: field
+        property: "swing"
+        from: 0
+        to: 1
+        duration: 500
         onFinished: field.clear()
     }
 

@@ -1,12 +1,14 @@
 use cxx_qt_build::{CxxQtBuilder, QmlFile, QmlModule};
 
-const FILES: [&str; 17] = [
+const FILES: [&str; 22] = [
     "qml/Main.qml",
+    "qml/About.qml",
     "qml/Code.qml",
     "qml/Device.qml",
     "qml/Devices.qml",
     "qml/Drivers.qml",
     "qml/Entry.qml",
+    "qml/Fade.qml",
     "qml/Glyph.qml",
     "qml/Header.qml",
     "qml/Push.qml",
@@ -15,9 +17,12 @@ const FILES: [&str; 17] = [
     "qml/Settings.qml",
     "qml/Sheet.qml",
     "qml/Spinner.qml",
+    "qml/Spring.qml",
     "qml/Tap.qml",
+    "qml/Tint.qml",
     "qml/Toggle.qml",
     "qml/Tray.qml",
+    "qml/Updates.qml",
 ];
 
 fn main() {

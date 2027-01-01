@@ -49,22 +49,29 @@ Window {
     }
 
     component Page: Item {
+        id: page
         property bool isCurrent: false
+        property int from: 20
         anchors.fill: parent
         anchors.topMargin: 52
         opacity: isCurrent ? 1 : 0
         visible: opacity > 0
-        Behavior on opacity { NumberAnimation { duration: 160 } }
+        Behavior on opacity { Fade {} }
+        transform: Translate {
+            x: page.isCurrent ? 0 : page.from
+            Behavior on x { Spring {} }
+        }
     }
 
     Rectangle {
         anchors.fill: parent
         radius: 12
         color: Style.back
-        Behavior on color { ColorAnimation { duration: 160 } }
+        Behavior on color { Tint {} }
 
         Page {
             isCurrent: App.page === "tvs"
+            from: -20
             Devices { anchors.fill: parent }
         }
         Page {
@@ -76,12 +83,19 @@ Window {
             Settings {
                 anchors.fill: parent
                 onForgetting: forget.isShown = true
+                onAsked: about.isShown = true
             }
         }
         Header {
             width: parent.width
             onDragged: window.startSystemMove()
             onClosed: window.close()
+            onAsked: about.isShown = true
+        }
+        About {
+            id: about
+            anchors.fill: parent
+            radius: 12
         }
         Sheet {
             id: forget

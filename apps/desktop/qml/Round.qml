@@ -7,10 +7,11 @@ Tap {
     property bool isMarked: false
     width: 28
     height: 28
-    Accessible.name: ({ close: "Close", back: "Back", settings: "Settings" })[sign]
+    Accessible.name: ({ close: "Close", back: "Back", settings: "Settings", about: "About" })[sign]
     background: Rectangle {
         radius: 14
         color: button.fill
+        scale: button.press
         Rectangle {
             visible: button.isMarked
             x: 20
@@ -50,6 +51,13 @@ Tap {
                     c.moveTo(knob + 2.2, y);
                     c.arc(knob, y, 2.2, 0, 2 * Math.PI);
                 }
+            } else if (button.sign === "about") {
+                c.lineWidth = 1.6;
+                c.arc(14, 14, 6.6, 0, 2 * Math.PI);
+                c.moveTo(14, 13.6);
+                c.lineTo(14, 17);
+                c.moveTo(14, 11);
+                c.lineTo(14, 11.1);
             } else {
                 c.moveTo(16, 9);
                 c.lineTo(11, 14);

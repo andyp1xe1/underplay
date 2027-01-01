@@ -38,6 +38,8 @@ mod bridge {
         #[qproperty(i32, percent)]
         #[qproperty(QString, new_version, cxx_name = "newVersion")]
         #[qproperty(QString, version, READ, CONSTANT)]
+        #[qproperty(QString, author, READ, CONSTANT)]
+        #[qproperty(QString, website, READ, CONSTANT)]
         #[qproperty(QString, licenses, READ, CONSTANT)]
         type App = super::Window;
 
@@ -59,6 +61,9 @@ mod bridge {
 
         #[qinvokable]
         fn forget(self: Pin<&mut App>);
+
+        #[qinvokable]
+        fn check(self: Pin<&mut App>);
 
         #[qinvokable]
         #[cxx_name = "startUpdate"]
@@ -100,7 +105,7 @@ use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QList, QString, QStringList, QUrl, QVariant};
 
 use crate::control::{
-    devices, start, Control, Drivers, Mode, Page, Phase, Request, Setting, Stage, State, Tv,
+    devices, start, Control, Drivers, Mode, Page, Phase, Request, Setting, State, Tv, Update,
 };
 use crate::platform::{self, Look};
 
@@ -130,6 +135,8 @@ pub struct Window {
     percent: i32,
     new_version: QString,
     version: QString,
+    author: QString,
+    website: QString,
     licenses: QString,
     control: Option<Control>,
     listed: Vec<Tv>,
@@ -162,6 +169,8 @@ impl Default for Window {
             percent: 0,
             new_version: QString::default(),
             version: env!("CARGO_PKG_VERSION").into(),
+            author: env!("CARGO_PKG_AUTHORS").into(),
+            website: env!("CARGO_PKG_REPOSITORY").into(),
             licenses: licenses().unwrap_or_default(),
             control: None,
             listed: Vec::new(),
@@ -213,14 +222,13 @@ impl bridge::App {
         self.as_mut().set_settings(texts(state.settings.names()));
         self.as_mut().set_waiting(texts(waiting));
         self.as_mut().set_are_tvs_saved(state.are_tvs_saved);
-        if let Some(update) = state.update {
-            if let Stage::Downloading(percent) = update.stage {
-                self.as_mut().set_percent(percent.into());
-            }
-            let version = update.version.to_string();
-            self.as_mut().set_new_version(version.into());
-            self.as_mut().set_update(stage(update.stage).into());
+        if let Update::Downloading(_, percent) = state.update {
+            self.as_mut().set_percent(percent.into());
         }
+        if let Update::Ready(version) = state.update {
+            self.as_mut().set_new_version(version.to_string().into());
+        }
+        self.as_mut().set_update(update(state.update).into());
         self.as_mut()
             .set_target(state.target.unwrap_or_default().into());
         self.as_mut().set_mode(state.mode.name().into());
@@ -274,6 +282,10 @@ impl bridge::App {
 
     fn forget(self: Pin<&mut Self>) {
         self.ask(Request::Forget);
+    }
+
+    fn check(self: Pin<&mut Self>) {
+        self.ask(Request::Check);
     }
 
     fn start_update(self: Pin<&mut Self>) {
@@ -332,12 +344,16 @@ fn page(page: &Page) -> &'static str {
     }
 }
 
-fn stage(stage: Stage) -> &'static str {
-    match stage {
-        Stage::Ready => "ready",
-        Stage::Downloading(_) => "downloading",
-        Stage::Stopping => "stopping",
-        Stage::Installing => "installing",
+fn update(update: Update) -> &'static str {
+    match update {
+        Update::Elsewhere => "",
+        Update::Checking => "checking",
+        Update::Unknown => "unknown",
+        Update::Newest => "newest",
+        Update::Ready(_) => "ready",
+        Update::Downloading(..) => "downloading",
+        Update::Stopping(_) => "stopping",
+        Update::Installing(_) => "installing",
     }
 }
 

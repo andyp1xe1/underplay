@@ -10,7 +10,7 @@ Rectangle {
     implicitHeight: 28
     radius: height / 2
     color: isOn ? Style.accent : Style.off
-    Behavior on color { ColorAnimation { duration: 180 } }
+    Behavior on color { Tint {} }
 
     Rectangle {
         x: toggle.isOn ? toggle.width - width - toggle.gap : toggle.gap
@@ -19,6 +19,6 @@ Rectangle {
         height: toggle.height - 2 * toggle.gap
         radius: height / 2
         color: Style.knob
-        Behavior on x { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+        Behavior on x { Spring {} }
     }
 }

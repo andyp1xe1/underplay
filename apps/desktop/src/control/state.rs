@@ -6,7 +6,7 @@ use underplay::{Kind, Receiver, Source};
 
 use super::problem::{Problem, NO_ANSWER};
 use super::settings::{Setting, Settings};
-use super::updates::{Step, Version};
+use super::updates::{Check, Step, Version};
 use crate::platform::Outcome;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,22 +26,21 @@ pub struct State {
     /// Changed settings that are used from the next show on.
     pub waiting: Vec<Setting>,
     pub are_tvs_saved: bool,
-    pub update: Option<Update>,
+    pub update: Update,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Update {
-    pub version: Version,
-    pub stage: Stage,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Stage {
-    Ready,
+pub enum Update {
+    /// The application is updated by the system.
+    Elsewhere,
+    Checking,
+    Unknown,
+    Newest,
+    Ready(Version),
     /// In percent.
-    Downloading(u8),
-    Stopping,
-    Installing,
+    Downloading(Version, u8),
+    Stopping(Version),
+    Installing(Version),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,6 +95,7 @@ pub enum Request {
     Install,
     Set(Setting, bool),
     Forget,
+    Check,
     Update,
     StopUpdate,
 }
@@ -113,7 +113,7 @@ pub enum Event {
     Saved {
         are_tvs_saved: bool,
     },
-    Released(Version),
+    Checked(Check),
     Update(Step),
 }
 
@@ -140,7 +140,7 @@ pub enum Action {
     Fit,
     SaveSettings,
     Forget,
-    FindUpdate,
+    Check,
     FetchUpdate(Version),
     StopUpdate,
     InstallUpdate(Version),
@@ -155,7 +155,12 @@ pub struct Machine {
 }
 
 impl Machine {
-    pub fn new(mode: Mode, settings: Settings, are_drivers_missing: bool) -> Machine {
+    pub fn new(
+        mode: Mode,
+        settings: Settings,
+        are_drivers_missing: bool,
+        update: Update,
+    ) -> Machine {
         let drivers = match are_drivers_missing {
             true => Drivers::Missing,
             false => Drivers::Ready,
@@ -174,7 +179,7 @@ impl Machine {
                 settings,
                 waiting: Vec::new(),
                 are_tvs_saved: false,
-                update: None,
+                update,
             },
             used: None,
             is_asked: false,
@@ -211,9 +216,8 @@ impl Machine {
                 self.state.are_tvs_saved = are_tvs_saved;
                 None
             }
-            Event::Released(version) => {
-                let stage = Stage::Ready;
-                self.state.update.get_or_insert(Update { version, stage });
+            Event::Checked(check) => {
+                self.checked(check);
                 None
             }
             Event::Update(step) => self.update(step),
@@ -231,7 +235,7 @@ impl Machine {
                     {
                         self.show(name)
                     }
-                    Page::Settings if self.state.update.is_none() => Some(Action::FindUpdate),
+                    Page::Settings if self.can_check() => Some(Action::Check),
                     _ => None,
                 }
             }
@@ -264,15 +268,21 @@ impl Machine {
                 return fit.into_iter().chain([Action::SaveSettings]).collect();
             }
             Request::Forget => (!self.is_running()).then_some(Action::Forget),
-            Request::Update if self.is_running() => None,
-            Request::Update => {
-                let version = self.move_update(Stage::Ready, Stage::Downloading(0));
-                version.map(Action::FetchUpdate)
-            }
-            Request::StopUpdate => match self.stage() {
-                Some(stage @ Stage::Downloading(_)) => {
-                    let version = self.move_update(stage, Stage::Stopping);
-                    version.map(|_| Action::StopUpdate)
+            Request::Check => self.can_check().then(|| {
+                self.state.update = Update::Checking;
+                Action::Check
+            }),
+            Request::Update => match self.state.update {
+                Update::Ready(version) if !self.is_running() => {
+                    self.state.update = Update::Downloading(version, 0);
+                    Some(Action::FetchUpdate(version))
+                }
+                _ => None,
+            },
+            Request::StopUpdate => match self.state.update {
+                Update::Downloading(version, _) => {
+                    self.state.update = Update::Stopping(version);
+                    Some(Action::StopUpdate)
                 }
                 _ => None,
             },
@@ -285,35 +295,40 @@ impl Machine {
         self.state.waiting = used.map_or_else(Vec::new, |used| self.state.settings.waiting(used));
     }
 
-    fn stage(&self) -> Option<Stage> {
-        self.state.update.map(|update| update.stage)
+    fn can_check(&self) -> bool {
+        matches!(self.state.update, Update::Unknown | Update::Newest)
     }
 
-    fn move_update(&mut self, from: Stage, to: Stage) -> Option<Version> {
-        let update = self.state.update.as_mut()?;
-        (update.stage == from).then(|| {
-            update.stage = to;
-            update.version
-        })
+    fn checked(&mut self, check: Check) {
+        if self.can_check() || self.state.update == Update::Checking {
+            self.state.update = match check {
+                Check::Newer(version) => Update::Ready(version),
+                Check::Newest => Update::Newest,
+                Check::Failed => Update::Unknown,
+            };
+        }
     }
 
     fn update(&mut self, step: Step) -> Option<Action> {
-        let from = self.stage()?;
-        let is_downloading = matches!(from, Stage::Downloading(_));
+        let (Update::Downloading(version, _)
+        | Update::Stopping(version)
+        | Update::Installing(version)) = self.state.update
+        else {
+            return None;
+        };
+        let is_downloading = matches!(self.state.update, Update::Downloading(..));
         match step {
             Step::Percent(percent) if is_downloading => {
-                self.move_update(from, Stage::Downloading(percent));
+                self.state.update = Update::Downloading(version, percent);
             }
             Step::Percent(_) => {}
             Step::Fetched if is_downloading && !self.is_running() => {
-                let version = self.move_update(from, Stage::Installing);
-                return version.map(Action::InstallUpdate);
+                self.state.update = Update::Installing(version);
+                return Some(Action::InstallUpdate(version));
             }
-            Step::Fetched => {
-                self.move_update(from, Stage::Ready);
-            }
+            Step::Fetched => self.state.update = Update::Ready(version),
             Step::Ended(problem) => {
-                self.move_update(from, Stage::Ready);
+                self.state.update = Update::Ready(version);
                 if let Some(problem) = problem {
                     self.report(problem);
                 }
@@ -328,8 +343,8 @@ impl Machine {
 
     fn turn(&mut self, is_on: bool) -> Option<Action> {
         self.next = None;
-        let is_ready =
-            self.state.drivers == Drivers::Ready && self.stage() != Some(Stage::Installing);
+        let is_installing = matches!(self.state.update, Update::Installing(_));
+        let is_ready = self.state.drivers == Drivers::Ready && !is_installing;
         self.state.is_on = is_on && is_ready;
         match self.state.page.clone() {
             _ if !self.state.is_on => self.stop(),
@@ -489,7 +504,7 @@ mod tests {
     const SECOND: &str = "Classroom";
 
     fn machine() -> Machine {
-        let mut machine = Machine::new(Mode::Second, Settings::default(), false);
+        let mut machine = Machine::new(Mode::Second, Settings::default(), false, Update::Checking);
         let tv = |name: &str| Tv {
             name: name.to_owned(),
             kind: "TV",
@@ -644,7 +659,7 @@ mod tests {
 
     #[test]
     fn nothing_is_shown_without_drivers() {
-        let mut machine = Machine::new(Mode::Second, Settings::default(), true);
+        let mut machine = Machine::new(Mode::Second, Settings::default(), true, Update::Elsewhere);
         ask(&mut machine, Request::Turn(true));
         assert!(!machine.state().is_on);
         assert_eq!(ask(&mut machine, Request::Install), [Action::Install]);
@@ -705,17 +720,13 @@ mod tests {
 
     const NEW: Version = Version::new(0, 2, 0);
 
-    fn stage(machine: &Machine) -> Stage {
-        machine.state().update.unwrap().stage
-    }
-
     fn fetching(mut machine: Machine) -> Machine {
-        machine.handle(Event::Released(NEW));
-        assert_eq!(stage(&machine), Stage::Ready);
+        machine.handle(Event::Checked(Check::Newer(NEW)));
+        assert_eq!(machine.state().update, Update::Ready(NEW));
         let actions = ask(&mut machine, Request::Update);
         assert_eq!(actions, [Action::FetchUpdate(NEW)]);
         machine.handle(Event::Update(Step::Percent(40)));
-        assert_eq!(stage(&machine), Stage::Downloading(40));
+        assert_eq!(machine.state().update, Update::Downloading(NEW, 40));
         machine
     }
 
@@ -725,14 +736,14 @@ mod tests {
         assert_eq!(ask(&mut machine, Request::Update), []);
         let actions = machine.handle(Event::Update(Step::Fetched));
         assert_eq!(actions, [Action::InstallUpdate(NEW)]);
-        assert_eq!(stage(&machine), Stage::Installing);
+        assert_eq!(machine.state().update, Update::Installing(NEW));
         assert_eq!(ask(&mut machine, Request::StopUpdate), []);
         open(&mut machine, FIRST);
         assert_eq!(ask(&mut machine, Request::Turn(true)), []);
         assert!(!machine.state().is_on);
 
         machine.handle(Event::Update(Step::Ended(Some(NO_ANSWER))));
-        assert_eq!(stage(&machine), Stage::Ready);
+        assert_eq!(machine.state().update, Update::Ready(NEW));
         assert!(machine.state().problem.is_some());
     }
 
@@ -743,9 +754,9 @@ mod tests {
         assert_eq!(actions, [Action::StopUpdate]);
         assert_eq!(ask(&mut machine, Request::StopUpdate), []);
         machine.handle(Event::Update(Step::Percent(41)));
-        assert_eq!(stage(&machine), Stage::Stopping);
+        assert_eq!(machine.state().update, Update::Stopping(NEW));
         assert_eq!(machine.handle(Event::Update(Step::Ended(None))), []);
-        assert_eq!(stage(&machine), Stage::Ready);
+        assert_eq!(machine.state().update, Update::Ready(NEW));
         assert!(machine.state().problem.is_none());
     }
 
@@ -755,18 +766,32 @@ mod tests {
         open(&mut machine, FIRST);
         ask(&mut machine, Request::Turn(true));
         assert_eq!(machine.handle(Event::Update(Step::Fetched)), []);
-        assert_eq!(stage(&machine), Stage::Ready);
+        assert_eq!(machine.state().update, Update::Ready(NEW));
         assert_eq!(ask(&mut machine, Request::Update), []);
-        assert_eq!(stage(&machine), Stage::Ready);
+        assert_eq!(machine.state().update, Update::Ready(NEW));
     }
 
     #[test]
-    fn the_settings_look_for_an_update_until_there_is_one() {
+    fn only_a_check_tells_what_is_newest() {
         let mut machine = machine();
-        let settings = || Request::Open(Page::Settings);
-        assert_eq!(ask(&mut machine, settings()), [Action::FindUpdate]);
-        machine.handle(Event::Released(NEW));
-        assert_eq!(ask(&mut machine, settings()), []);
+        assert_eq!(ask(&mut machine, Request::Check), []);
+        for (check, update) in [
+            (Check::Failed, Update::Unknown),
+            (Check::Newest, Update::Newest),
+        ] {
+            machine.handle(Event::Checked(check));
+            assert_eq!(machine.state().update, update);
+            let settings = Request::Open(Page::Settings);
+            assert_eq!(ask(&mut machine, settings), [Action::Check]);
+            assert_eq!(machine.state().update, update);
+            assert_eq!(ask(&mut machine, Request::Check), [Action::Check]);
+            assert_eq!(machine.state().update, Update::Checking);
+        }
+        let mut machine = fetching(machine);
+        machine.handle(Event::Checked(Check::Newest));
+        assert_eq!(machine.state().update, Update::Downloading(NEW, 40));
+        let settings = Request::Open(Page::Settings);
+        assert_eq!(ask(&mut machine, settings), []);
     }
 
     #[test]

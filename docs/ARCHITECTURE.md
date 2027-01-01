@@ -143,8 +143,8 @@ On Windows, the application updates itself from the releases of the GitHub repos
 
 1. The application downloads the signature of the latest installer. The signature contains the version.
 2. After the user clicks Update, it downloads the installer of that version.
-3. It checks the signature with the key in `apps/desktop/src/control/updates/key.pub`, and that the signature names this
-   file and version.
+3. It checks the signature with the key in `apps/desktop/src/control/updates/key.pub`, and that the
+   signature names this file and version.
 4. It runs the installer, which replaces the application and opens it again.
 
 Installed copies accept only this key and this address, so changing either requires a release that is
@@ -186,8 +186,8 @@ You can test without a receiver:
   in `target/fake-tv`. The examples accept the address as receiver name. `cargo fake-tv <address>` listens
   on a network address of this computer.
 - `cargo run --features fake` in `apps/desktop` adds simulated receivers to the list. Set
-  `UNDERPLAY_DRIVERS=missing` to simulate missing drivers, and `UNDERPLAY_UPDATE=ready` to simulate a new
-  version.
+  `UNDERPLAY_DRIVERS=missing` to simulate missing drivers, and `UNDERPLAY_UPDATE=ready` or `none` to
+  simulate updates.
 
 Clippy and the tests enforce these rules:
 

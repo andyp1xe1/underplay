@@ -10,7 +10,6 @@ QtObject {
     readonly property color back: isDark ? "#242428" : "#f4f4f6"
     readonly property color raised: isDark ? "#303035" : "#ffffff"
     readonly property color raisedOver: isDark ? "#3a3a40" : "#ececef"
-    readonly property color overlay: isDark ? "#2c2c31" : "#fafafb"
     readonly property color shade: isDark ? "#a0000000" : "#66000000"
 
     readonly property color control: isDark ? "#3a3a40" : "#e2e2e7"
@@ -28,7 +27,6 @@ QtObject {
     readonly property color accentInk: luminance(accent) > 0.3 ? "#16181a" : "#ffffff"
     readonly property color bad: isDark ? "#ff7a70" : "#c4281c"
     readonly property color warn: isDark ? "#f0b45a" : "#9a5a00"
-
 
     function luminance(c: color): real {
         const linear = v => v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);

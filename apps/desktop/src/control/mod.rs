@@ -17,11 +17,11 @@ use underplay::{forget, show, Answer, CancellationToken, Code, End, Receiver, So
 use crate::platform::Outcome;
 use problem::explain;
 use state::{Action, Event, Machine, Progress};
-use updates::Version;
+use updates::Check;
 
 pub use problem::Problem;
 pub use settings::{Setting, Settings};
-pub use state::{Drivers, Mode, Page, Phase, Request, Stage, State, Tv};
+pub use state::{Drivers, Mode, Page, Phase, Request, State, Tv, Update};
 
 const SAVED_MODE: &str = "mode";
 const SAVED_SETTINGS: &str = "settings";
@@ -31,7 +31,7 @@ enum Message {
     Found(Vec<Receiver>),
     Step(Step),
     Installed(Outcome),
-    Released(Version),
+    Checked(Check),
     Update(updates::Step),
     Quit,
 }
@@ -67,8 +67,17 @@ pub fn start() -> (Control, States) {
     let (messages, queue) = channel();
     let (states, changes) = channel();
     let watching = CancellationToken::new();
+    let update = match updates::are_offered() {
+        true => Update::Checking,
+        false => Update::Elsewhere,
+    };
     let runner = Runner {
-        machine: Machine::new(saved_mode(), saved_settings(), drivers::are_missing()),
+        machine: Machine::new(
+            saved_mode(),
+            saved_settings(),
+            drivers::are_missing(),
+            update,
+        ),
         messages: messages.clone(),
         found: Vec::new(),
         tv: None,
@@ -77,7 +86,9 @@ pub fn start() -> (Control, States) {
     };
     let thread = std::thread::spawn(move || runner.run(queue, states));
     forward(devices::lists(&watching), &messages, Message::Found);
-    find_update(&messages);
+    if update == Update::Checking {
+        check(&messages);
+    }
     let control = Control {
         messages,
         watching,
@@ -128,7 +139,7 @@ impl Runner {
             }
             Message::Step(step) => self.step(step),
             Message::Installed(outcome) => Event::Installed(outcome),
-            Message::Released(version) => Event::Released(version),
+            Message::Checked(check) => Event::Checked(check),
             Message::Update(step) => Event::Update(step),
             Message::Quit => return None,
         })
@@ -204,7 +215,7 @@ impl Runner {
                 }
                 return Some(saved_tvs());
             }
-            Action::FindUpdate => find_update(&self.messages),
+            Action::Check => check(&self.messages),
             Action::FetchUpdate(version) => {
                 self.update = CancellationToken::new();
                 let steps = updates::fetch(version, self.update.clone());
@@ -258,9 +269,9 @@ fn forward<T: 'static>(
     });
 }
 
-fn find_update(messages: &Sender<Message>) {
-    let version = std::iter::once_with(updates::find).flatten();
-    forward(version, messages, Message::Released);
+fn check(messages: &Sender<Message>) {
+    let check = std::iter::once_with(updates::check);
+    forward(check, messages, Message::Checked);
 }
 
 fn saved_tvs() -> Event {

@@ -35,7 +35,7 @@ Item {
             color: isLit ? page.glow : "transparent"
             border.width: 2
             border.color: isLit ? page.glow : Style.quiet
-            Behavior on color { ColorAnimation { duration: 180 } }
+            Behavior on color { Tint {} }
             Rectangle {
                 x: 16
                 y: 15
@@ -44,8 +44,8 @@ Item {
                 radius: 6
                 color: page.glow
                 opacity: App.mode === "window" ? 1 : 0
-                Behavior on opacity { NumberAnimation { duration: 160 } }
-                Behavior on color { ColorAnimation { duration: 180 } }
+                Behavior on opacity { Fade {} }
+                Behavior on color { Tint {} }
             }
         }
         Rectangle {
@@ -53,7 +53,7 @@ Item {
             height: 88
             radius: 12
             color: page.glow
-            Behavior on color { ColorAnimation { duration: 220 } }
+            Behavior on color { Tint {} }
             Spinner {
                 anchors.centerIn: parent
                 ink: Style.ink

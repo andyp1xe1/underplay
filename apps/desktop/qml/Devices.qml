@@ -31,8 +31,8 @@ Item {
         spacing: 8
         Glyph {
             anchors.horizontalCenter: parent.horizontalCenter
-            scale: 1.8
-            height: 44
+            size: 1.8
+            height: 40
             kind: "TV"
         }
         Text {

@@ -1,12 +1,15 @@
 import QtQuick
 import underplay
 
-// Each row is [id, title, glyph, subtitle]. With `switched`, each has a switch, and those are on.
+// Each row is [id, title, glyph, subtitle]. With `switched`, each has a switch, and those are on. `opens`
+// is what a click leads to, "outside" for other programs and "more" for a dialog.
 ListView {
     id: list
     property string chosen
     property string active
     property var switched
+    property string opens
+    property color ink: Style.quiet
     property int rowHeight: 50
     signal picked(string id)
 
@@ -61,7 +64,7 @@ ListView {
                 x: 13
                 anchors.verticalCenter: parent.verticalCenter
                 kind: row.modelData[2]
-                ink: row.isChosen ? Style.ink : Style.quiet
+                ink: row.isChosen ? Style.ink : list.ink
             }
             Column {
                 x: row.inset
@@ -96,8 +99,50 @@ ListView {
                 anchors.verticalCenter: parent.verticalCenter
             }
             Canvas {
+                property color ink: Style.quiet
+                visible: list.opens !== ""
+                width: 16
+                height: 16
+                anchors.right: parent.right
+                anchors.rightMargin: 16
+                anchors.verticalCenter: parent.verticalCenter
+                onInkChanged: requestPaint()
+                onPaint: {
+                    const c = getContext("2d");
+                    c.reset();
+                    c.strokeStyle = ink;
+                    c.lineWidth = 1.7;
+                    c.lineCap = "round";
+                    c.lineJoin = "round";
+                    c.beginPath();
+                    if (list.opens === "more") {
+                        c.moveTo(7, 3);
+                        c.lineTo(12, 8);
+                        c.lineTo(7, 13);
+                        c.stroke();
+                        return;
+                    }
+                    c.moveTo(7, 2.5);
+                    c.lineTo(3.6, 2.5);
+                    c.arcTo(1.5, 2.5, 1.5, 4.6, 2.1);
+                    c.lineTo(1.5, 12.4);
+                    c.arcTo(1.5, 14.5, 3.6, 14.5, 2.1);
+                    c.lineTo(11.4, 14.5);
+                    c.arcTo(13.5, 14.5, 13.5, 12.4, 2.1);
+                    c.lineTo(13.5, 9);
+                    c.moveTo(7.5, 8.5);
+                    c.lineTo(14.5, 1.5);
+                    c.moveTo(10, 1.5);
+                    c.lineTo(14.5, 1.5);
+                    c.lineTo(14.5, 6);
+                    c.stroke();
+                }
+            }
+            Canvas {
                 property color ink: Style.accent
-                visible: row.isChosen
+                scale: row.isChosen ? 1 : 0
+                visible: scale > 0
+                Behavior on scale { Spring {} }
                 width: 16
                 height: 16
                 anchors.right: parent.right

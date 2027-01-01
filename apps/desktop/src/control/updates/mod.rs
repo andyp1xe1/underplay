@@ -42,23 +42,42 @@ pub enum Step {
     Ended(Option<Problem>),
 }
 
-/// The newest version, if it is newer than this one. Its signature is checked by `install`. Without
-/// one, what an earlier update has downloaded is removed.
-#[allow(clippy::disallowed_methods)]
-pub fn find() -> Option<Version> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Check {
+    Newer(Version),
+    Newest,
+    Failed,
+}
+
+/// Whether the application updates itself.
+pub fn are_offered() -> bool {
     #[cfg(feature = "fake")]
     if simulated::is_wanted() {
-        return Some(simulated::VERSION);
+        return true;
     }
-    let version = newest().filter(|version| Some(*version) > Version::named(VERSION));
-    if version.is_none() {
-        let _ = std::fs::remove_dir_all(folder());
+    platform::INSTALLER.is_some() && !REPOSITORY.is_empty() && !KEY.is_empty()
+}
+
+/// The signature of a newer version is checked by `install`. Without a newer one, what an earlier
+/// update has downloaded is removed.
+#[allow(clippy::disallowed_methods)]
+pub fn check() -> Check {
+    #[cfg(feature = "fake")]
+    if simulated::is_wanted() {
+        return simulated::check();
     }
-    version
+    let (Some(newest), Some(this)) = (newest(), Version::named(VERSION)) else {
+        return Check::Failed;
+    };
+    if newest > this {
+        return Check::Newer(newest);
+    }
+    let _ = std::fs::remove_dir_all(folder());
+    Check::Newest
 }
 
 fn newest() -> Option<Version> {
-    let file = platform::INSTALLER.filter(|_| !REPOSITORY.is_empty() && !KEY.is_empty())?;
+    let file = platform::INSTALLER?;
     let url = format!("{REPOSITORY}/releases/latest/download/{file}.minisig");
     let signature = platform::download(&url).and_then(read);
     let signature = signature.inspect_err(|e| eprintln!("{url}: {e}")).ok()?;

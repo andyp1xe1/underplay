@@ -1,6 +1,6 @@
-// Colours and dimming come from `Style`, and the look of buttons from `Tap`. QML takes a property
-// named like `onAccent` for a signal handler and leaves it at its default. Only `platform` asks which
-// system it runs on, and only `window` and `main` use Qt.
+// Colours and dimming come from `Style`, the look of buttons from `Tap`, and movement from `Spring`,
+// `Fade` and `Tint`. QML takes a property named like `onAccent` for a signal handler and leaves it at
+// its default. Only `platform` asks which system it runs on, and only `window` and `main` use Qt.
 
 use std::path::{Path, PathBuf};
 
@@ -8,6 +8,13 @@ const APP: &str = env!("CARGO_MANIFEST_DIR");
 const SYSTEMS: [&str; 4] = ["windows", "unix", "target_os", "target_family"];
 // Hides the console, and must be in the root of the crate.
 const NO_CONSOLE: &str = "windows_subsystem";
+const TIMED: [&str; 5] = [
+    "Spring.qml",
+    "Fade.qml",
+    "Tint.qml",
+    "Spinner.qml",
+    "Entry.qml",
+];
 const COLOUR_FUNCTIONS: [&str; 7] = [
     "Qt.rgba",
     "Qt.hsla",
@@ -36,6 +43,8 @@ fn problem_in_qml(file: &str, line: &str) -> Option<&'static str> {
         Some("belongs in Style")
     } else if file != "Tap.qml" && line.contains("hovered") {
         Some("belongs in Tap")
+    } else if !TIMED.contains(&file) && line.contains("duration:") {
+        Some("belongs in Spring, Fade or Tint")
     } else {
         None
     }
@@ -95,6 +104,7 @@ fn finds_problems() {
         "color: Qt.darker(Style.accent, 1.1)",
         "opacity: readOnly ? 0.55 : 1",
         "color: row.hovered ? a : b",
+        "Behavior on x { NumberAnimation { duration: 90 } }",
         "active: Qt.platform.os === \"windows\"",
     ] {
         assert!(problem_in_qml("Rows.qml", line).is_some(), "{line}");

@@ -5,6 +5,7 @@ Item {
     id: header
     signal dragged()
     signal closed()
+    signal asked()
     height: 52
 
     DragHandler {
@@ -14,9 +15,16 @@ Item {
     Round {
         x: 12
         anchors.verticalCenter: parent.verticalCenter
-        isMarked: App.page === "tvs" && App.update !== ""
+        isMarked: App.page === "tvs" && App.update === "ready"
         sign: App.page === "tvs" ? "settings" : "back"
         onClicked: App.page === "tvs" ? App.openSettings() : App.back()
+    }
+    Round {
+        visible: App.page === "tvs"
+        x: 48
+        anchors.verticalCenter: parent.verticalCenter
+        sign: "about"
+        onClicked: header.asked()
     }
     Text {
         anchors.centerIn: parent

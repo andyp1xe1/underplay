@@ -8,8 +8,10 @@ AbstractButton {
     property color rest: Style.control
     property color over: Style.controlOver
     property bool isDimmed: !enabled
+    property real press: down ? 0.96 : 1
     property color fill: enabled && (down || hovered || visualFocus) ? over : rest
     opacity: isDimmed ? Style.dimmed : 1
-    Behavior on opacity { NumberAnimation { duration: 160 } }
-    Behavior on fill { ColorAnimation { duration: 90 } }
+    Behavior on press { Spring {} }
+    Behavior on opacity { Fade {} }
+    Behavior on fill { Tint {} }
 }

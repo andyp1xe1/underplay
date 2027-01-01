@@ -5,15 +5,16 @@ Tap {
     id: push
     property bool isMain: false
     property bool isBusy: false
+    property bool isSmall: false
     readonly property color ink: isMain ? Style.accentInk : Style.ink
     enabled: !isBusy
     isDimmed: !enabled && !isBusy
     rest: isMain ? Style.accent : Style.control
     over: isMain ? Style.accentOver : Style.controlOver
-    implicitHeight: 38
-    leftPadding: isBusy ? 40 : 18
-    rightPadding: 18
-    font.pixelSize: 14
+    implicitHeight: isSmall ? 30 : 38
+    leftPadding: rightPadding + (isBusy ? 22 : 0)
+    rightPadding: isSmall ? 12 : 18
+    font.pixelSize: isSmall ? 13 : 14
     font.weight: Font.Medium
     contentItem: Text {
         text: push.text
@@ -25,10 +26,10 @@ Tap {
     background: Rectangle {
         radius: 9
         color: push.fill
-        scale: push.down ? 0.98 : 1
+        scale: push.press
         Spinner {
             visible: push.isBusy
-            x: 13
+            x: push.isSmall ? 7 : 13
             anchors.verticalCenter: parent.verticalCenter
             scale: 0.8
             ink: push.ink
