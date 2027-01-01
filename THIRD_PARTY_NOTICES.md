@@ -35,7 +35,7 @@ following projects.
 ## Luch
 
 - Source: <https://github.com/Luch-stream/luch-win>, commit `938a501` (2026-12-27)
-- License: GPL-3.0
+- License: GPL-3.0-or-later
 - Encoder events, driver workarounds and colour conversion adapted in
   `crates/underplay-encode/src/windows/`
 
