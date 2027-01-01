@@ -5,7 +5,7 @@
 //
 // An update is not installed while something is shown, because the installer ends the application.
 
-use underplay::{Kind, Receiver, Source, Virtual};
+use underplay::{Capability, Kind, Receiver, Source, Speaker};
 
 use super::problem::{Problem, NO_ANSWER, NO_DRIVERS};
 use super::settings::{Setting, Settings};
@@ -22,8 +22,8 @@ pub struct State {
     pub phase: Phase,
     /// With advice.
     pub problem: Option<(&'static str, String)>,
-    /// All until the system has answered.
-    pub supported: Vec<Virtual>,
+    /// Virtual devices until the system has answered.
+    pub supported: Vec<Capability>,
     pub drivers: Drivers,
     /// The user does not want to be reminded of them.
     pub are_drivers_hidden: bool,
@@ -124,8 +124,8 @@ pub enum Event {
     Found(Vec<Tv>),
     Progress(Progress),
     Ended(Option<Problem>),
-    Supported(Vec<Virtual>),
-    Installed(Outcome, Vec<Virtual>),
+    Supported(Vec<Capability>),
+    Installed(Outcome, Option<Vec<Capability>>),
     Saved { are_tvs_saved: bool },
     Checked(Check),
     Update(Step),
@@ -138,6 +138,7 @@ pub enum Progress {
     WrongCode,
     Choosing,
     Showing(Mode),
+    Speaker(Option<Speaker>),
     Interrupted,
     Problem(Problem),
     Other,
@@ -164,6 +165,8 @@ pub enum Action {
 pub struct Machine {
     state: State,
     used: Option<Settings>,
+    shown: Option<Mode>,
+    opens_with_pointer: bool,
     is_asked: bool,
     entered: Option<String>,
     next: Option<String>,
@@ -179,7 +182,7 @@ impl Machine {
                 mode: saved.mode,
                 phase: Phase::Idle,
                 problem: None,
-                supported: vec![Virtual::Screen, Virtual::Speaker],
+                supported: vec![Capability::VirtualScreen, Capability::VirtualSpeaker],
                 drivers,
                 are_drivers_hidden: saved.are_drivers_hidden,
                 is_on: false,
@@ -190,6 +193,8 @@ impl Machine {
                 update,
             },
             used: None,
+            shown: None,
+            opens_with_pointer: true,
             is_asked: false,
             entered: None,
             next: None,
@@ -215,7 +220,9 @@ impl Machine {
             }
             Event::Installed(outcome, supported) => {
                 self.state.drivers = Drivers::Missing;
-                self.support(supported);
+                if let Some(supported) = supported {
+                    self.support(supported);
+                }
                 if outcome == Outcome::Failed {
                     self.report(NO_DRIVERS);
                 }
@@ -282,7 +289,7 @@ impl Machine {
             Request::Set(setting, is_on) => {
                 self.state.settings.set(setting, is_on);
                 self.compare();
-                let is_used = setting.is_live() && self.is_running();
+                let is_used = setting.can_apply() && self.is_running();
                 let apply = is_used.then_some(Action::Apply(setting));
                 let save = Action::SaveSettings(self.state.settings.clone());
                 return apply.into_iter().chain([save]).collect();
@@ -312,14 +319,18 @@ impl Machine {
 
     fn compare(&mut self) {
         let used = self.used.as_ref();
-        self.state.waiting = used.map_or_else(Vec::new, |used| self.state.settings().waiting(used));
+        let supported = &self.state.supported;
+        self.state.waiting = used.map_or_else(Vec::new, |used| {
+            self.state.settings().waiting(used, supported)
+        });
     }
 
-    fn support(&mut self, supported: Vec<Virtual>) {
-        let is_complete = [Virtual::Screen, Virtual::Speaker]
+    fn support(&mut self, supported: Vec<Capability>) {
+        let is_complete = [Capability::VirtualScreen, Capability::VirtualSpeaker]
             .iter()
             .all(|device| supported.contains(device));
         self.state.supported = supported;
+        self.compare();
         self.state.drivers = match self.state.drivers {
             Drivers::Missing if is_complete => Drivers::Ready,
             Drivers::Ready if !is_complete => Drivers::Missing,
@@ -429,12 +440,30 @@ impl Machine {
                 Phase::Code
             }
             Progress::WrongCode => Phase::Wrong,
-            Progress::Choosing => Phase::Choosing,
+            Progress::Choosing => {
+                self.opens_with_pointer = self.state.settings().is_on(Setting::Pointer);
+                Phase::Choosing
+            }
             Progress::Interrupted => Phase::Interrupted,
             Progress::Showing(mode) => {
                 self.state.mode = mode;
+                if self.shown.replace(mode) != Some(mode) {
+                    if let Some(used) = &mut self.used {
+                        used.set(Setting::Pointer, self.opens_with_pointer);
+                    }
+                    self.compare();
+                }
                 Phase::Showing
             }
+            Progress::Speaker(Some(active)) => {
+                let is_virtual = active == Speaker::Virtual;
+                let has_changed = self.state.settings().is_on(Setting::Speaker) != is_virtual;
+                return (has_changed && self.state.can_set(Setting::Speaker)).then(|| {
+                    self.state.settings.set(Setting::Speaker, is_virtual);
+                    Action::SaveSettings(self.state.settings.clone())
+                });
+            }
+            Progress::Speaker(None) => return None,
             Progress::Problem(problem) => {
                 self.report(problem);
                 return None;
@@ -451,6 +480,7 @@ impl Machine {
         self.state.target = None;
         self.state.phase = Phase::Idle;
         self.used = None;
+        self.shown = None;
         self.compare();
         (self.is_asked, self.entered) = (false, None);
         match self.next.take() {
@@ -485,11 +515,11 @@ impl State {
     }
 
     fn can_show(&self, mode: Mode) -> bool {
-        mode != Mode::Second || self.supported.contains(&Virtual::Screen)
+        mode != Mode::Second || self.supported.contains(&Capability::VirtualScreen)
     }
 
     fn can_set(&self, setting: Setting) -> bool {
-        setting != Setting::Speaker || self.supported.contains(&Virtual::Speaker)
+        setting != Setting::Speaker || self.supported.contains(&Capability::VirtualSpeaker)
     }
 }
 
@@ -586,6 +616,7 @@ mod tests {
         let actions = ask(&mut machine, Request::Turn(true));
         assert_eq!(actions, [Action::Show(FIRST.to_owned(), Mode::Second)]);
         assert_eq!(machine.state().phase, Phase::Connecting);
+        step(&mut machine, Progress::Choosing);
         step(&mut machine, Progress::Showing(Mode::Second));
         assert_eq!(machine.state().phase, Phase::Showing);
         machine
@@ -709,12 +740,12 @@ mod tests {
     fn what_is_not_supported_is_not_used() {
         let mut machine = machine();
         open(&mut machine, FIRST);
-        machine.handle(Event::Supported(vec![Virtual::Speaker]));
+        machine.handle(Event::Supported(vec![Capability::VirtualSpeaker]));
         assert_eq!(machine.state().mode(), Mode::This);
         assert!(machine.state().settings().is_on(Setting::Speaker));
         assert_eq!(ask(&mut machine, Request::Choose(Mode::Second)), []);
 
-        machine.handle(Event::Supported(vec![Virtual::Screen]));
+        machine.handle(Event::Supported(vec![Capability::VirtualScreen]));
         assert_eq!(machine.state().mode(), Mode::Second);
         assert!(!machine.state().settings().is_on(Setting::Speaker));
         let set = Request::Set(Setting::Speaker, false);
@@ -726,14 +757,17 @@ mod tests {
         assert_eq!(ask(&mut machine, Request::Choose(Mode::Second)), []);
         end(&mut machine, None);
 
-        machine.handle(Event::Supported(vec![Virtual::Screen, Virtual::Speaker]));
+        machine.handle(Event::Supported(vec![
+            Capability::VirtualScreen,
+            Capability::VirtualSpeaker,
+        ]));
         assert_eq!(machine.state().mode(), Mode::Second);
         assert!(machine.state().settings().is_on(Setting::Speaker));
     }
 
     #[test]
     fn drivers_are_installed_when_nothing_is_shown() {
-        let all = || vec![Virtual::Screen, Virtual::Speaker];
+        let all = || vec![Capability::VirtualScreen, Capability::VirtualSpeaker];
         let mut machine = showing();
         machine.handle(Event::Supported(Vec::new()));
         assert_eq!(machine.state().drivers, Drivers::Missing);
@@ -741,7 +775,11 @@ mod tests {
         end(&mut machine, None);
         for (outcome, supported, drivers) in [
             (Outcome::Declined, Vec::new(), Drivers::Missing),
-            (Outcome::Failed, vec![Virtual::Screen], Drivers::Missing),
+            (
+                Outcome::Failed,
+                vec![Capability::VirtualScreen],
+                Drivers::Missing,
+            ),
             (Outcome::Installed, Vec::new(), Drivers::Missing),
             (Outcome::Installed, all(), Drivers::Ready),
         ] {
@@ -749,7 +787,7 @@ mod tests {
             assert_eq!(ask(&mut machine, Request::Install), []);
             assert_eq!(ask(&mut machine, Request::Turn(true)), []);
             assert!(!machine.state().is_on);
-            machine.handle(Event::Installed(outcome, supported));
+            machine.handle(Event::Installed(outcome, Some(supported)));
             assert_eq!(machine.state().drivers, drivers);
             let has_failed = outcome == Outcome::Failed;
             assert_eq!(machine.state().problem.is_some(), has_failed);
@@ -784,24 +822,69 @@ mod tests {
             Setting::Fill,
             Setting::BadNetwork,
         ];
-        for setting in all {
-            let mut machine = machine();
-            let is_on = !machine.state().settings().is_on(setting);
-            let actions = ask(&mut machine, Request::Set(setting, is_on));
-            assert!(matches!(actions[..], [Action::SaveSettings(_)]));
-            assert_eq!(machine.state().settings().is_on(setting), is_on);
+        for live_pointer in [false, true] {
+            let mut supported = vec![Capability::VirtualScreen, Capability::VirtualSpeaker];
+            if live_pointer {
+                supported.push(Capability::LivePointer);
+            }
+            for setting in all {
+                let mut machine = machine();
+                machine.handle(Event::Supported(supported.clone()));
+                let is_on = !machine.state().settings().is_on(setting);
+                let actions = ask(&mut machine, Request::Set(setting, is_on));
+                assert!(matches!(actions[..], [Action::SaveSettings(_)]));
+                assert_eq!(machine.state().settings().is_on(setting), is_on);
 
-            let mut machine = showing();
-            let actions = ask(&mut machine, Request::Set(setting, is_on));
-            let waits = machine.state().waiting.contains(&setting);
-            assert_eq!(actions.contains(&Action::Apply(setting)), setting.is_live());
-            assert_eq!(waits, !setting.is_live());
-            ask(&mut machine, Request::Set(setting, !is_on));
-            assert_eq!(machine.state().waiting, []);
-            ask(&mut machine, Request::Set(setting, is_on));
-            end(&mut machine, None);
-            assert_eq!(machine.state().waiting, []);
+                let mut machine = showing();
+                machine.handle(Event::Supported(supported.clone()));
+                let actions = ask(&mut machine, Request::Set(setting, is_on));
+                let waits = machine.state().waiting.contains(&setting);
+                assert_eq!(
+                    actions.contains(&Action::Apply(setting)),
+                    setting.can_apply()
+                );
+                assert_eq!(waits, !setting.is_live(&supported));
+                if setting == Setting::Pointer && !live_pointer {
+                    step(&mut machine, Progress::Showing(Mode::Second));
+                    assert_eq!(machine.state().waiting, [Setting::Pointer]);
+                    step(&mut machine, Progress::Choosing);
+                    step(&mut machine, Progress::Showing(Mode::Window));
+                    assert_eq!(machine.state().waiting, []);
+                    continue;
+                }
+                ask(&mut machine, Request::Set(setting, !is_on));
+                assert_eq!(machine.state().waiting, []);
+                ask(&mut machine, Request::Set(setting, is_on));
+                end(&mut machine, None);
+                assert_eq!(machine.state().waiting, []);
+            }
         }
+    }
+
+    #[test]
+    fn a_failed_speaker_switch_restores_the_active_speaker() {
+        let mut machine = showing();
+        assert_eq!(machine.state().settings().speaker(), Speaker::Virtual);
+        ask(&mut machine, Request::Set(Setting::Speaker, false));
+        assert_eq!(machine.state().settings().speaker(), Speaker::Existing);
+        let actions = step(&mut machine, Progress::Speaker(Some(Speaker::Virtual)));
+        assert_eq!(machine.state().phase, Phase::Showing);
+        assert_eq!(machine.state().settings().speaker(), Speaker::Virtual);
+        assert!(matches!(&actions[..], [Action::SaveSettings(s)] if s.is_on(Setting::Speaker)));
+        let actions = step(&mut machine, Progress::Speaker(Some(Speaker::Virtual)));
+        assert_eq!(actions, []);
+    }
+
+    #[test]
+    fn the_pointer_is_fixed_when_a_screen_opens() {
+        let mut machine = machine();
+        machine.handle(Event::Supported(vec![Capability::VirtualScreen]));
+        open(&mut machine, FIRST);
+        ask(&mut machine, Request::Turn(true));
+        step(&mut machine, Progress::Choosing);
+        ask(&mut machine, Request::Set(Setting::Pointer, false));
+        step(&mut machine, Progress::Showing(Mode::This));
+        assert_eq!(machine.state().waiting, [Setting::Pointer]);
     }
 
     #[test]

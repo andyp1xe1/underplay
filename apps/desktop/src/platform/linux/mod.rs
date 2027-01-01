@@ -21,8 +21,6 @@ pub const TRAY: &str = "";
 /// From the folder of the program.
 pub const LICENSES: &str = "../share/licenses/underplay";
 
-/// The desktop takes the pointer into the pictures or not when a capture starts.
-pub const IS_POINTER_LIVE: bool = false;
 pub const NEEDS_DRIVERS: bool = false;
 
 const NAME: &str = "/proc/sys/kernel/hostname";

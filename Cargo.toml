@@ -8,6 +8,14 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
 license = "GPL-3.0-or-later"
+repository = "https://github.com/andyp1xe1/underplay"
+
+[workspace.dependencies]
+underplay-encode = { path = "crates/underplay-encode", version = "0.1.0" }
+underplay-gpu = { path = "crates/underplay-gpu", version = "0.1.0" }
+underplay-send = { path = "crates/underplay-send", version = "0.1.0" }
+underplay-source = { path = "crates/underplay-source", version = "0.1.0" }
+underplay-storage = { path = "crates/underplay-storage", version = "0.1.0" }
 
 [workspace.lints.rust]
 missing_docs = "deny"

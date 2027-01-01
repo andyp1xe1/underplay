@@ -8,7 +8,8 @@ use crate::{Error, Result};
 /// Pictures and sound of the application, for [`Source::App`](crate::Source::App). Made by
 /// [`from_app`].
 pub struct App {
-    plug: Arc<Plug>,
+    video: Arc<Mutex<VideoOutlet>>,
+    sound: Arc<Mutex<SoundOutlet>>,
 }
 
 pub(crate) type Pcm = (Vec<[i16; 2]>, Instant);
@@ -18,18 +19,20 @@ pub(crate) enum Heard {
     App(Pcm),
 }
 
-enum Outlet {
+enum VideoOutlet {
     Waiting(Picture),
-    Connected(Encoder, mpsc::Sender<Heard>),
+    Connected(Encoder),
     Ended,
 }
 
-struct Plug(Mutex<Outlet>);
+enum SoundOutlet {
+    Waiting,
+    Connected(mpsc::Sender<Heard>),
+    Ended,
+}
 
-impl Plug {
-    fn outlet(&self) -> MutexGuard<'_, Outlet> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
-    }
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 struct Picture {
@@ -65,17 +68,20 @@ impl App {
         sound: mpsc::Sender<Heard>,
         now: Instant,
     ) -> Result<()> {
-        let mut outlet = self.plug.outlet();
-        if let Outlet::Waiting(picture) = &*outlet {
+        let mut video = lock(&self.video);
+        if let VideoOutlet::Waiting(picture) = &*video {
             encoder.push(&picture.frame(), now)?;
         }
-        *outlet = Outlet::Connected(encoder, sound);
+        *video = VideoOutlet::Connected(encoder);
+        drop(video);
+        *lock(&self.sound) = SoundOutlet::Connected(sound);
         Ok(())
     }
 
     pub(crate) fn disconnect(&self) -> Option<Encoder> {
-        match std::mem::replace(&mut *self.plug.outlet(), Outlet::Ended) {
-            Outlet::Connected(encoder, _) => Some(encoder),
+        *lock(&self.sound) = SoundOutlet::Ended;
+        match std::mem::replace(&mut *lock(&self.video), VideoOutlet::Ended) {
+            VideoOutlet::Connected(encoder) => Some(encoder),
             _ => None,
         }
     }
@@ -88,7 +94,7 @@ impl Drop for App {
 }
 
 /// Takes the pictures of an application. Made by [`from_app`].
-pub struct AppVideo(Arc<Plug>);
+pub struct AppVideo(Arc<Mutex<VideoOutlet>>);
 
 impl AppVideo {
     /// Shows a picture that was made at `time`. It stays until the next one.
@@ -99,10 +105,10 @@ impl AppVideo {
     ///
     /// [`Error::NotShown`] if something else is shown now, or the show has ended.
     pub fn push(&mut self, frame: &Frame<'_>, time: Instant) -> Result<()> {
-        match &mut *self.0.outlet() {
-            Outlet::Waiting(picture) => *picture = Picture::copy(frame),
-            Outlet::Connected(encoder, _) => encoder.push(frame, time)?,
-            Outlet::Ended => return Err(Error::NotShown),
+        match &mut *lock(&self.0) {
+            VideoOutlet::Waiting(picture) => *picture = Picture::copy(frame),
+            VideoOutlet::Connected(encoder) => encoder.push(frame, time)?,
+            VideoOutlet::Ended => return Err(Error::NotShown),
         }
         Ok(())
     }
@@ -113,8 +119,8 @@ impl AppVideo {
     ///
     /// Like [`AppVideo::push`], and if the picture was not made for [`AppVideo::gpu`].
     pub fn push_gpu(&mut self, picture: GpuPicture) -> Result<()> {
-        match &mut *self.0.outlet() {
-            Outlet::Connected(encoder, _) => Ok(encoder.push_gpu(picture)?),
+        match &mut *lock(&self.0) {
+            VideoOutlet::Connected(encoder) => Ok(encoder.push_gpu(picture)?),
             _ => Err(Error::NotShown),
         }
     }
@@ -125,15 +131,15 @@ impl AppVideo {
     ///
     /// [`Error::NotShown`] until the receiver is connected.
     pub fn gpu(&self) -> Result<Gpu> {
-        match &*self.0.outlet() {
-            Outlet::Connected(encoder, _) => Ok(encoder.gpu()?),
+        match &*lock(&self.0) {
+            VideoOutlet::Connected(encoder) => Ok(encoder.gpu()?),
             _ => Err(Error::NotShown),
         }
     }
 }
 
 /// Takes the sound of an application. Made by [`from_app`].
-pub struct AppSound(Arc<Plug>);
+pub struct AppSound(Arc<Mutex<SoundOutlet>>);
 
 impl AppSound {
     /// Plays 44.1 kHz sound, each sample a left and a right value, that was made at `time`.
@@ -145,13 +151,13 @@ impl AppSound {
     ///
     /// [`Error::NotShown`] if something else is shown now, or the show has ended.
     pub fn push(&mut self, samples: &[[i16; 2]], time: Instant) -> Result<()> {
-        match &*self.0.outlet() {
-            Outlet::Waiting(_) => Ok(()),
-            Outlet::Connected(_, sound) => {
+        match &*lock(&self.0) {
+            SoundOutlet::Waiting => Ok(()),
+            SoundOutlet::Connected(sound) => {
                 let sent = sound.send(Heard::App((samples.to_vec(), time)));
                 sent.map_err(|_| Error::NotShown)
             }
-            Outlet::Ended => Err(Error::NotShown),
+            SoundOutlet::Ended => Err(Error::NotShown),
         }
     }
 }
@@ -161,9 +167,13 @@ impl AppSound {
 /// `first` is shown until [`AppVideo::push`] is used. [`AppSound`] can be dropped if the application
 /// has no sound.
 pub fn from_app(first: &Frame<'_>) -> (App, AppVideo, AppSound) {
-    let plug = Arc::new(Plug(Mutex::new(Outlet::Waiting(Picture::copy(first)))));
-    let app = App { plug: plug.clone() };
-    (app, AppVideo(plug.clone()), AppSound(plug))
+    let video = Arc::new(Mutex::new(VideoOutlet::Waiting(Picture::copy(first))));
+    let sound = Arc::new(Mutex::new(SoundOutlet::Waiting));
+    let app = App {
+        video: video.clone(),
+        sound: sound.clone(),
+    };
+    (app, AppVideo(video), AppSound(sound))
 }
 
 #[cfg(test)]
@@ -179,7 +189,10 @@ mod tests {
         let now = Instant::now();
         let pushed = video.push(&Frame::new(&newer, 16, 16, Format::Bgra), now);
         assert_eq!(pushed, Ok(()));
-        assert!(matches!(&*video.0.outlet(), Outlet::Waiting(p) if p.data == newer));
+        assert!(matches!(
+            &*lock(&video.0),
+            VideoOutlet::Waiting(p) if p.data == newer
+        ));
         assert!(matches!(video.gpu(), Err(Error::NotShown)));
         assert_eq!(sound.push(&[[0; 2]; 10], now), Ok(()));
         drop(app);

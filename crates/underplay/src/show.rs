@@ -5,16 +5,15 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use underplay_encode::{start, Control, Encoded, Encoder, Fit, Format, Frame, Gpu};
-use underplay_send::{connect, CancellationToken, Event, Receiver, Session, StopReason, Video};
+use underplay_send::{
+    connect, CancellationToken, Event, Memory, Receiver, Session, StopReason, Storage, Video,
+};
 use underplay_source::{self as source, OpenScreen, OpenSpeaker, Pictures, ScreenOptions, Sound};
-use underplay_storage::{Directory, Memory, Storage};
 
 use crate::app::{App, Heard};
 use crate::plan::{Action, Finish, Plan};
 use crate::{End, Error, Kind, Result, Source, Speaker, Step};
 
-const MAX_SIZE: (u32, u32) = (1920, 1080);
-const MAX_FPS: u32 = 60;
 const PERMISSION: &str = "screen";
 // The speaker is not heard for this long after sound of the application.
 const APP_SOUND_LASTS: Duration = Duration::from_millis(500);
@@ -24,8 +23,11 @@ const APP_SOUND_LASTS: Duration = Duration::from_millis(500);
 pub struct Options {
     /// Name of this computer, shown by the receiver.
     pub name: String,
-    /// Keeps the keys of paired receivers, including a private key, and the desktop's permission for
-    /// a virtual screen.
+    /// Keeps the keys of paired receivers as `pairings`, including a private key, and the desktop's
+    /// permission for a virtual screen as `screen`.
+    ///
+    /// Default: [`Memory`], so the receiver and the desktop may ask again in every process. Use
+    /// [`Directory::for_app`](crate::Directory::for_app) with the name of the application to save them.
     pub storage: Arc<dyn Storage>,
     /// How a source of another shape than the receiver is fitted. Changed by [`Tv::set_fit`].
     pub fit: Fit,
@@ -41,6 +43,10 @@ pub struct Options {
     pub reconnect_for: Duration,
     /// Initial and maximum video bitrate.
     pub bitrate_kbps: u32,
+    /// Maximum width and height of the video in pixels. It is not larger than the receiver's screen.
+    pub max_size: (u32, u32),
+    /// Maximum frame rate of the video, up to 60.
+    pub max_fps: u32,
     /// Ends the show, like dropping [`Tv`].
     pub cancel: CancellationToken,
 }
@@ -49,16 +55,15 @@ impl Default for Options {
     fn default() -> Options {
         Options {
             name: "Underplay".into(),
-            storage: match Directory::for_app("underplay") {
-                Some(directory) => Arc::new(directory),
-                None => Arc::new(Memory::default()),
-            },
+            storage: Arc::new(Memory::default()),
             fit: Fit::Whole,
             pointer: true,
             speaker: Speaker::default(),
             delay: None,
             reconnect_for: Duration::from_secs(60),
             bitrate_kbps: 10_000,
+            max_size: (1920, 1080),
+            max_fps: 60,
             cancel: CancellationToken::new(),
         }
     }
@@ -103,7 +108,8 @@ impl Tv {
         let _ = self.signals.send(Signal::Speaker(speaker));
     }
 
-    /// Shows or hides the mouse pointer. On Linux, this applies to the next source.
+    /// Shows or hides the mouse pointer. Unless [`supported`](crate::supported) includes
+    /// [`Capability::LivePointer`](crate::Capability::LivePointer), this applies to the next source.
     pub fn set_pointer(&self, is_shown: bool) {
         let _ = self.signals.send(Signal::Pointer(is_shown));
     }
@@ -164,7 +170,6 @@ pub fn show(receiver: &Receiver, source: Source, options: Options) -> Result<(Tv
     )?;
     let (signals, received) = mpsc::channel();
     let (output, shown) = mpsc::channel();
-    let _ = signals.send(Signal::Change(source));
     let size = Arc::new(OnceLock::new());
     let run = Run {
         name: receiver.name(),
@@ -172,13 +177,15 @@ pub fn show(receiver: &Receiver, source: Source, options: Options) -> Result<(Tv
         fit: options.fit,
         pointer: options.pointer,
         speaker: options.speaker,
+        max_size: options.max_size,
+        max_fps: options.max_fps,
         size: size.clone(),
         stopped: stopped.clone(),
         ended,
         signals: signals.clone(),
         output,
     };
-    let thread = spawn(move || run.all(steps, received));
+    let thread = spawn(move || run.all(steps, received, source));
     let tv = Tv {
         signals,
         size,
@@ -204,6 +211,8 @@ struct Run {
     fit: Fit,
     pointer: bool,
     speaker: Speaker,
+    max_size: (u32, u32),
+    max_fps: u32,
     size: Arc<OnceLock<(u32, u32)>>,
     stopped: CancellationToken,
     ended: CancellationToken,
@@ -216,10 +225,10 @@ impl Run {
         let _ = self.output.send(step);
     }
 
-    fn all(self, steps: underplay_send::Connecting, signals: Queue<Signal>) {
+    fn all(self, steps: underplay_send::Connecting, signals: Queue<Signal>, source: Source) {
         let output = self.output.clone();
         let (stopped, ended) = (self.stopped.clone(), self.ended.clone());
-        let end = self.connected(steps, signals);
+        let end = self.connected(steps, signals, source);
         ended.cancel();
         let _ = output.send(Step::Ended(match end {
             _ if stopped.is_cancelled() => End::Stopped,
@@ -228,7 +237,12 @@ impl Run {
         }));
     }
 
-    fn connected(self, steps: underplay_send::Connecting, signals: Queue<Signal>) -> Result<End> {
+    fn connected(
+        self,
+        steps: underplay_send::Connecting,
+        signals: Queue<Signal>,
+        source: Source,
+    ) -> Result<End> {
         for step in steps {
             match step {
                 underplay_send::Step::AwaitingApproval => self.step(Step::AwaitingApproval),
@@ -236,7 +250,7 @@ impl Run {
                 underplay_send::Step::WrongCode => self.step(Step::WrongCode),
                 underplay_send::Step::Failed(error) => return Err(error.into()),
                 underplay_send::Step::Connected(session, video, sound) => {
-                    return self.stream(session, video, sound, signals);
+                    return self.stream(session, video, sound, signals, source);
                 }
                 _ => {}
             }
@@ -245,15 +259,25 @@ impl Run {
     }
 
     fn stream(
-        self,
+        mut self,
         session: Session,
         video: Video,
         sound: underplay_send::Sound,
         signals: Queue<Signal>,
+        mut source: Source,
     ) -> Result<End> {
+        while let Ok(signal) = signals.try_recv() {
+            match signal {
+                Signal::Change(newer) => source = newer,
+                Signal::Fit(fit) => self.fit = fit,
+                Signal::Speaker(speaker) => self.speaker = speaker,
+                Signal::Pointer(pointer) => self.pointer = pointer,
+                _ => {}
+            }
+        }
         let format = video.format();
-        let size = within((format.width, format.height), MAX_SIZE);
-        let fps = format.max_fps.min(MAX_FPS);
+        let size = within((format.width, format.height), self.max_size);
+        let fps = format.max_fps.min(self.max_fps.max(1));
         let (encoder, control, encoded) = start(underplay_encode::Options {
             width: size.0,
             height: size.1,
@@ -291,7 +315,11 @@ impl Run {
             speaker: None,
         };
         stage.set_speaker(speaker);
-        let end = stage.run(signals);
+        let end = match stage.change(source) {
+            Ok(Some(end)) => Ok(end),
+            Ok(None) => stage.run(signals),
+            Err(error) => Err(error),
+        };
         ended.cancel();
         drop(stage);
         for thread in threads {
@@ -398,6 +426,21 @@ impl Drop for Opening {
     }
 }
 
+struct ActiveSpeaker {
+    kind: Speaker,
+    open: Option<OpenSpeaker>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for ActiveSpeaker {
+    fn drop(&mut self) {
+        drop(self.open.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 struct Stage {
     run: Run,
     gpu: Gpu,
@@ -412,40 +455,62 @@ struct Stage {
     refusal: Option<source::Error>,
     app: Option<App>,
     live: Option<Live>,
-    speaker: Option<(Speaker, OpenSpeaker)>,
+    speaker: Option<ActiveSpeaker>,
 }
 
 impl Stage {
     fn set_speaker(&mut self, speaker: Speaker) {
-        if self.speaker.as_ref().is_some_and(|open| open.0 == speaker) {
+        if self
+            .speaker
+            .as_ref()
+            .is_some_and(|open| open.kind == speaker)
+        {
             return;
         }
         match self.run.open_speaker(speaker) {
             Ok((open, sound)) => {
-                self.speaker = Some((speaker, open));
+                self.speaker = None;
                 let (from, heard) = (now(), self.heard.clone());
-                spawn(move || listen(sound, from, &heard));
+                let thread = spawn(move || listen(sound, from, &heard));
+                self.speaker = Some(ActiveSpeaker {
+                    kind: speaker,
+                    open: Some(open),
+                    thread: Some(thread),
+                });
+                self.run.step(Step::Speaker(Some(speaker)));
             }
-            Err(error) => self.run.step(Step::Problem(Error::Speaker(error))),
+            Err(error) => {
+                self.run.step(Step::Problem(Error::Speaker(error)));
+                let active = self.speaker.as_ref().map(|open| open.kind);
+                self.run.step(Step::Speaker(active));
+            }
         }
     }
 
     fn set_pointer(&mut self, is_shown: bool) {
         self.run.pointer = is_shown;
         if let Some(Live::Capture(screen, _)) = &self.live {
-            screen.set_cursor(is_shown);
+            screen.set_pointer(is_shown);
         }
+    }
+
+    fn change(&mut self, source: Source) -> Result<Option<End>> {
+        let kind = source.kind();
+        if let Source::App(app) = source {
+            self.app = Some(app);
+        }
+        let actions = self.plan.change(kind);
+        self.perform(actions)
     }
 
     fn run(&mut self, signals: Queue<Signal>) -> Result<End> {
         for signal in signals {
             let actions = match signal {
                 Signal::Change(source) => {
-                    let kind = source.kind();
-                    if let Source::App(app) = source {
-                        self.app = Some(app);
+                    if let Some(end) = self.change(source)? {
+                        return Ok(end);
                     }
-                    self.plan.change(kind)
+                    continue;
                 }
                 Signal::Fit(fit) => {
                     self.control.set_fit(fit);
@@ -546,7 +611,7 @@ impl Stage {
         let signals = self.run.signals.clone();
         let mut options = ScreenOptions {
             fps: self.fps,
-            shows_cursor: self.run.pointer,
+            pointer: self.run.pointer,
             cancel: cancel.clone(),
             ..ScreenOptions::new(self.gpu.clone())
         };
@@ -583,7 +648,7 @@ impl Stage {
             return Ok(());
         }
         let (screen, pictures) = self.opened.take().ok_or(Error::NotShown)?;
-        screen.set_cursor(self.run.pointer);
+        screen.set_pointer(self.run.pointer);
         let signals = self.run.signals.clone();
         let pictures = spawn(move || {
             let result = pictures.into_iter().try_for_each(|p| encoder.push_gpu(p));
@@ -694,7 +759,7 @@ mod tests {
 
     #[test]
     fn keeps_the_shape_of_the_receiver() {
-        let limited = |size| within(size, MAX_SIZE);
+        let limited = |size| within(size, Options::default().max_size);
         assert_eq!(limited((1920, 1080)), (1920, 1080));
         assert_eq!(limited((3840, 2160)), (1920, 1080));
         assert_eq!(limited((1280, 720)), (1280, 720));

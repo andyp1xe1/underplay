@@ -12,11 +12,12 @@
 #![allow(clippy::disallowed_methods)]
 
 use std::io::{BufRead, BufReader, Read, Write};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use underplay_send::{
-    connect, discover, find, CancellationToken, Connecting, Event, Options, Receiver, Sent,
-    Session, Sound, Step, Video,
+    connect, discover, find, CancellationToken, Connecting, Directory, Event, Options, Receiver,
+    Sent, Session, Sound, Step, Video,
 };
 
 struct Log;
@@ -102,6 +103,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let options = Options {
+        storage: Arc::new(
+            Directory::for_app("underplay-examples").ok_or("no configuration directory")?,
+        ),
         cancel,
         ..Options::default()
     };

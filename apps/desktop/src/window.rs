@@ -109,7 +109,7 @@ use std::pin::Pin;
 
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QList, QString, QStringList, QUrl, QVariant};
-use underplay::Virtual;
+use underplay::Capability;
 
 use crate::control::{
     devices, start, Control, Drivers, Mode, Page, Phase, Request, Setting, State, Tv, Update,
@@ -245,7 +245,7 @@ impl bridge::App {
             .set_target(state.target.unwrap_or_default().into());
         self.as_mut().set_is_pin(state.is_pin);
         self.as_mut().set_is_on(state.is_on);
-        let supported = state.supported.into_iter().map(device);
+        let supported = state.supported.into_iter().map(capability);
         self.as_mut().set_supported(texts(supported));
         self.as_mut()
             .set_are_drivers_hidden(state.are_drivers_hidden);
@@ -391,10 +391,11 @@ fn phase(phase: Phase) -> &'static str {
     }
 }
 
-fn device(device: Virtual) -> &'static str {
-    match device {
-        Virtual::Screen => "screen",
-        Virtual::Speaker => "speaker",
+fn capability(capability: Capability) -> &'static str {
+    match capability {
+        Capability::VirtualScreen => "screen",
+        Capability::VirtualSpeaker => "speaker",
+        Capability::LivePointer => "pointer",
         _ => "",
     }
 }

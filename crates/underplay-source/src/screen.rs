@@ -34,7 +34,7 @@ pub struct ScreenOptions {
     /// Maximum frame rate.
     pub fps: u32,
     /// Includes the mouse pointer in the pictures.
-    pub shows_cursor: bool,
+    pub pointer: bool,
     /// [`OpenScreen::remembered`] of an earlier use of the same kind of [`Screen`]. The user is not
     /// asked again if it is still valid.
     pub remembered: Option<String>,
@@ -48,7 +48,7 @@ impl ScreenOptions {
         ScreenOptions {
             gpu,
             fps: 60,
-            shows_cursor: true,
+            pointer: true,
             remembered: None,
             cancel: CancellationToken::new(),
         }
@@ -58,7 +58,7 @@ impl ScreenOptions {
 /// [`Screen`] in use. Dropping it ends the pictures and removes a virtual screen.
 pub struct OpenScreen {
     remembered: Option<String>,
-    cursor: watch::Sender<bool>,
+    pointer: watch::Sender<bool>,
     cancel: CancellationToken,
     thread: Option<JoinHandle<()>>,
 }
@@ -70,10 +70,10 @@ impl OpenScreen {
         self.remembered.as_deref()
     }
 
-    /// Changes [`ScreenOptions::shows_cursor`]. Does nothing on Linux, where the desktop does not
-    /// allow it after the screen was opened.
-    pub fn set_cursor(&self, is_shown: bool) {
-        self.cursor.send_replace(is_shown);
+    /// Changes [`ScreenOptions::pointer`]. Does nothing unless [`supported`](crate::supported)
+    /// includes [`Capability::LivePointer`](crate::Capability::LivePointer).
+    pub fn set_pointer(&self, is_shown: bool) {
+        self.pointer.send_replace(is_shown);
     }
 }
 
@@ -124,7 +124,7 @@ impl Iterator for Pictures {
 pub fn screen(screen: Screen, options: ScreenOptions) -> Result<(OpenScreen, Pictures)> {
     let cancel = options.cancel.child_token();
     let runtime = runtime()?;
-    let (cursor, shows_cursor) = watch::channel(options.shows_cursor);
+    let (pointer, shows_pointer) = watch::channel(options.pointer);
     let (wants, wanted) = unbounded_channel();
     let (output, pictures) = mpsc::channel();
     let (ready, started) = mpsc::channel();
@@ -135,7 +135,7 @@ pub fn screen(screen: Screen, options: ScreenOptions) -> Result<(OpenScreen, Pic
             options,
             &cancelled,
             wanted,
-            shows_cursor,
+            shows_pointer,
             output,
             &ready,
         );
@@ -150,7 +150,7 @@ pub fn screen(screen: Screen, options: ScreenOptions) -> Result<(OpenScreen, Pic
         .map_err(|e| Error::Failed(format!("cannot start a thread: {e}")))?;
     let mut open = OpenScreen {
         remembered: None,
-        cursor,
+        pointer,
         cancel,
         thread: Some(thread),
     };
@@ -172,7 +172,9 @@ mod tests {
     #[test]
     #[ignore]
     fn the_desktop_tells_what_it_supports() {
-        assert!(crate::supported().contains(&crate::Virtual::Screen));
+        assert!(crate::supported()
+            .unwrap()
+            .contains(&crate::Capability::VirtualScreen));
     }
 
     #[test]

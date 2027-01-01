@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
-use underplay::{paired, watch, CancellationToken, Options, Receiver};
-use underplay_storage::{Directory, Memory, Storage};
+use underplay::{paired, watch, CancellationToken, Directory, Memory, Options, Receiver, Storage};
 
 use super::settings::Settings;
 use crate::platform;
@@ -37,8 +36,14 @@ pub fn are_saved() -> bool {
 
 pub fn lists(cancel: &CancellationToken) -> impl Iterator<Item = Vec<Receiver>> {
     let simulated = simulated();
-    let lists = watch(cancel).into_iter().flatten();
-    lists.map(move |mut found| {
+    let lists = match watch(cancel) {
+        Ok(lists) => Some(lists),
+        Err(error) => {
+            eprintln!("{error}");
+            None
+        }
+    };
+    lists.into_iter().flatten().map(move |mut found| {
         found.extend(simulated.iter().cloned());
         found
     })

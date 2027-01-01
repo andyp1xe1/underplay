@@ -20,13 +20,15 @@ mod virtual_screen;
 #[allow(unsafe_code)]
 mod virtual_speaker;
 
-pub(crate) fn supported() -> Vec<crate::Virtual> {
-    let all: &[(crate::Virtual, windows::core::GUID)] = &[
+pub(crate) fn supported() -> crate::Result<Vec<crate::Capability>> {
+    let drivers: &[(crate::Capability, windows::core::GUID)] = &[
         #[cfg(feature = "screen")]
-        (crate::Virtual::Screen, virtual_screen::DRIVER),
+        (crate::Capability::VirtualScreen, virtual_screen::DRIVER),
         #[cfg(feature = "speaker")]
-        (crate::Virtual::Speaker, virtual_speaker::DRIVER),
+        (crate::Capability::VirtualSpeaker, virtual_speaker::DRIVER),
     ];
-    let supported = all.iter().filter(|(_, id)| driver::path(id).is_some());
-    supported.map(|(device, _)| *device).collect()
+    let installed = drivers.iter().filter(|(_, id)| driver::path(id).is_some());
+    let installed = installed.map(|(capability, _)| *capability);
+    let pointer = cfg!(feature = "screen").then_some(crate::Capability::LivePointer);
+    Ok(installed.chain(pointer).collect())
 }

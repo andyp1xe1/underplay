@@ -5,13 +5,16 @@ pub(crate) mod screen;
 #[cfg(feature = "speaker")]
 pub(crate) mod speaker;
 
-pub(crate) fn supported() -> Vec<crate::Virtual> {
-    let all: &[(crate::Virtual, bool)] = &[
+pub(crate) fn supported() -> crate::Result<Vec<crate::Capability>> {
+    let all: &[(crate::Capability, bool)] = &[
         #[cfg(feature = "screen")]
-        (crate::Virtual::Screen, screen::is_virtual_supported()),
+        (
+            crate::Capability::VirtualScreen,
+            screen::is_virtual_supported()?,
+        ),
         #[cfg(feature = "speaker")]
-        (crate::Virtual::Speaker, speaker::is_supported()),
+        (crate::Capability::VirtualSpeaker, speaker::is_supported()),
     ];
     let supported = all.iter().filter(|(_, is_supported)| *is_supported);
-    supported.map(|(device, _)| *device).collect()
+    Ok(supported.map(|(capability, _)| *capability).collect())
 }

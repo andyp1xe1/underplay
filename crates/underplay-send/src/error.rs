@@ -15,7 +15,7 @@ pub enum ErrorKind {
     /// The receiver refuses pairing, usually after too many wrong codes.
     WrongCode,
     /// Cancelled with a [`CancellationToken`](crate::CancellationToken), or
-    /// [`Prompts::enter_code`](crate::Prompts::enter_code) returned `None`.
+    /// [`Answer`](crate::Answer) was dropped without a code.
     Cancelled,
     /// Refused by the receiver's access settings.
     NotAllowed,

@@ -1,11 +1,14 @@
 //! Shows a screen, a window or an application's own pictures on an AirPlay receiver.
 //!
 //! ```no_run
+//! use std::sync::Arc;
 //! use std::time::Duration;
-//! use underplay::{find, show, CancellationToken, Options, Source, Step};
+//! use underplay::{find, show, CancellationToken, Directory, Options, Source, Step};
 //!
 //! let receiver = find("Living Room", Duration::from_secs(10), &CancellationToken::new())?;
-//! let (tv, steps) = show(&receiver, Source::Virtual, Options::default())?;
+//! let storage = Arc::new(Directory::for_app("my-app").ok_or("no configuration directory")?);
+//! let options = Options { storage, ..Options::default() }; // keeps the pairing
+//! let (tv, steps) = show(&receiver, Source::Virtual, options)?;
 //! for step in steps {
 //!     match step {
 //!         Step::AwaitingApproval => println!("If the receiver asks, accept the connection."),
@@ -21,13 +24,13 @@
 //!     }
 //! }
 //! # drop(tv);
-//! # Ok::<(), underplay::Error>(())
+//! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
 //! Something is shown as long as the show lasts: there is no connection without a source, and a
 //! source ends only when it is replaced. The receiver is a speaker of this computer in the meantime,
-//! unless [`Options::speaker`] is changed. [`supported`] tells whether this computer can create a virtual
-//! screen and speaker.
+//! unless [`Options::speaker`] is changed. [`supported`] tells whether this computer can
+//! create a virtual screen and speaker.
 //!
 //! The feature `fake` adds simulated receivers to try an application with.
 //!
@@ -51,10 +54,10 @@ pub use underplay_encode::{Fit, Format, Frame, Gpu, GpuPicture, Part};
 #[cfg(feature = "fake")]
 pub use underplay_send::fake;
 pub use underplay_send::{
-    discover, find, forget, paired, watch, Answer, CancellationToken, Code, ErrorKind, Receiver,
-    Receivers,
+    discover, find, forget, paired, watch, Answer, CancellationToken, Code, Directory, ErrorKind,
+    Memory, Receiver, Receivers, Storage,
 };
-pub use underplay_source::{supported, Virtual};
+pub use underplay_source::{supported, Capability, Error as SourceError};
 
 /// Where the pictures come from.
 #[non_exhaustive]
@@ -134,6 +137,9 @@ pub enum Step {
     Opening(Kind),
     /// The source is shown. Also after a refused [`Tv::change`], with the source that is still shown.
     Showing(Kind),
+    /// The active speaker changed, or `None` if no speaker could be opened. Also after a failed
+    /// [`Tv::set_speaker`], with the speaker that stayed open.
+    Speaker(Option<Speaker>),
     /// The connection was lost and is being restored. [`Step::Showing`] follows.
     Interrupted,
     /// Something did not work, but the show continues.

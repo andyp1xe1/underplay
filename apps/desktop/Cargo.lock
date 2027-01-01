@@ -1681,7 +1681,6 @@ dependencies = [
  "underplay-encode",
  "underplay-send",
  "underplay-source",
- "underplay-storage",
 ]
 
 [[package]]
@@ -1697,7 +1696,6 @@ dependencies = [
  "minisign-verify",
  "tokio",
  "underplay",
- "underplay-storage",
  "windows",
  "winresource",
 ]

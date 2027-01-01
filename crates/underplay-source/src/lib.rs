@@ -27,7 +27,8 @@
 //! # Ok::<(), source::Error>(())
 //! ```
 //!
-//! [`supported`] tells which virtual devices this computer can create.
+//! [`supported`] tells whether this computer can create virtual devices, and what else depends on the
+//! system.
 //!
 //! The features `screen` and `speaker` are enabled by default.
 
@@ -69,21 +70,28 @@ pub use tokio_util::sync::CancellationToken;
 #[cfg(feature = "screen")]
 pub use underplay_gpu::{Gpu, GpuPicture};
 
-/// Virtual device. See [`supported`].
+/// Capability of this computer. See [`supported`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum Virtual {
+pub enum Capability {
     /// [`Screen::Virtual`]
-    Screen,
+    VirtualScreen,
     /// [`Speaker::Virtual`]
-    Speaker,
+    VirtualSpeaker,
+    /// [`OpenScreen::set_pointer`] takes effect without reopening the screen.
+    LivePointer,
 }
 
-/// Returns the virtual devices that this computer can create.
+/// Returns the capabilities that this computer supports.
 ///
-/// On Windows, each one needs its driver. On Linux, the desktop portal tells whether it offers virtual
-/// screens, and the speaker needs PipeWire. Blocks until the portal has answered.
-pub fn supported() -> Vec<Virtual> {
+/// On Windows, virtual devices need their drivers and [`Capability::LivePointer`] is always
+/// supported. On Linux, the desktop portal tells whether it offers virtual screens, and the virtual
+/// speaker needs PipeWire. Blocks until the portal has answered.
+///
+/// # Errors
+///
+/// If the desktop portal fails to answer.
+pub fn supported() -> Result<Vec<Capability>> {
     platform::supported()
 }
 
@@ -91,7 +99,9 @@ pub fn supported() -> Vec<Virtual> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Error {
-    /// The system cannot do this, e.g. because a driver is not installed.
+    /// A required virtual device driver is not installed.
+    DriverMissing(String),
+    /// The system cannot do this, e.g. the desktop has no screen sharing portal or PipeWire.
     Unavailable(String),
     /// Refused by the user, or cancelled by the application.
     Cancelled,
@@ -105,6 +115,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Error::DriverMissing(why) => write!(f, "driver missing: {why}"),
             Error::Unavailable(why) => write!(f, "not available: {why}"),
             Error::Cancelled => f.write_str("cancelled"),
             Error::Failed(why) => f.write_str(why),

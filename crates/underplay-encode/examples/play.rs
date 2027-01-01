@@ -11,12 +11,13 @@
 use std::io::{Read, Write};
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{sync_channel, SyncSender};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use underplay_encode::{start, Encoded, Format, Frame, Options};
 use underplay_send::{
-    connect, find, CancellationToken, Connecting, Event, Receiver, Sent, Session, Sound, Step,
-    Video, VideoFormat,
+    connect, find, CancellationToken, Connecting, Directory, Event, Receiver, Sent, Session, Sound,
+    Step, Video, VideoFormat,
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -75,6 +76,9 @@ fn main() -> Result<()> {
         Err(_) => find(&name, Duration::from_secs(10), &cancel)?,
     };
     let options = underplay_send::Options {
+        storage: Arc::new(
+            Directory::for_app("underplay-examples").ok_or("no configuration directory")?,
+        ),
         bitrate_kbps: 10_000,
         cancel,
         ..Default::default()

@@ -50,6 +50,7 @@ use crate::latest::Latest;
 use crate::screen::{runtime, Ready, Screen, ScreenOptions};
 use crate::{Error, Result};
 
+const NO_SERVICE: &str = "org.freedesktop.DBus.Error.ServiceUnknown";
 const BUFFERS: i32 = 8;
 const MIN_BUFFERS: i32 = 4;
 const MAX_BUFFERS: i32 = 16;
@@ -108,14 +109,21 @@ async fn portal(kind: SourceType) -> Result<(Screencast, bool)> {
 }
 
 #[allow(clippy::disallowed_methods)]
-pub(crate) fn is_virtual_supported() -> bool {
-    let ask = || {
-        let answer = runtime().and_then(|runtime| runtime.block_on(portal(SourceType::VIRTUAL)));
-        answer
-            .inspect_err(|e| debug!("screen: {e}"))
-            .is_ok_and(|(_, is_offered)| is_offered)
+pub(crate) fn is_virtual_supported() -> Result<bool> {
+    let ask = || match runtime().and_then(|runtime| runtime.block_on(portal(SourceType::VIRTUAL))) {
+        Ok((_, is_offered)) => Ok(is_offered),
+        Err(Error::Unavailable(why)) => {
+            debug!("screen: {why}");
+            Ok(false)
+        }
+        Err(error) => Err(error),
     };
-    std::thread::spawn(ask).join().unwrap_or(false)
+    let ended = |_| {
+        Err(Error::Failed(
+            "the screen capability thread panicked".into(),
+        ))
+    };
+    std::thread::spawn(ask).join().unwrap_or_else(ended)
 }
 
 struct Chosen {
@@ -130,7 +138,7 @@ async fn ask(
     kind: SourceType,
     options: &ScreenOptions,
 ) -> Result<Chosen> {
-    let cursor = match options.shows_cursor {
+    let cursor = match options.pointer {
         true => CursorMode::EMBEDDED,
         false => CursorMode::HIDDEN,
     };
@@ -162,11 +170,17 @@ fn bus_error(e: zbus::Error) -> Error {
 }
 
 fn portal_error(e: ashpd::Error) -> Error {
-    match e {
-        ashpd::Error::Response(ResponseError::Cancelled) => Error::Cancelled,
-        ashpd::Error::PortalNotFound(_) => {
-            Error::Unavailable("the desktop has no screen sharing portal".into())
+    let has_no_portal = match &e {
+        ashpd::Error::Zbus(zbus::Error::MethodError(name, ..)) => name.as_str() == NO_SERVICE,
+        ashpd::Error::Zbus(zbus::Error::FDO(e)) => {
+            matches!(**e, zbus::fdo::Error::ServiceUnknown(_))
         }
+        ashpd::Error::PortalNotFound(_) => true,
+        _ => false,
+    };
+    match e {
+        _ if has_no_portal => Error::Unavailable("the desktop has no screen sharing portal".into()),
+        ashpd::Error::Response(ResponseError::Cancelled) => Error::Cancelled,
         e => Error::Failed(format!("screen sharing portal: {e}")),
     }
 }

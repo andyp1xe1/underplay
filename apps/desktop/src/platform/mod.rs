@@ -8,9 +8,9 @@ use std::path::PathBuf;
 #[cfg_attr(windows, allow(unsafe_code))]
 mod system;
 
+pub use system::NEEDS_DRIVERS;
 pub use system::{called, computer_name, install_drivers, look, start, watch, TRAY};
 pub use system::{download, lock, update, Download, INSTALLER};
-pub use system::{IS_POINTER_LIVE, NEEDS_DRIVERS};
 
 /// Folder with the licenses of everything in the package, if it has one.
 #[allow(clippy::disallowed_methods)]

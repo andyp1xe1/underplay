@@ -6,6 +6,7 @@ authors = ["Andre Chicu"]
 edition = "2021"
 rust-version = "1.92"
 license = "GPL-3.0-or-later"
+publish = false
 # Where releases are published. The application updates itself from there.
 repository = "https://github.com/andyp1xe1/underplay"
 
@@ -18,7 +19,6 @@ fake = ["underplay/fake"]
 
 [dependencies]
 underplay = { path = "../../crates/underplay" }
-underplay-storage = { path = "../../crates/underplay-storage" }
 cxx = "1"
 cxx-qt = "0.10"
 cxx-qt-lib = { version = "0.10", features = ["qt_gui", "qt_qml", "qt_quickcontrols"] }

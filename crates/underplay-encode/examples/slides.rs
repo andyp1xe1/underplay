@@ -9,11 +9,13 @@
 #![allow(clippy::disallowed_methods)]
 
 use std::io::Write;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use underplay_encode::{start, Format, Frame, Options};
 use underplay_send::{
-    connect, find, CancellationToken, Connecting, Event, Receiver, Session, Sound, Step, Video,
+    connect, find, CancellationToken, Connecting, Directory, Event, Receiver, Session, Sound, Step,
+    Video,
 };
 
 fn wait(steps: Connecting) -> underplay_send::Result<(Session, Video, Sound)> {
@@ -65,6 +67,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(_) => find(&name, Duration::from_secs(10), &cancel)?,
     };
     let options = underplay_send::Options {
+        storage: Arc::new(
+            Directory::for_app("underplay-examples").ok_or("no configuration directory")?,
+        ),
         cancel,
         ..Default::default()
     };

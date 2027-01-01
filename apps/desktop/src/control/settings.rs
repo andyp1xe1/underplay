@@ -3,9 +3,7 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use underplay::{Fit, Options, Speaker};
-
-use crate::platform;
+use underplay::{Capability, Fit, Options, Speaker};
 
 const BAD_NETWORK_DELAY: Duration = Duration::from_millis(500);
 
@@ -67,10 +65,12 @@ impl Settings {
         options.delay = self.is_on(Setting::BadNetwork).then_some(BAD_NETWORK_DELAY);
     }
 
-    /// Those that differ from `used` and cannot be changed while something is shown.
-    pub fn waiting(&self, used: &Settings) -> Vec<Setting> {
+    /// Those that differ from `used` and cannot be changed immediately while something is shown.
+    pub fn waiting(&self, used: &Settings, supported: &[Capability]) -> Vec<Setting> {
         let changed = self.0.symmetric_difference(&used.0).copied();
-        changed.filter(|setting| !setting.is_live()).collect()
+        changed
+            .filter(|setting| !setting.is_live(supported))
+            .collect()
     }
 }
 
@@ -97,10 +97,14 @@ impl Setting {
             .find(|setting| setting.name() == name)
     }
 
-    pub fn is_live(self) -> bool {
+    pub fn can_apply(self) -> bool {
+        !matches!(self, Setting::BadNetwork)
+    }
+
+    pub fn is_live(self, supported: &[Capability]) -> bool {
         match self {
             Setting::Speaker | Setting::Fill => true,
-            Setting::Pointer => platform::IS_POINTER_LIVE,
+            Setting::Pointer => supported.contains(&Capability::LivePointer),
             Setting::BadNetwork => false,
         }
     }

@@ -59,7 +59,7 @@ pub(super) fn path(driver: &GUID) -> Option<Vec<u16>> {
 }
 
 pub(super) fn open(driver: &GUID, name: &str) -> Result<Owned<HANDLE>> {
-    let missing = || Error::Unavailable(format!("{name} is not installed"));
+    let missing = || Error::DriverMissing(format!("{name} is not installed"));
     let path = path(driver).ok_or_else(missing)?;
     unsafe {
         let handle = CreateFileW(

@@ -164,7 +164,7 @@ impl Capture {
         if let Err(e) = session.SetIsBorderRequired(false) {
             debug!("the capture has a border: {e}");
         }
-        session.SetIsCursorCaptureEnabled(options.shows_cursor)?;
+        session.SetIsCursorCaptureEnabled(options.pointer)?;
         session.StartCapture()?;
         Ok(Capture {
             events,

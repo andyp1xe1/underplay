@@ -13,7 +13,8 @@ use std::sync::mpsc::{channel, Receiver as Messages, Sender};
 use std::thread::JoinHandle;
 
 use underplay::{
-    forget, show, Answer, CancellationToken, Code, End, Receiver, Source, Step, Virtual,
+    forget, show, Answer, CancellationToken, Capability, Code, End, Error, Receiver, Source,
+    SourceError, Step,
 };
 
 use crate::platform::Outcome;
@@ -33,8 +34,8 @@ enum Message {
     Request(Request),
     Found(Vec<Receiver>),
     Step(Step),
-    Supported(Vec<Virtual>),
-    Installed((Outcome, Vec<Virtual>)),
+    Supported(Vec<Capability>),
+    Installed((Outcome, Option<Vec<Capability>>)),
     Checked(Check),
     Update(updates::Step),
     Quit,
@@ -162,12 +163,20 @@ impl Runner {
             Step::WrongCode => Progress::WrongCode,
             Step::Opening(_) => Progress::Choosing,
             Step::Showing(kind) => Progress::Showing(Mode::from(kind)),
+            Step::Speaker(speaker) => Progress::Speaker(speaker),
             Step::Interrupted => Progress::Interrupted,
             Step::Problem(error) => {
-                support(&self.messages);
+                if is_capability_error(&error) {
+                    support(&self.messages);
+                }
                 Progress::Problem(explain(&error))
             }
-            Step::Ended(End::Failed(error)) => return self.ended(Some(explain(&error))),
+            Step::Ended(End::Failed(error)) => {
+                if is_capability_error(&error) {
+                    support(&self.messages);
+                }
+                return self.ended(Some(explain(&error)));
+            }
             Step::Ended(_) => return self.ended(None),
             _ => Progress::Other,
         })
@@ -175,9 +184,6 @@ impl Runner {
 
     fn ended(&mut self, problem: Option<Problem>) -> Event {
         (self.tv, self.answer) = (None, None);
-        if problem.is_some() {
-            support(&self.messages);
-        }
         Event::Ended(problem)
     }
 
@@ -290,8 +296,16 @@ fn check(messages: &Sender<Message>) {
 }
 
 fn support(messages: &Sender<Message>) {
-    let supported = std::iter::once_with(drivers::supported);
+    let supported = std::iter::once_with(drivers::supported).flatten();
     forward(supported, messages, Message::Supported);
+}
+
+fn is_capability_error(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Screen(SourceError::DriverMissing(_) | SourceError::Unavailable(_))
+            | Error::Speaker(SourceError::DriverMissing(_) | SourceError::Unavailable(_))
+    )
 }
 
 fn saved_tvs() -> Event {

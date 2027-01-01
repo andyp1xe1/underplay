@@ -76,3 +76,4 @@ pub use receiver::{discover, find, watch, Receiver, Receivers};
 pub use session::{Sent, Session, Sound, Video};
 pub use tokio_util::sync::CancellationToken;
 pub use types::{Code, Event, StopReason, VideoFormat};
+pub use underplay_storage::{Directory, Memory, Storage};

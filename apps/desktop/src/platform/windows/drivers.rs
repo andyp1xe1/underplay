@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::Duration;
 
-use underplay::{supported, Virtual};
+use underplay::{supported, Capability};
 use windows::core::{w, Error, Owned, Result, HSTRING, PCWSTR};
 use windows::Win32::Foundation::ERROR_CANCELLED;
 use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
@@ -25,7 +25,7 @@ use windows::Win32::UI::Shell::{
 
 use crate::platform::Outcome;
 
-const ALL: [Virtual; 2] = [Virtual::Screen, Virtual::Speaker];
+const ALL: [Capability; 2] = [Capability::VirtualScreen, Capability::VirtualSpeaker];
 const INSTALL: &str = "--install-drivers";
 const REMOVE: &str = "--remove-drivers";
 const DEVICE: [&str; 4] = [
@@ -85,11 +85,13 @@ pub fn act_as_administrator() -> Option<ExitCode> {
 }
 
 fn install_missing(folder: &Path) -> bool {
-    let supported = supported();
-    if !supported.contains(&Virtual::Screen) {
+    let Ok(supported) = supported() else {
+        return false;
+    };
+    if !supported.contains(&Capability::VirtualScreen) {
         install_screen(&folder.join("screen"));
     }
-    if !supported.contains(&Virtual::Speaker) {
+    if !supported.contains(&Capability::VirtualSpeaker) {
         install_speaker(&folder.join("speaker.msi"));
     }
     start()
@@ -98,14 +100,14 @@ fn install_missing(folder: &Path) -> bool {
 fn remove(folder: &Path) -> bool {
     remove_speaker(&folder.join("speaker.msi"));
     remove_screen(&folder.join("screen"));
-    supported().is_empty()
+    supported().is_ok_and(|supported| ALL.iter().all(|device| !supported.contains(device)))
 }
 
 #[allow(clippy::disallowed_methods)]
 fn start() -> bool {
     (0..START_CHECKS).any(|_| {
-        let supported = supported();
-        let is_ready = ALL.iter().all(|device| supported.contains(device));
+        let is_ready =
+            supported().is_ok_and(|supported| ALL.iter().all(|device| supported.contains(device)));
         if !is_ready {
             std::thread::sleep(START_PAUSE);
         }

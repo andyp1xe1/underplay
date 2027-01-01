@@ -3,7 +3,7 @@
 ## Crates
 
 `underplay` is the facade. It opens the source, starts the encoder, connects to the receiver and passes
-the data between them. The desktop application uses only this crate and `underplay-storage`.
+the data between them. The desktop application uses only this crate.
 
 `underplay-source`, `underplay-encode` and `underplay-send` do the work. They do not depend on each other,
 so a program can use one without the others. For example, a program with its own encoder needs only
@@ -32,7 +32,7 @@ flowchart LR
 
 | Crate               | Contents                                                                  | Depends on                            |
 | ------------------- | ------------------------------------------------------------------------- | ------------------------------------- |
-| `underplay`         | Facade                                                                    | `source`, `encode`, `send`, `storage` |
+| `underplay`         | Facade                                                                    | `source`, `encode`, `send`            |
 | `underplay-source`  | Capture of virtual and existing screens, windows and speakers             | `gpu`                                 |
 | `underplay-encode`  | Hardware H.264 encoding                                                   | `gpu`                                 |
 | `underplay-send`    | Receiver discovery, pairing, streaming                                    | `storage`                             |
@@ -53,8 +53,9 @@ always has a source. `Tv::change` replaces it without reconnecting.
   black until the user selects a source. If the user cancels, the virtual screen opens again.
 - The speaker stays open for the whole session, unless `Tv::set_speaker` replaces it. The old one closes
   after the new one is open.
-- `Tv::set_pointer` applies at once on Windows. The Linux portal accepts the pointer mode only when a
-  capture starts, so it applies to the next source.
+- `Tv::set_pointer` applies at once when `supported` includes `Capability::LivePointer` (Windows).
+  The Linux portal accepts the pointer mode only when a capture starts, so it applies to the next
+  source.
 
 `plan.rs` is a state machine that returns actions, and `show.rs` executes them. The tests run the state
 machine without a screen or encoder.
@@ -75,8 +76,10 @@ Screens deliver frames in GPU memory. The encoder starts first, because `ScreenO
 layouts or the Direct3D device that it accepts. Dropping a `GpuPicture` returns its buffer to the system.
 `Pictures` returns the newest frame and drops older ones.
 
-`supported` returns the virtual devices that can be created. On Windows, it looks for the drivers. On
-Linux, it asks the desktop portal for its source types and connects to PipeWire.
+`supported` returns the capabilities of this computer (`Capability::VirtualScreen`,
+`Capability::VirtualSpeaker`, `Capability::LivePointer`). On Windows, it looks for the drivers and
+always includes `LivePointer`. On Linux, it asks the desktop portal for its source types and connects
+to PipeWire.
 
 ## underplay-encode
 

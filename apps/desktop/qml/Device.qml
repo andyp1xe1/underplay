@@ -90,7 +90,7 @@ Item {
         y: modes.y + modes.height + 14
         width: parent.width - 36
         rowHeight: 50
-        model: [["virtual-speaker", "Virtual speaker"], ["pointer", "Show pointer"], ["fill", "Fill the TV"]].map(([id, title]) => [id, title, "", App.waiting.includes(id) ? "Changes the next time you turn it on" : ""])
+        model: [["virtual-speaker", "Virtual speaker"], ["pointer", "Show pointer"], ["fill", "Fill the TV"]].map(([id, title]) => [id, title, "", App.waiting.includes(id) ? "Changes with the next screen or window" : ""])
         switched: App.settings
         blocked: (App.supported.includes("speaker") ? [] : ["virtual-speaker"]).concat(App.mode === "second" ? ["fill"] : [])
         onPicked: id => App.set(id, !App.settings.includes(id))

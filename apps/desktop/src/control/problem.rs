@@ -1,6 +1,6 @@
 // What the user is told about errors.
 
-use underplay::{Error, ErrorKind};
+use underplay::{Error, ErrorKind, SourceError};
 
 const TV: &str = "{tv}";
 const NOT_ALLOWED: &str = "Not allowed";
@@ -44,8 +44,20 @@ pub fn explain(error: &Error) -> Problem {
         },
         Error::Lost(_) => ("Connection lost", "{tv} did not come back."),
         Error::Encode(_) => ("No picture", "This computer could not make the video."),
+        Error::Screen(SourceError::DriverMissing(_)) => {
+            ("Driver missing", "Install the drivers in Settings.")
+        }
+        Error::Screen(SourceError::Unavailable(_)) => {
+            ("Not supported", "This computer cannot share this screen.")
+        }
         Error::Screen(_) => ("No picture", "The screen or window could not be shown."),
-        Error::Speaker(_) => ("No sound", "Only the picture is on {tv}."),
+        Error::Speaker(SourceError::DriverMissing(_)) => {
+            ("Driver missing", "Install the drivers in Settings.")
+        }
+        Error::Speaker(_) => (
+            "Speaker not available",
+            "The sound for {tv} could not be opened.",
+        ),
         _ => return OTHER,
     };
     Problem::new(title, advice)

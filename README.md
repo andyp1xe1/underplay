@@ -53,7 +53,9 @@ Most programs need only the [`underplay`](crates/underplay) crate.
 
 ```rust
 let receiver = find("Living Room", Duration::from_secs(10), &CancellationToken::new())?;
-let (tv, steps) = show(&receiver, Source::Virtual, Options::default())?;
+let storage = Arc::new(Directory::for_app("my-app").ok_or("no configuration directory")?);
+let options = Options { storage, ..Options::default() }; // keeps the pairing
+let (tv, steps) = show(&receiver, Source::Virtual, options)?;
 for step in steps {
     // Step::Code asks for a PIN or password. Step::Ended contains the reason, etc.
 }

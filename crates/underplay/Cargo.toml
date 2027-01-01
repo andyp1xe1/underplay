@@ -5,19 +5,19 @@ version.workspace = true
 edition.workspace = true
 rust-version = "1.92"
 license.workspace = true
+repository.workspace = true
 
 [features]
 fake = ["underplay-send/fake"]
 
 [dependencies]
-underplay-encode = { path = "../underplay-encode" }
-underplay-send = { path = "../underplay-send" }
-underplay-source = { path = "../underplay-source" }
-underplay-storage = { path = "../underplay-storage" }
+underplay-encode = { workspace = true }
+underplay-send = { workspace = true }
+underplay-source = { workspace = true }
 log = "0.4"
 
 [dev-dependencies]
-underplay-send = { path = "../underplay-send", features = ["fake"] }
+underplay-send = { workspace = true, features = ["fake"] }
 ctrlc = { version = "3", features = ["termination"] }
 
 [lints]

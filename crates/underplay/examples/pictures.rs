@@ -6,9 +6,12 @@
 
 #![allow(clippy::disallowed_methods)]
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use underplay::{find, from_app, show, CancellationToken, Format, Frame, Options, Receiver};
+use underplay::{
+    find, from_app, show, CancellationToken, Directory, Format, Frame, Options, Receiver,
+};
 use underplay::{Source, Step};
 
 const WIDTH: usize = 640;
@@ -40,7 +43,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         HEIGHT as u32,
         Format::Bgra,
     ));
-    let (tv, steps) = show(&receiver, Source::App(app), Options::default())?;
+    let options = Options {
+        storage: Arc::new(
+            Directory::for_app("underplay-examples").ok_or("no configuration directory")?,
+        ),
+        ..Options::default()
+    };
+    let (tv, steps) = show(&receiver, Source::App(app), options)?;
     let mut tv = Some(tv);
     for step in steps {
         match step {

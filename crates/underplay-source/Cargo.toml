@@ -5,6 +5,7 @@ version.workspace = true
 edition.workspace = true
 rust-version = "1.89"
 license.workspace = true
+repository.workspace = true
 
 [features]
 default = ["screen", "speaker"]
@@ -20,7 +21,7 @@ screen = [
 speaker = ["dep:pipewire", "dep:windows", "dep:windows-core"]
 
 [dependencies]
-underplay-gpu = { path = "../underplay-gpu", optional = true }
+underplay-gpu = { workspace = true, optional = true }
 log = "0.4"
 tokio = { version = "1", default-features = false, features = ["macros", "rt", "sync", "time"], optional = true }
 tokio-util = { version = "0.7", default-features = false, optional = true }
@@ -66,7 +67,7 @@ features = [
 ]
 
 [dev-dependencies]
-underplay-encode = { path = "../underplay-encode" }
+underplay-encode = { workspace = true }
 ctrlc = { version = "3", features = ["termination"] }
 
 [[example]]

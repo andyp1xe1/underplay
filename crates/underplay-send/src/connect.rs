@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use tokio::sync::oneshot;
 use tokio_util::sync::{CancellationToken, DropGuard};
-use underplay_storage::{Directory, Memory, Storage};
+use underplay_storage::{Memory, Storage};
 
 use crate::engine::connect::{self as pairings, Connector, Progress};
 use crate::engine::Engine;
@@ -21,7 +21,8 @@ pub struct Options {
     pub name: String,
     /// Keeps the keys of paired receivers, including a private key, as `pairings`.
     ///
-    /// Default: [`Directory::for_app("underplay")`](underplay_storage::Directory::for_app).
+    /// Default: [`Memory`], so the receiver may ask for a code or permission in every process. Use
+    /// [`Directory::for_app`](crate::Directory::for_app) with the name of the application to save them.
     pub storage: Arc<dyn Storage>,
     /// Enables [`Sound::send`].
     pub sound: bool,
@@ -45,10 +46,7 @@ impl Default for Options {
     fn default() -> Options {
         Options {
             name: "Underplay".into(),
-            storage: match Directory::for_app("underplay") {
-                Some(directory) => Arc::new(directory),
-                None => Arc::new(Memory::default()),
-            },
+            storage: Arc::new(Memory::default()),
             sound: true,
             volume_db: None,
             delay: None,

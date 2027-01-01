@@ -9,9 +9,10 @@
 
 #![allow(clippy::disallowed_methods)]
 
+use std::sync::Arc;
 use std::time::Duration;
 
-use underplay::{find, show, CancellationToken, Options, Receiver, Source, Step};
+use underplay::{find, show, CancellationToken, Directory, Options, Receiver, Source, Step};
 
 fn source(name: &str) -> Source {
     match name.trim() {
@@ -32,6 +33,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(_) => find(&name, Duration::from_secs(10), &cancel)?,
     };
     let options = Options {
+        storage: Arc::new(
+            Directory::for_app("underplay-examples").ok_or("no configuration directory")?,
+        ),
         cancel,
         ..Options::default()
     };

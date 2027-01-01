@@ -1,7 +1,7 @@
 #[cfg(feature = "fake")]
 mod simulated;
 
-use underplay::Virtual;
+use underplay::Capability;
 
 use crate::platform::{self, Outcome};
 
@@ -14,16 +14,28 @@ pub fn are_needed() -> bool {
     platform::NEEDS_DRIVERS
 }
 
-pub fn supported() -> Vec<Virtual> {
+pub fn supported() -> Option<Vec<Capability>> {
     #[cfg(feature = "fake")]
     if simulated::are_missing() {
-        return Vec::new();
+        let supported = underplay::supported().unwrap_or_default();
+        return Some(
+            supported
+                .into_iter()
+                .filter(|c| !matches!(c, Capability::VirtualScreen | Capability::VirtualSpeaker))
+                .collect(),
+        );
     }
-    underplay::supported()
+    match underplay::supported() {
+        Ok(supported) => Some(supported),
+        Err(error) => {
+            eprintln!("{error}");
+            None
+        }
+    }
 }
 
 /// Returns what is supported afterwards.
-pub fn install() -> (Outcome, Vec<Virtual>) {
+pub fn install() -> (Outcome, Option<Vec<Capability>>) {
     #[cfg(feature = "fake")]
     if simulated::are_missing() {
         return (simulated::install(), supported());
