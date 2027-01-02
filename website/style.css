@@ -274,6 +274,29 @@ footer p { display: flex; flex-wrap: wrap; gap: 0 32px; }
   /* Commands continue on the next line, and code scrolls. */
   .terminal code { width: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 }
+/* Upright, everything down to the install button fits on the first screen. `svh` is the height between the bars of
+   the browser, and --free is what the heading and the stripe leave for the TV and the application. */
+@media (max-width: 760px) and (orientation: portrait) {
+  .nav { height: 54px; }
+  main > h1 { padding-block: 2px 12px; }
+  .table { gap: 12px; padding-block: 56px 16px; }
+  .table p { font-size: clamp(15px, 4.4vw, 17px); }
+  .table .button { min-height: 48px; }
+  .scene {
+    --free: calc(100svh - 290px);
+    --u: min(clamp(.72px, max(min(var(--free) * .6 / 274, .8px), var(--free) * .6 / 376), 1px), (100vw - 2 * var(--gutter)) / 360);
+    /* A short screen has no room for the picture in the application, and a very short one none for the status. */
+    --picture: clamp(0px, (100svh - 780px) * 999, 102 * var(--u));
+    --status: clamp(0px, (100svh - 600px) * 999, 33 * var(--u));
+    --app: calc(241 * var(--u) + var(--picture) + var(--status));
+    row-gap: 12px;
+  }
+  .laptop { width: calc(360 * var(--u)); }
+  .laptop .app { --u: inherit; height: var(--app); }
+  .laptop .picture { height: var(--picture); padding-top: min(14 * var(--u), var(--picture)); overflow: hidden; }
+  .laptop .app .status { height: var(--status); margin: 0; padding-top: min(13 * var(--u), var(--status)); overflow: hidden; }
+  .tv { justify-self: center; width: clamp(150px, (var(--free) - var(--app)) * 16 / 9 - 18px, 100%); }
+}
 @media (max-width: 380px) {
   .nav { gap: 12px; font-size: 16px; }
   .nav nav { gap: 16px; }
