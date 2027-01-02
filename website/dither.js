@@ -93,16 +93,26 @@
     });
   }).observe(night.parentElement);
 
-  // The wallpaper. The laptop shows its left part and the TV the rest, as they are one desktop.
+  // The wallpaper. The laptop shows its left part and the TV the rest, as they are one desktop. It moves on the one
+  // that plays sound, and is a little grey on the other one.
 
   const ROWS = 64;
-  const LAPTOP = 96;
-  const TV = 114;
-  const BLUES = ["#4687e2", "#5391e8", "#609bed", "#70a7f1"];
+  const PARTS = { laptop: { from: 0, width: 96 }, tv: { from: 96, width: 114 } };
+  const BLUES = [[70, 135, 226], [83, 145, 232], [96, 155, 237], [112, 167, 241]];
+  const GREY = [84, 112, 160];
+  const GREYED = 0.32;
+  const FRAME = 80;
+  // It moves a little faster with each beat, and needs some time to start and to stop.
+  const PULSE = { beat: 1200, rest: 0.05, peak: 0.3, fall: 4 };
+  const FADE = 500;
 
   // Smooth noise from 0 to 1, always the same
+  const LUCK = Float32Array.from({ length: 4096 }, (_, at) => {
+    const value = Math.sin((at & 63) * 127.1 + (at >> 6) * 311.7) * 43758.5453;
+    return value - Math.floor(value);
+  });
   function noise(x, y) {
-    const at = (i, j) => { const value = Math.sin(i * 127.1 + j * 311.7) * 43758.5453; return value - Math.floor(value); };
+    const at = (i, j) => LUCK[(j & 63) << 6 | i & 63];
     const [left, top] = [Math.floor(x), Math.floor(y)];
     const ease = t => t * t * (3 - 2 * t);
     const [across, down] = [ease(x - left), ease(y - top)];
@@ -110,18 +120,76 @@
     return mix(mix(at(left, top), at(left + 1, top), across), mix(at(left, top + 1), at(left + 1, top + 1), across), down);
   }
 
-  // Bent shapes, which are plain inside and dithered where they meet
-  const wallpaper = paint(document.createElement("canvas"), LAPTOP + TV, ROWS, (x, y) => {
-    const bend = noise(x / 30 + 7, y / 22) * 2.4;
-    const height = noise(x / 46 + bend, y / 24 + bend * 0.6) * 0.75 + noise(x / 15, y / 11 + 40) * 0.25;
-    const level = Math.min(0.999, Math.max(0, (height - 0.18) * 1.5)) * (BLUES.length - 1);
-    const part = Math.min(1, Math.max(0, (level % 1 - 0.5) * 2 + 0.5));
-    return pick(BLUES, x, y, (Math.floor(level) + part) / (BLUES.length - 1));
-  });
-  document.documentElement.style.setProperty("--wallpaper", `url(${wallpaper.toDataURL()})`);
+  // Bent shapes, which are plain inside and dithered where they meet. `time` bends them in another way.
+  function drawWallpaper(canvas, { time, speed }) {
+    const colours = BLUES.map(blue => blue.map((value, i) => value + (GREY[i] - value) * GREYED * (1 - speed)));
+    const { from, width } = PARTS[canvas.dataset.part];
+    const context = canvas.getContext("2d");
+    const image = context.createImageData(width, ROWS);
+    for (let y = 0, to = 0; y < ROWS; y++) {
+      for (let column = 0; column < width; column++, to += 4) {
+        const x = from + column;
+        const bend = noise(x / 30 + 7, y / 22 + time) * 2.4;
+        const height = noise(x / 46 + bend, y / 24 + bend * 0.6) * 0.75 + noise(x / 15, y / 11 + 40 - time) * 0.25;
+        const level = Math.min(0.999, Math.max(0, (height - 0.18) * 1.5)) * (BLUES.length - 1);
+        const part = Math.min(1, Math.max(0, (level % 1 - 0.5) * 2 + 0.5));
+        image.data.set(colours[Math.floor(level) + (isFilled(x, y, part) ? 1 : 0)], to);
+        image.data[to + 3] = 255;
+      }
+    }
+    context.putImageData(image, 0, 0);
+  }
+
+  const scene = document.getElementById("scene");
+  const tv = document.getElementById("tv");
+  const screens = { laptop: { time: 0, speed: 1 }, tv: { time: 0, speed: 0 } };
+  let playing = null;
+  let isCopy = false;
+  let timer = 0;
+  let last = 0;
+
+  // The TV can show a copy of the laptop.
+  const screenOf = canvas => screens[tv.contains(canvas) ? "tv" : "laptop"];
+  function show() {
+    for (const canvas of scene.querySelectorAll(".wallpaper")) drawWallpaper(canvas, screenOf(canvas));
+  }
+
+  function move() {
+    const now = performance.now();
+    const passed = Math.min(now - last, FRAME * 2);
+    last = now;
+    const pulse = PULSE.rest + PULSE.peak * Math.exp(-(now % PULSE.beat) / PULSE.beat * PULSE.fall);
+    for (const [id, screen] of Object.entries(screens)) {
+      const change = passed / FADE;
+      screen.isStill = !screen.speed && id !== playing;
+      screen.speed = Math.min(1, Math.max(0, screen.speed + (id === playing ? change : -change)));
+      screen.time += passed / 1000 * pulse * screen.speed;
+    }
+    for (const canvas of scene.querySelectorAll(".wallpaper")) {
+      const screen = screenOf(canvas);
+      if (!screen.isStill) drawWallpaper(canvas, screen);
+    }
+  }
+
+  // `id` is the screen that plays sound, or null.
+  function play(id, isMirror) {
+    playing = id;
+    if (isMirror && !isCopy) screens.tv.time = screens.laptop.time;
+    isCopy = isMirror;
+    if (isCalm) for (const name in screens) screens[name].speed = name === id ? 1 : 0;
+    show();
+  }
+
+  if (!isCalm) {
+    new IntersectionObserver(([entry]) => {
+      clearInterval(timer);
+      if (entry.isIntersecting) timer = setInterval(move, FRAME);
+    }).observe(scene);
+  }
+
+  window.Wallpaper = { play, html: part => `<canvas class="wallpaper" data-part="${part}" width="${PARTS[part].width}" height="${ROWS}"></canvas>` };
 
   // Squares have a whole number of pixels, and cover the screen.
-  const tv = document.getElementById("tv");
   new ResizeObserver(() => {
     const cell = Math.ceil(tv.clientHeight * devicePixelRatio / ROWS) / devicePixelRatio;
     document.documentElement.style.setProperty("--cell", `${cell}px`);

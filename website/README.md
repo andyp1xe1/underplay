@@ -21,7 +21,12 @@ published.
 | `life.js`   | The Game of Life that runs on the map and in the video                |
 | `fonts`     | IBM Plex Mono, under the SIL Open Font License                    |
 
-The demo has the texts, sizes and colors of `apps/desktop/qml`, without its settings. Below 1200 pixels,
+The demo has the texts, sizes and colors of `apps/desktop/qml`, without its settings. The bar in the corner
+stands for the one of the system, where a TV that is on is a speaker with its own name. Without the laptop, the
+TV shows it. The wallpaper moves on the screen that plays sound, and is greyer on the
+other one.
+
+Below 1200 pixels,
 there is no laptop, and the demo shows only the application and the TV, which get smaller together. Below 560
 pixels, the application has no picture and no visible status, so that its text stays readable.
 

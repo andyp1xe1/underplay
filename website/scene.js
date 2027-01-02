@@ -11,6 +11,8 @@
   const FILM = { width: 41, height: 27.06 };
   const HOME = { x: 56.8, y: 20 };
   const ON_TV = { x: 27.5, y: 14 };
+  // Higher on a small TV, where the bar is larger
+  const ON_SMALL_TV = { x: 27.5, y: 9 };
 
   const scene = document.getElementById("scene");
   const laptop = document.getElementById("laptop");
@@ -22,6 +24,8 @@
   const state = {
     page: "tv", opened: "Living Room", target: "Living Room", phase: "idle", mode: "second", saved: new Set(),
     code: "", typed: "", isWrong: false, film: { ...HOME },
+    // The TV is a speaker of the computer from the first picture until it is turned off. The sound moves to a new one.
+    isSpeaker: false, isNew: false, sound: "laptop", muted: new Set(),
   };
   let timers = [];
   let grab = null;
@@ -102,13 +106,47 @@
         `<button data-act="mode" data-id="${id}" aria-pressed="${state.mode === id}">${glyph(id)}<span>${title}</span>${state.mode === id ? CHECK : ""}</button>`).join("")}</div>`,
   };
 
+  // The bar of the system, only with the sound. It shows where the sound plays. A click moves or mutes it.
+  const LOUD = `<svg class="loud" viewBox="0 0 28 28" aria-hidden="true"><path d="M5 11v6h4l6 5V6l-6 5z"/><path class="on" d="M19 10.5a5 5 0 0 1 0 7M22.5 7a10 10 0 0 1 0 14"/><path class="off" d="M19.5 11l6 6M25.5 11l-6 6"/></svg>`;
+  function dockHtml() {
+    const mute = `<button data-act="mute" aria-label="Mute">${LOUD}</button>`;
+    if (!state.isSpeaker) return `${mute}<span>Laptop</span>`;
+    const kind = TVS.find(([name]) => name === state.target)[1];
+    return mute + [["laptop", "Mac", "Laptop"], ["tv", kind, state.target]].map(([id, icon, name]) =>
+      `<button data-act="sound" data-id="${id}"><i></i>${glyph(icon)}<span>${name}</span></button>`).join("");
+  }
+
+  // The buttons stay the same while the same TV is on, so that their colours can change slowly.
+  function drawDock(dock) {
+    const speaker = state.isSpeaker ? state.target : "";
+    if (dock.dataset.speaker !== speaker) {
+      dock.dataset.speaker = speaker;
+      dock.innerHTML = dockHtml();
+    }
+    const isMuted = state.muted.has(state.sound);
+    dock.classList.toggle("muted", isMuted);
+    dock.querySelector("[data-act=mute]").setAttribute("aria-pressed", isMuted);
+    for (const button of dock.querySelectorAll("[data-act=sound]")) button.setAttribute("aria-pressed", button.dataset.id === state.sound);
+  }
+
+  // Moves the background from the speaker that played before to the one that plays now.
+  function slide(dock, before) {
+    const mark = dock.querySelector("[data-act=sound][aria-pressed=true] i");
+    if (!mark || isCalm) return;
+    const from = dock.querySelector(`[data-id=${before}]`).getBoundingClientRect();
+    const to = mark.getBoundingClientRect();
+    mark.animate([{ translate: `${from.left - to.left}px`, width: `${from.width}px` }, { translate: "0px", width: `${to.width}px` }], { duration: 380, easing: "cubic-bezier(.3, .7, .2, 1)" });
+  }
+
   const appHtml = () => PAGES[state.page]() + (isAsking() ? codeHtml() : "");
 
   // The screens
 
   laptop.innerHTML = `<div class="desk">
+    ${Wallpaper.html("laptop")}
     <div class="app" id="demo" role="group" aria-label="Demo of Underplay"></div>
     <div class="film" tabindex="0" role="group" aria-label="Video window. The arrow keys move it, also onto the TV.">${WINDOW}</div>
+    <div class="dock" role="group" aria-label="Sound output"></div>
   </div>`;
   const desk = laptop.firstElementChild;
   const app = document.getElementById("demo");
@@ -122,7 +160,7 @@
       drawn = view;
       tv.className = "screen";
       if (isExtended()) {
-        tv.innerHTML = `<div class="film">${WINDOW}</div>`;
+        tv.innerHTML = `${Wallpaper.html("tv")}<div class="film">${WINDOW}</div><div class="dock"></div>`;
         tv.classList.add("extra");
       } else if (isShowing() && state.mode === "window") {
         tv.innerHTML = Video.html;
@@ -149,7 +187,10 @@
     const a = laptop.getBoundingClientRect();
     return LAPTOP + Math.max(0, (tv.getBoundingClientRect().left - a.right) / a.width * LAPTOP);
   }
-  const onTv = () => ({ x: edge() + ON_TV.x, y: ON_TV.y });
+  function onTv() {
+    const { x, y } = tv.clientWidth < 400 ? ON_SMALL_TV : ON_TV;
+    return { x: edge() + x, y };
+  }
 
   function place() {
     const end = isExtended() ? edge() + TV : LAPTOP;
@@ -165,12 +206,22 @@
     }
   }
 
+  let heard = state.sound;
   function draw() {
-    const focused = app.contains(document.activeElement) ? document.activeElement : null;
+    const focused = desk.contains(document.activeElement) ? document.activeElement : null;
     const key = focused && [focused.dataset.act, focused.dataset.id];
     app.innerHTML = appHtml();
+    drawDock(desk.querySelector(".dock"));
     drawTv();
+    if (isExtended()) {
+      drawDock(tv.querySelector(".dock"));
+      // The TV is hidden from the keyboard.
+      for (const button of tv.querySelectorAll("button")) button.tabIndex = -1;
+    }
+    if (heard !== state.sound) for (const dock of scene.querySelectorAll(".dock")) slide(dock, heard);
+    heard = state.sound;
     Video.show();
+    Wallpaper.play(state.muted.has(state.sound) ? null : state.sound, isShowing() && state.mode === "this");
     place();
     scene.dispatchEvent(new CustomEvent("light", { detail: isShowing() }));
     const field = document.getElementById("code-field");
@@ -178,7 +229,7 @@
       field.focus({ preventScroll: true });
       field.setSelectionRange(field.value.length, field.value.length);
     } else if (key) {
-      const same = [...app.querySelectorAll("[data-act]")].find(e => e.dataset.act === key[0] && e.dataset.id === key[1]);
+      const same = [...desk.querySelectorAll("[data-act]")].find(e => e.dataset.act === key[0] && e.dataset.id === key[1]);
       same?.focus({ preventScroll: true });
     }
   }
@@ -204,7 +255,8 @@
 
   function turnOff() {
     stop();
-    Object.assign(state, { phase: "idle", code: "", typed: "", isWrong: false });
+    Object.assign(state, { phase: "idle", code: "", typed: "", isWrong: false, isSpeaker: false, isNew: false, sound: "laptop" });
+    state.muted.delete("tv");
     home();
     draw();
   }
@@ -231,8 +283,11 @@
 
   function show() {
     state.phase = "showing";
+    if (!state.isSpeaker) Object.assign(state, { isSpeaker: true, isNew: true });
     if (state.mode === "second" && narrow.matches) state.film = onTv();
     draw();
+    // The system plays on a new speaker by itself. Another mode changes nothing.
+    if (state.isNew) later(() => ACTS.sound("tv"), 600);
   }
 
   function enter(text) {
@@ -269,6 +324,11 @@
       turnOn();
     },
     cancel() { turnOff(); },
+    sound(id) { Object.assign(state, { sound: id, isNew: false }); draw(); },
+    mute() {
+      if (!state.muted.delete(state.sound)) state.muted.add(state.sound);
+      draw();
+    },
   };
 
   function touch() {
@@ -278,7 +338,7 @@
     clearTimeout(intro);
   }
 
-  laptop.addEventListener("click", event => {
+  scene.addEventListener("click", event => {
     const target = event.target.closest("[data-act]");
     if (!target) return;
     touch();
