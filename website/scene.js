@@ -65,7 +65,7 @@
       checking: "Waiting for the code",
       choosing: { second: "Opening the screen", this: "Choose the screen", window: "Choose the window" }[state.mode],
       showing: {
-        second: "Drag a window off the right edge",
+        second: narrow.matches ? "The window is on the TV" : "Drag a window off the right edge",
         this: "Everything here is visible on the TV",
         window: "Only this window is visible on the TV",
       }[state.mode],
@@ -330,6 +330,10 @@
   }
 
   addEventListener("resize", place);
+  narrow.addEventListener("change", () => {
+    if (narrow.matches && isExtended()) state.film = onTv();
+    draw();
+  });
   film.addEventListener("keydown", event => {
     const step = { ArrowLeft: [-8, 0], ArrowRight: [8, 0], ArrowUp: [0, -5], ArrowDown: [0, 5] }[event.key];
     if (!step) return;

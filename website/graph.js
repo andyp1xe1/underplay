@@ -7,7 +7,9 @@
   // Height of a line below a name
   const LINE = 22;
   const isCalm = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const tall = matchMedia("(max-width: 860px)");
+  const tall = matchMedia("(max-width: 460px)");
+  const broad = matchMedia("(max-width: 640px)");
+  const medium = matchMedia("(max-width: 960px)");
   const { isFilled, pick } = window.Dither;
 
   const WAYS = {
@@ -76,7 +78,9 @@ sound.push(&samples, Instant::now())?;`,
   // the encoder, the sender and the television begin. Across, the encoder ends at `encoder`, where the source goes
   // past it to the sender, and the television ends at `tv`.
   const WIDE = { isDown: false, size: [316, 104], borders: [78, 116, 198, 236], encoder: 68, tv: 72, text: 22 };
-  const TALL = { isDown: true, size: [90, 214], borders: [48, 82, 128, 168], encoder: 64, tv: 200, text: 22 };
+  const MEDIUM = { isDown: false, size: [224, 112], borders: [62, 80, 144, 166], encoder: 72, tv: 74, text: 22 };
+  const BROAD = { isDown: true, size: [132, 172], borders: [36, 66, 104, 136], encoder: 92, tv: 200, text: 22 };
+  const TALL = { isDown: true, size: [90, 172], borders: [36, 66, 104, 136], encoder: 64, tv: 200, text: 22 };
 
   // Borders bend a little, in steps of a cell.
   const bend = (at, shift) => 2 * Math.round(1.6 * Math.sin(at * 0.11 + shift) + 0.7 * Math.sin(at * 0.23 + shift * 2));
@@ -264,7 +268,7 @@ sound.push(&samples, Instant::now())?;`,
 
   function draw() {
     way = WAYS[document.querySelector("[name=way]:checked").value];
-    plan = tall.matches ? TALL : WIDE;
+    plan = tall.matches ? TALL : broad.matches ? BROAD : medium.matches ? MEDIUM : WIDE;
     for (const layer of [canvas, below]) [layer.width, layer.height] = plan.size;
     drawMap(below.getContext("2d"));
     settle();
@@ -278,8 +282,10 @@ sound.push(&samples, Instant::now())?;`,
       const ground = id === "tv" ? "#ffc4a3" : COLOURS[id][0];
       // The rectangle below the text covers whole cells.
       const cell = SIZE * CELL;
-      const [left, top] = [x * CELL, y * CELL];
       const half = Math.max(NAMES[id].length * plan.text, ...lines.map(line => line.length * 16)) * 0.58 / 2 + 12;
+      // The lines stay inside the map.
+      const left = Math.max(half, Math.min(plan.size[0] * CELL - half, x * CELL));
+      const top = y * CELL;
       const startX = Math.floor((left - half) / cell) * cell;
       const startY = Math.floor((top - up - 20) / cell) * cell;
       const width = Math.ceil((left + half) / cell) * cell - startX;
@@ -297,7 +303,7 @@ sound.push(&samples, Instant::now())?;`,
   }
 
   document.getElementById("ways").addEventListener("change", draw);
-  tall.addEventListener("change", draw);
+  for (const query of [tall, broad, medium]) query.addEventListener("change", draw);
   draw();
 
   // The mouse leaves cells where it moves, and a click adds a pattern that grows for a long time. The current

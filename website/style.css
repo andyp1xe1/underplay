@@ -17,12 +17,13 @@
   --tint-strong: #b9d6fb;
   /* The application uses the font of the system */
   --sans: system-ui, "Segoe UI", Cantarell, "Noto Sans", sans-serif;
-  --gutter: max(3.5vw, 20px);
+  /* A phone on its side can have a camera in the screen. */
+  --gutter: max(3.5vw, 20px, env(safe-area-inset-left), env(safe-area-inset-right));
   --side: max(var(--gutter), calc((100vw - 1400px) / 2));
 }
 
 * { box-sizing: border-box; min-width: 0; }
-html { scroll-behavior: smooth; }
+html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 body {
   margin: 0;
   background: var(--paper);
@@ -56,7 +57,7 @@ section, footer, .nav, .scene {
 .nav a { display: inline-flex; align-items: center; min-height: 44px; text-decoration: none; font-weight: 600; }
 .nav nav a:hover { text-decoration: underline; }
 .logo { gap: 10px; font-size: 19px; font-weight: 700 !important; }
-.logo svg { width: 28px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+.logo svg { flex: none; width: 28px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
 
 main > h1 { padding: 10px var(--side) 30px; }
 /* Both screens have the height --h. The rest of the width is bezels, the gap and the base of the laptop. */
@@ -108,7 +109,7 @@ main > h1 { padding: 10px var(--side) 30px; }
 .app .head { position: relative; display: flex; align-items: center; justify-content: space-between; height: calc(52 * var(--u)); padding: 0 calc(14 * var(--u)) 0 calc(12 * var(--u)); }
 .app .head strong { position: absolute; inset-inline: calc(64 * var(--u)); text-align: center; font-weight: 600; pointer-events: none; }
 .app .round { width: calc(28 * var(--u)); height: calc(28 * var(--u)); border-radius: 50%; background: #e2e2e7; }
-.app .round:hover { background: #d2d2d8; }
+@media (hover: hover) { .app .round:hover { background: #d2d2d8; } }
 .round svg, .check { display: block; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .app .power { width: calc(46 * var(--u)); height: calc(28 * var(--u)); padding: calc(3 * var(--u)); border-radius: 99px; background: #cfcfd5; transition: background .2s; }
 .app .power::before { content: ""; display: block; height: 100%; aspect-ratio: 1; border-radius: 50%; background: #fff; }
@@ -130,7 +131,7 @@ main > h1 { padding: 10px var(--side) 30px; }
 .rows.tall { margin-top: calc(10 * var(--u)); }
 .app .rows button { position: relative; display: flex; align-items: center; gap: calc(13 * var(--u)); width: 100%; height: calc(52 * var(--u)); padding: 0 calc(16 * var(--u)) 0 calc(13 * var(--u)); text-align: start; }
 .app .rows.tall button { height: calc(58 * var(--u)); }
-.app .rows button:hover { background: #ececef; }
+@media (hover: hover) { .app .rows button:hover { background: #ececef; } }
 .rows button + button::before { content: ""; position: absolute; top: 0; right: 0; left: calc(54 * var(--u)); height: 1px; background: #e2e2e6; }
 .rows span { flex: 1; }
 .rows small { display: block; font-size: calc(13 * var(--u)); color: var(--quiet); }
@@ -163,7 +164,7 @@ section { position: relative; overflow: clip; }
 .parts { background: var(--paper); }
 .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 28px 0 44px; padding: 0; border: 0; }
 .tabs label { position: relative; display: flex; align-items: center; min-height: 48px; padding: 0 20px; background: var(--tint); font-weight: 600; cursor: pointer; }
-.tabs label:hover { background: #d5e5fb; }
+@media (hover: hover) { .tabs label:hover { background: #d5e5fb; } }
 .tabs label:has(:checked) { background: var(--wall); color: #fff; }
 .tabs label:has(:focus-visible) { outline: 3px solid var(--coral); outline-offset: 2px; }
 .tabs input { position: absolute; opacity: 0; }
@@ -192,7 +193,7 @@ section { position: relative; overflow: clip; }
 .install .button { background: #fff; color: var(--ink); }
 .install .button:hover { background: var(--tint-strong); }
 .install .tabs label { background: #173670; }
-.install .tabs label:hover { background: #1f4489; }
+@media (hover: hover) { .install .tabs label:hover { background: #1f4489; } }
 .install .tabs label:has(:checked) { background: #2d72da; }
 
 /* All systems lie on top of each other, so that the height stays the same. */
@@ -221,7 +222,7 @@ code s { color: #a3b3d1; }
 .links a, footer a { display: inline-flex; align-items: center; min-height: 44px; font-weight: 600; }
 
 footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 32px; padding-block: 32px; background: var(--wall); color: #fff; }
-footer a { margin: 0 0 0 22px; }
+footer p { display: flex; flex-wrap: wrap; gap: 0 32px; }
 
 @media (max-width: 1200px) {
   /* No room for the laptop: the application is shown alone, next to the TV or below it. */
@@ -233,30 +234,50 @@ footer a { margin: 0 0 0 22px; }
   .deck, .laptop .film { display: none; }
   .laptop { position: relative; z-index: 1; margin-bottom: -40px; }
   .laptop .app { --u: 1px; --text: 1; position: relative; left: 0; top: 0; }
+  /* The small buttons are easier to hit with a finger. */
+  .app .head button { position: relative; }
+  .app :is(.round, .power)::after { content: ""; position: absolute; inset: -9px; }
+  /* The film goes to the TV by itself, and a finger on it scrolls the page. */
+  .film { cursor: default; touch-action: auto; }
   .table { padding-top: 66px; }
 }
 @media (max-width: 860px) {
-  footer a { margin: 0 22px 0 0; }
   .steps article { grid-template-columns: minmax(0, 1fr); }
-  .way { margin-top: 24px; font-size: 15px; }
-  .way pre { padding-inline: 20px; }
-  #graph { max-width: 460px; margin-inline: auto; }
+  .way { font-size: 15px; }
 }
 @media (max-width: 760px) {
   .nav { height: 64px; }
   .nav nav { gap: 20px; }
-  .nav nav a:first-child { display: none; }
   main > h1 { padding-bottom: 16px; }
   .scene { grid-template-columns: minmax(0, 1fr); row-gap: 24px; }
-  .tabs { display: grid; }
+  .tabs { margin: 20px 0 28px; }
+  /* Only the system that is chosen takes space. */
+  .steps article { display: none; }
+  .install:has([value=windows]:checked) .windows, .install:has([value=nixos]:checked) .nixos, .install:has([value=linux]:checked) .linux { display: grid; }
   .steps dl { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .steps dd { margin-bottom: 14px; }
   .steps pre { font-size: 14px; }
-  .tabs label { padding: 8px 14px; line-height: 1.25; }
   .tv { order: -1; width: 100%; }
   .table { flex-direction: column; align-items: flex-start; }
   .laptop { justify-self: center; width: min(360px, 100%); }
   .laptop .app { --u: min(1px, calc((100vw - 2 * var(--gutter)) / 360)); }
+}
+/* The map goes down, as in `graph.js`. */
+@media (max-width: 640px) {
+  .nav nav a:first-child { display: none; }
+  #ways { display: grid; }
+  #systems { flex-wrap: nowrap; gap: 6px; }
+  #systems label { flex: auto; justify-content: center; padding: 0 8px; font-size: clamp(14px, 4.2vw, 18px); white-space: nowrap; }
+  .table p { font-size: 20px; }
+  .way, .steps pre { font-size: 14px; }
+  .way pre, .steps pre { padding: 18px 16px; }
+  /* Commands continue on the next line, and code scrolls. */
+  .terminal code { width: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+}
+@media (max-width: 380px) {
+  .nav { gap: 12px; font-size: 16px; }
+  .nav nav { gap: 16px; }
+  .logo { gap: 8px; font-size: 17px; }
 }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }

@@ -24,4 +24,7 @@ published.
 The demo has the texts, sizes and colors of `apps/desktop/qml`, without its settings. Below 1200 pixels,
 there is no laptop, and the demo shows only the application and the TV.
 
+The map in `graph.js` has four shapes: wide, medium up to 960 pixels, broad up to 640 pixels, and tall
+up to 460 pixels. `style.css` changes at 640 pixels too.
+
 The code in `graph.js` is a short form of the examples `tv`, `pictures` and `cast` in `crates`.
