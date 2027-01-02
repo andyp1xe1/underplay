@@ -17,6 +17,8 @@
   --sans: system-ui, "Segoe UI", Cantarell, "Noto Sans", sans-serif;
   /* A phone on its side can have a camera in the screen. */
   --gutter: max(3.5vw, 20px, env(safe-area-inset-left), env(safe-area-inset-right));
+  /* Between the parts of the room */
+  --space: clamp(32px, 3vw, 42px);
   --side: max(var(--gutter), calc((100vw - 1400px) / 2));
 }
 
@@ -30,9 +32,9 @@ body {
   overflow-x: clip;
 }
 h1, h2, h3, p, dl, dd, ol, pre { margin: 0; padding: 0; }
-h1, h2 { font-weight: 700; letter-spacing: -0.045em; word-spacing: -0.18em; line-height: 1.1; text-wrap: balance; }
-h1 { font-size: clamp(32px, 4.3vw, 60px); }
-h2 { font-size: clamp(27px, 3vw, 42px); }
+h1, h2 { font-weight: 700; letter-spacing: -0.03em; word-spacing: -0.12em; line-height: 1.15; text-wrap: balance; }
+h1 { font-size: min(8.4vw, 21px + 2.3vw, 54px); }
+h2 { font-size: min(17px + 1.3vw, 36px); }
 h3 { font-size: 22px; line-height: 1.2; letter-spacing: -0.01em; }
 a { color: inherit; text-underline-offset: 3px; text-decoration-thickness: 1px; }
 a:hover { text-decoration-thickness: 2px; }
@@ -57,9 +59,9 @@ section, footer, .nav, .scene {
 .logo { gap: 10px; font-size: 19px; font-weight: 700 !important; }
 .logo svg { flex: none; width: 28px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
 
-main > h1 { padding: 10px var(--side) 30px; }
+main > h1 { padding: calc(var(--space) - 14px) var(--side) var(--space); }
 /* Both screens have the height --h. The rest of the width is bezels, the gap and the base of the laptop. */
-.scene { --h: clamp(300px, min((min(100vw, 1400px + 2 * var(--gutter)) - 2 * var(--gutter) - 150px) / 3.278, 100svh - 300px), 480px); display: flex; justify-content: space-between; align-items: end; }
+.scene { --h: clamp(300px, min((min(100vw, 1400px + 2 * var(--gutter)) - 2 * var(--gutter) - 150px) / 3.278, 100svh - 350px), 480px); display: flex; justify-content: space-between; align-items: end; }
 .laptop .screen, .tv .screen { height: var(--h); }
 .laptop, .tv { position: relative; isolation: isolate; }
 .lid, .panel { position: relative; }
@@ -70,8 +72,10 @@ main > h1 { padding: 10px var(--side) 30px; }
 .panel { padding: 12px; border-radius: 18px; background: #16305f; }
 .foot { width: 38%; height: 32px; margin: 0 auto; background: linear-gradient(90deg, transparent 38%, #1d3a70 38% 62%, transparent 62%), linear-gradient(transparent 72%, #16305f 72%); }
 
-.table { display: flex; align-items: center; justify-content: space-between; gap: 20px 48px; padding: 26px var(--side) 30px; background: var(--tint-strong); color: var(--ink); }
-.table p { font-size: 22px; line-height: 1.4; text-wrap: pretty; }
+.table { display: flex; align-items: center; justify-content: space-between; gap: 20px 48px; padding: var(--space) var(--side); background: var(--tint-strong); color: var(--ink); }
+.table p { font-size: 22px; line-height: 1.4; text-wrap: balance; }
+/* Each sentence has its own line where there is room. */
+@media (min-width: 1201px) { .table span { display: block; } }
 .table > * { position: relative; }
 .table .button { flex: none; }
 #stripe { position: absolute; left: 0; top: 0; }
@@ -156,7 +160,7 @@ main > h1 { padding: 10px var(--side) 30px; }
 @keyframes shake { 15%, 55% { translate: -1.5% 0; } 35%, 75% { translate: 1.5% 0; } }
 
 /* Sections */
-section { padding-block: clamp(56px, 8vw, 112px); }
+section { padding-block: clamp(44px, 5.6vw, 80px); }
 section { position: relative; overflow: clip; }
 .install > * { position: relative; }
 #night { position: absolute !important; left: 0; top: 0; }
@@ -242,7 +246,7 @@ footer p { display: flex; flex-wrap: wrap; gap: 0 32px; }
   .app :is(.round, .power)::after { content: ""; position: absolute; inset: -9px; }
   /* The film goes to the TV by itself, and a finger on it scrolls the page. */
   .film { cursor: default; touch-action: auto; }
-  .table { padding-top: calc(26px + 40 * var(--u)); }
+  .table { padding-top: calc(var(--space) + 40 * var(--u)); }
 }
 @media (max-width: 860px) {
   .steps article { grid-template-columns: minmax(0, 1fr); }
@@ -251,7 +255,6 @@ footer p { display: flex; flex-wrap: wrap; gap: 0 32px; }
 @media (max-width: 760px) {
   .nav { height: 64px; }
   .nav nav { gap: 20px; }
-  main > h1 { padding-bottom: 16px; }
   .tabs { margin: 20px 0 28px; }
   /* Only the system that is chosen takes space. */
   .steps article { display: none; }
@@ -263,10 +266,14 @@ footer p { display: flex; flex-wrap: wrap; gap: 0 32px; }
 }
 /* The map goes down, as in `graph.js`. */
 @media (max-width: 640px) {
+  body, .table p { font-size: 16px; }
+  .logo { font-size: 18px; }
+  .hint { font-size: 15px; }
   .nav nav a:first-child { display: none; }
   #ways { display: grid; }
+  .table { flex-direction: column; align-items: flex-start; gap: 24px; padding-bottom: 40px; }
   #systems { flex-wrap: nowrap; gap: 6px; }
-  #systems label { flex: auto; justify-content: center; padding: 0 8px; font-size: clamp(14px, 4.2vw, 18px); white-space: nowrap; }
+  #systems label { flex: auto; justify-content: center; padding: 0 8px; font-size: clamp(14px, 4.2vw, 16px); white-space: nowrap; }
   .way, .steps pre { font-size: 14px; }
   .way pre, .steps pre { padding: 18px 16px; }
   /* Commands continue on the next line, and code scrolls. */
@@ -289,7 +296,6 @@ footer p { display: flex; flex-wrap: wrap; gap: 0 32px; }
   .laptop .sheet > div { width: calc(222 * var(--u)); padding-block: calc(24 * var(--u)) calc(20 * var(--u)); }
   .laptop .code-boxes { gap: calc(7 * var(--u)); }
   .laptop .code-boxes i { width: calc(42 * var(--u)); height: calc(48 * var(--u)); }
-  .table { flex-direction: column; align-items: flex-start; }
 }
 @media (max-width: 380px) {
   .nav { gap: 12px; font-size: 16px; }
