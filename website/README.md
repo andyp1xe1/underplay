@@ -15,7 +15,7 @@ published.
 | `index.html`| Text of the page                                                      |
 | `style.css` | Styles of the page, the laptop, the TV and the demo                   |
 | `scene.js`  | The demo: a small version of the application, and the TV it controls   |
-| `dither.js` | Dithering: the light on the walls and the wallpaper                   |
+| `dither.js` | Dithering: the light on the walls, the stripe and the wallpaper       |
 | `video.js`  | The video in the window that goes to the TV, a Game of Life           |
 | `graph.js`  | The crates as a map of regions, with code for each way to use them     |
 | `life.js`   | The Game of Life that runs on the map and in the video                |

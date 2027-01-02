@@ -1,5 +1,5 @@
-// Square ordered dithering: the light on the wall behind the TV and in the last section, and the wallpaper of
-// both screens. `graph.js` uses `Dither` too.
+// Square ordered dithering: the light on the wall behind the TV and in the last section, the stripe below the TV,
+// and the wallpaper of both screens. `graph.js` uses `Dither` too.
 {
   const CELL = 8;
   const ORDER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
@@ -74,6 +74,14 @@
     if (!frame) frame = requestAnimationFrame(step);
   });
   new ResizeObserver(drawWall).observe(room);
+
+  // The stripe is plain on the left and gets a little darker to the right.
+  const stripe = document.getElementById("stripe");
+  const STRIPE = ["", "#b0d0fa", "#a7cafa"];
+  new ResizeObserver(() => {
+    const { width, height } = cover(stripe);
+    paint(stripe, width, height, (x, y) => pick(STRIPE, x, y, (x / width - 0.35) * 1.5));
+  }).observe(stripe.parentElement);
 
   const night = document.getElementById("night");
   const NIGHT = ["", "#102b60", "#143472", "#193f87"];

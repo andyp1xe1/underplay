@@ -10,8 +10,6 @@
   --ink: #10203f;
   --quiet: #4d5b78;
   --paper: #ffffff;
-  --birch: #f6d9b4;
-  --birch-light: #fde9cd;
   --coral: #f5735a;
   --tint: #e6effc;
   --tint-strong: #b9d6fb;
@@ -51,7 +49,7 @@ section, footer, .nav, .scene {
 .room { position: relative; background: var(--wall); color: #fff; overflow: clip; }
 .room > * { position: relative; }
 #wall { position: absolute; left: 0; top: 0; }
-#wall, #night { image-rendering: pixelated; pointer-events: none; }
+#wall, #stripe, #night { image-rendering: pixelated; pointer-events: none; }
 .nav { display: flex; align-items: center; justify-content: space-between; gap: 20px; height: 76px; }
 .nav nav { display: flex; gap: 28px; }
 .nav a { display: inline-flex; align-items: center; min-height: 44px; text-decoration: none; font-weight: 600; }
@@ -72,9 +70,11 @@ main > h1 { padding: 10px var(--side) 30px; }
 .panel { padding: 12px; border-radius: 18px; background: #16305f; }
 .foot { width: 38%; height: 32px; margin: 0 auto; background: linear-gradient(90deg, transparent 38%, #1d3a70 38% 62%, transparent 62%), linear-gradient(transparent 23px, #16305f 23px); }
 
-.table { display: flex; align-items: center; justify-content: space-between; gap: 20px 48px; padding: 26px var(--side) 30px; background: var(--birch); color: var(--ink); }
+.table { display: flex; align-items: center; justify-content: space-between; gap: 20px 48px; padding: 26px var(--side) 30px; background: var(--tint-strong); color: var(--ink); }
 .table p { font-size: 22px; line-height: 1.4; text-wrap: pretty; }
+.table > * { position: relative; }
 .table .button { flex: none; }
+#stripe { position: absolute; left: 0; top: 0; }
 
 /* Screens. 1cqw is 1% of the width of the screen. */
 .screen { position: relative; overflow: hidden; container-type: size; border-radius: 8px; background: #060b18; font-family: var(--sans); user-select: none; -webkit-user-select: none; }
