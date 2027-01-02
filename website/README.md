@@ -22,7 +22,8 @@ published.
 | `fonts`     | IBM Plex Mono, under the SIL Open Font License                    |
 
 The demo has the texts, sizes and colors of `apps/desktop/qml`, without its settings. Below 1200 pixels,
-there is no laptop, and the demo shows only the application and the TV.
+there is no laptop, and the demo shows only the application and the TV, which get smaller together. Below 560
+pixels, the application has no picture and no visible status, so that its text stays readable.
 
 The map in `graph.js` has four shapes: wide, medium up to 960 pixels, broad up to 640 pixels, and tall
 up to 460 pixels. `style.css` changes at 640 pixels too.

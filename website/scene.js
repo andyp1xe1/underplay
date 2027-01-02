@@ -329,11 +329,12 @@
     });
   }
 
-  addEventListener("resize", place);
-  narrow.addEventListener("change", () => {
+  addEventListener("resize", () => {
+    // Without the laptop, nobody can move the film, so it stays at its place on the TV.
     if (narrow.matches && isExtended()) state.film = onTv();
-    draw();
+    place();
   });
+  narrow.addEventListener("change", draw);
   film.addEventListener("keydown", event => {
     const step = { ArrowLeft: [-8, 0], ArrowRight: [8, 0], ArrowUp: [0, -5], ArrowDown: [0, 5] }[event.key];
     if (!step) return;

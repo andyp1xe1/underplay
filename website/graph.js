@@ -56,11 +56,11 @@ sound.push(&samples, Instant::now())?;`,
     source: ["#bcd9fc", "#aacefb", "#8dbdf8", "#10203f"],
     encode: ["#86b7f7", "#76abf4", "#5c98ec", "#10203f"],
     send: ["#3474d6", "#4280de", "#5f97ea", "#ffffff"],
-    tv: ["#16387a", "#ffdcb4", "#fff3e2", "#4a1420"],
+    tv: ["#16387a", "#ffc6a2", "#ffd8b6", "#4a1420"],
   };
   const FILM = {
-    sky: ["#f0806c", "#ff9f86", "#ffc4a3", "#ffe3bd"], sun: ["#fffaf0", "#ffe3a8"],
-    hills: [["#f5735a", "#d94f50"], ["#b93a4a", "#8c2a49"], ["#5f1f3d", "#3c1433"]],
+    sky: ["#f8957f", "#ffa78f", "#ffbd9f", "#ffd0ae"], sun: ["#ffe9cf", "#ffddb0"],
+    hills: [["#f58670", "#ea7466"], ["#dc6862", "#cd5a5e"], ["#bd525c", "#ab4859"]],
   };
   // How lively each region is. Below about 0.07, life slowly comes to rest.
   const LUCK = { program: 0.02, source: 0.025, encode: 0.06, send: 0.055, tv: 0 };
